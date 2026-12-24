@@ -194,7 +194,10 @@ type BulkAdjustmentRowResult struct {
 type BulkAdjustmentRun struct {
 	// Pending pins the payload before row writes. It can never be replayed
 	// as a completed receipt, including after an interrupted batch.
-	Pending        bool                      `json:"pending,omitempty"`
+	Pending bool `json:"pending,omitempty"`
+	// ClaimedAt is when a later request took over a run that was cut off. 2.2.0
+	// cannot read a run with it, so a first claim and a result go without.
+	ClaimedAt      time.Time                 `json:"claimed_at,omitzero"`
 	ID             string                    `json:"id"`
 	TenantID       string                    `json:"tenant_id,omitempty"`
 	IdempotencyKey string                    `json:"idempotency_key"`

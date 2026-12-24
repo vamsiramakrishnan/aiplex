@@ -844,20 +844,11 @@ func (c *budgetAdjustmentsController) put(w http.ResponseWriter, r *http.Request
 	}
 	adj.ID = adjID
 
-	spec, err := json.Marshal(adj)
-	if err != nil {
-		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", err.Error())
-		return
-	}
-	decoded, err := budgets.DecodeAdjustment(adjID, spec)
-	if err == nil {
-		err = target.validateAdjustment(decoded)
-	}
-	if err != nil {
+	if err := target.validateAdjustment(adj); err != nil {
 		budgetFieldError(w, r, err)
 		return
 	}
-	if err := c.validateEntriesAgainstTarget(tenant, target, decoded.Entries); err != nil {
+	if err := c.validateEntriesAgainstTarget(tenant, target, adj.Entries); err != nil {
 		budgetFieldError(w, r, err)
 		return
 	}
@@ -882,6 +873,12 @@ func (c *budgetAdjustmentsController) put(w http.ResponseWriter, r *http.Request
 	}
 	if err := c.validateGrantTransition(r.Context(), tenant, prior, adj); err != nil {
 		writeGrantTransitionError(w, r, err)
+		return
+	}
+	stampOverrides(adj.Entries, prior.Entries, c.h.now())
+	spec, err := json.Marshal(adj)
+	if err != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", err.Error())
 		return
 	}
 	markers := newGrantMarkerIDs(prior, adj)
@@ -1257,7 +1254,7 @@ func (c *budgetAdjustmentsController) validateGrantTransition(ctx context.Contex
 		if e.Mode != budgets.AdjustmentModeTopUp && old.Mode != budgets.AdjustmentModeTopUp {
 			continue
 		}
-		if exists && topUpMatches(old, e, true) && old.GrantedBy == e.GrantedBy && old.CreatedAt.Equal(e.CreatedAt) {
+		if exists && sameEntryTerms(old, e, true) && old.GrantedBy == e.GrantedBy && old.CreatedAt.Equal(e.CreatedAt) {
 			continue
 		}
 		used, err := c.hasGrantMarker(ctx, tenant, grantMarkerID(after.ID, e.ID))
@@ -1302,6 +1299,23 @@ func (c *budgetAdjustmentsController) retireExpiredGrant(ctx context.Context, te
 		}
 	}
 	return nil
+}
+
+// stampOverrides sets created_at of each override in entries to the time since
+// when it has its terms. A bulk run that is finished late keeps the overrides that
+// are newer than itself, so the time that a client sends does not count.
+func stampOverrides(entries, stored []budgets.AdjustmentEntry, now time.Time) {
+	for i, e := range entries {
+		if e.Mode != budgets.AdjustmentModeOverrideLimit {
+			continue
+		}
+		entries[i].CreatedAt = now
+		for _, old := range stored {
+			if old.ID == e.ID && sameEntryTerms(old, e, true) {
+				entries[i].CreatedAt = old.CreatedAt
+			}
+		}
+	}
 }
 
 // Claim newly introduced grant IDs in the same transaction as the replacement.
@@ -1424,7 +1438,7 @@ func (c *budgetAdjustmentsController) buildTopUpEntry(tenant string, target adju
 	}, nil
 }
 
-func topUpMatches(a, b budgets.AdjustmentEntry, checkExpiresAt bool) bool {
+func sameEntryTerms(a, b budgets.AdjustmentEntry, checkExpiresAt bool) bool {
 	if a.Mode != b.Mode ||
 		a.Unit != b.Unit ||
 		a.Currency != b.Currency ||
@@ -1500,7 +1514,7 @@ func checkExistingTopUp(w http.ResponseWriter, r *http.Request, entries []budget
 		if existing.ID != entry.ID {
 			continue
 		}
-		if !topUpMatches(existing, entry, absoluteExpiry) {
+		if !sameEntryTerms(existing, entry, absoluteExpiry) {
 			Error(w, r, http.StatusConflict, "TOP_UP_CONFLICT", fmt.Sprintf("entry_id %q already exists with conflicting top-up parameters", entry.ID))
 			return false, true
 		}

@@ -16,7 +16,7 @@ var enterpriseOperations = []operation{
 		Go:                  "BulkBudgetAdjustments",
 		Python:              "bulk_budget_adjustments",
 		TypeScript:          "bulkBudgetAdjustments",
-		Description:         "Validate or apply up to 20,000 idempotent per-principal budget adjustments for a budget.",
+		Description:         "Validate or apply up to 20,000 per-principal budget adjustments (16 MiB) for a budget. The API applies an idempotency_key once and answers a repeat of the same request with the first result, so a request without an answer can be sent again unchanged.",
 	},
 	{
 		ID:          "getMyBudgets",

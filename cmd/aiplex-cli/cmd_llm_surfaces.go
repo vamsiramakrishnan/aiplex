@@ -120,7 +120,9 @@ func llmxClientCatalog(ctx context.Context, c *aiplex.Client) llmxOperationCatal
 	}
 }
 
-const maxYAMLNodes = 10_000
+// maxYAMLAliasNodes caps the nodes one document may reach through aliases. The
+// nodes a file writes out itself are already bounded by the caller's byte limit.
+const maxYAMLAliasNodes = 10_000
 
 func decodeSingleYAMLDoc(raw []byte) (any, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
@@ -141,17 +143,18 @@ func decodeSingleYAMLDoc(raw []byte) (any, error) {
 }
 
 func yamlNodeToValue(n *yaml.Node, depth int) (any, error) {
-	visited := 0
-	return yamlNodeToValueCounted(n, depth, &visited)
+	budget := maxYAMLAliasNodes
+	return yamlExpand(n, depth, false, &budget)
 }
 
-func yamlNodeToValueCounted(n *yaml.Node, depth int, visited *int) (any, error) {
+func yamlExpand(n *yaml.Node, depth int, aliased bool, aliasBudget *int) (any, error) {
 	if n == nil || n.Kind == 0 {
 		return nil, nil
 	}
-	*visited++
-	if *visited > maxYAMLNodes {
-		return nil, fmt.Errorf("YAML document exceeds maximum expanded node limit (%d)", maxYAMLNodes)
+	if aliased {
+		if *aliasBudget--; *aliasBudget < 0 {
+			return nil, fmt.Errorf("YAML aliases expand to more than %d values", maxYAMLAliasNodes)
+		}
 	}
 	if depth > 64 {
 		return nil, fmt.Errorf("YAML nesting or alias depth exceeds limit")
@@ -161,9 +164,9 @@ func yamlNodeToValueCounted(n *yaml.Node, depth int, visited *int) (any, error) 
 		if len(n.Content) == 0 {
 			return nil, nil
 		}
-		return yamlNodeToValueCounted(n.Content[0], depth+1, visited)
+		return yamlExpand(n.Content[0], depth+1, aliased, aliasBudget)
 	case yaml.AliasNode:
-		return yamlNodeToValueCounted(n.Alias, depth+1, visited)
+		return yamlExpand(n.Alias, depth+1, true, aliasBudget)
 	case yaml.MappingNode:
 		out := make(map[string]any, len(n.Content)/2)
 		var merges []map[string]any
@@ -175,23 +178,12 @@ func yamlNodeToValueCounted(n *yaml.Node, depth int, visited *int) (any, error) 
 					return nil, fmt.Errorf("duplicate YAML merge key \"<<\"")
 				}
 				sawMerge = true
-				val, err := yamlNodeToValueCounted(vNode, depth+1, visited)
+				val, err := yamlExpand(vNode, depth+1, aliased, aliasBudget)
+				if err == nil {
+					merges, err = yamlMergedMappings(val)
+				}
 				if err != nil {
 					return nil, err
-				}
-				switch mv := val.(type) {
-				case map[string]any:
-					merges = append(merges, mv)
-				case []any:
-					for _, elem := range mv {
-						em, ok := elem.(map[string]any)
-						if !ok {
-							return nil, fmt.Errorf("YAML merge sequence element must be a mapping")
-						}
-						merges = append(merges, em)
-					}
-				default:
-					return nil, fmt.Errorf("YAML merge value must be a mapping or sequence of mappings")
 				}
 				continue
 			}
@@ -204,7 +196,7 @@ func yamlNodeToValueCounted(n *yaml.Node, depth int, visited *int) (any, error) 
 			if _, exists := out[kNode.Value]; exists {
 				return nil, fmt.Errorf("duplicate YAML mapping key %q", kNode.Value)
 			}
-			val, err := yamlNodeToValueCounted(vNode, depth+1, visited)
+			val, err := yamlExpand(vNode, depth+1, aliased, aliasBudget)
 			if err != nil {
 				return nil, err
 			}
@@ -221,7 +213,7 @@ func yamlNodeToValueCounted(n *yaml.Node, depth int, visited *int) (any, error) 
 	case yaml.SequenceNode:
 		out := make([]any, len(n.Content))
 		for i, elem := range n.Content {
-			val, err := yamlNodeToValueCounted(elem, depth+1, visited)
+			val, err := yamlExpand(elem, depth+1, aliased, aliasBudget)
 			if err != nil {
 				return nil, err
 			}
@@ -240,6 +232,25 @@ func yamlNodeToValueCounted(n *yaml.Node, depth int, visited *int) (any, error) 
 	default:
 		return nil, fmt.Errorf("unsupported YAML node kind %v", n.Kind)
 	}
+}
+
+// yamlMergedMappings returns the mappings that the value of a "<<" key merges.
+func yamlMergedMappings(val any) ([]map[string]any, error) {
+	switch v := val.(type) {
+	case map[string]any:
+		return []map[string]any{v}, nil
+	case []any:
+		maps := make([]map[string]any, len(v))
+		for i, elem := range v {
+			m, ok := elem.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("YAML merge sequence element must be a mapping")
+			}
+			maps[i] = m
+		}
+		return maps, nil
+	}
+	return nil, fmt.Errorf("YAML merge value must be a mapping or sequence of mappings")
 }
 
 func llmxParseWrapperRevision(v any) (uint64, bool) {
@@ -280,7 +291,7 @@ func llmxReadSpecWithRevision(r io.Reader, catalog ...llmxOperationCatalog) (aip
 	if err != nil || len(raw) > 1<<20 {
 		return spec, 0, fmt.Errorf("surface file exceeds 1MiB")
 	}
-	decoded, err := decodeSingleYAMLDoc(raw)
+	decoded, err := decodeSingleDoc(raw)
 	if err != nil {
 		return spec, 0, fmt.Errorf("surface file is neither JSON nor YAML: %w", err)
 	}

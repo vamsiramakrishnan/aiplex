@@ -266,7 +266,17 @@ class _ClientEnterpriseMixin:
         budget_id: str,
         request: BulkAdjustmentRequest | dict[str, Any],
     ) -> BulkAdjustmentResponse:
-        """Apply a bulk batch of budget adjustments."""
+        """Validate or apply per-principal budget adjustments.
+
+        One request holds up to 20,000 rows and 16 MiB. The API carries an
+        accepted request out even if the caller gives up. Send about 1,000 rows
+        at a time, or raise the client's 30 s ``timeout``, and repeat a request
+        that got no answer unchanged: the API applies an ``idempotency_key``
+        once and answers a repeat with the first result. Until there is one, a
+        repeat gets 409 ``BULK_ADJUSTMENT_PENDING``. After the ``retry_after``
+        of that error, a repeat finishes a request that a stopped server left
+        undone.
+        """
         quoted = _quote_segment(budget_id, "budget_id")
         body = _body_dict(request, "request")
         return BulkAdjustmentResponse.from_wire(
@@ -524,7 +534,11 @@ class _AsyncClientEnterpriseMixin:
         budget_id: str,
         request: BulkAdjustmentRequest | dict[str, Any],
     ) -> BulkAdjustmentResponse:
-        """Apply a bulk batch of budget adjustments asynchronously."""
+        """Validate or apply per-principal budget adjustments.
+
+        The limits and the rule for repeating a request are those of the
+        synchronous client's method.
+        """
         quoted = _quote_segment(budget_id, "budget_id")
         body = _body_dict(request, "request")
         return BulkAdjustmentResponse.from_wire(

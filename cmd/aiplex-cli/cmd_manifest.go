@@ -12,9 +12,8 @@ import (
 // manifestPlanes are the planes a manifest instance may name.
 var manifestPlanes = []string{"mcplex", "a2aplex", "llmplex", "skillsplex"}
 
-// loadManifest reads a manifest file. Both JSON and YAML are decoded through
-// the strict single-document, duplicate-key-rejecting YAML 1.2 reader and
-// validated against the manifest's JSON tags with DisallowUnknownFields.
+// loadManifest reads a manifest file in JSON or YAML. It refuses a second
+// document, a repeated key and a field that the manifest does not have.
 func loadManifest(path string) (*AiplexManifest, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -32,7 +31,7 @@ func loadManifest(path string) (*AiplexManifest, error) {
 	if ext == ".json" && !json.Valid(data) {
 		return nil, fmt.Errorf("invalid manifest: invalid JSON")
 	}
-	doc, err := decodeSingleYAMLDoc(data)
+	doc, err := decodeSingleDoc(data)
 	if err != nil {
 		return nil, fmt.Errorf("invalid manifest: %w", err)
 	}

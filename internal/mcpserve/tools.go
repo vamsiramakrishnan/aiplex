@@ -156,7 +156,7 @@ var tools = []tool{
 		description: "List tenant budgets (operators). Non-operator budget members should call budget_status with their budget_id.",
 		schema:      objectSchema(nil, map[string]any{}),
 		run: func(ctx context.Context, s *Server, _ json.RawMessage) (any, error) {
-			budgets, err := s.Client.ListBudgets(ctx)
+			budgets, err := s.Client.ListResources(ctx, aiplex.Budgets)
 			if err != nil {
 				if aiplex.IsForbidden(err) {
 					return nil, fmt.Errorf("listing all tenant budgets requires an operator role; budget members can inspect their own budget by calling budget_status with the budget_id (from usage_records budget_ids or your operator)")

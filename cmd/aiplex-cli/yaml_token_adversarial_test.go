@@ -256,6 +256,30 @@ auth:
 	}
 }
 
+// A file is bounded by its size. Only what aliases add is counted, because a
+// small file can ask for any number of values that way.
+func TestSpecFilesHoldAnyNumberOfValues(t *testing.T) {
+	list := func(n int, item string) string { return strings.Repeat("- "+item+"\n", n) }
+	for _, tc := range []struct {
+		name, yaml string
+		ok         bool
+	}{
+		{"written out", list(20_000, "{principal_id: alice, amount: '5'}"), true},
+		{"9,999 through aliases", "- &row {principal_id: alice, amount: '5'}\n" + list(3_333, "*row"), true},
+		{"10,002 through aliases", "- &row {principal_id: alice, amount: '5'}\n" + list(3_334, "*row"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := spReadSpecMax("-", strings.NewReader(tc.yaml), 16<<20)
+			if (err == nil) != tc.ok {
+				t.Fatalf("%d bytes: %v", len(raw), err)
+			}
+			if !tc.ok && !strings.Contains(err.Error(), "aliases expand to more than 10000 values") {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // TestRepro_OtherCLISpecLoaders_MultiDocYAMLAndJSONDuplicateKeysSilentlyAccepted proves that
 // spReadSpec, loadManifest, and readSpecFile reject multi-document YAML and duplicate JSON keys.
 func TestRepro_OtherCLISpecLoaders_MultiDocYAMLAndJSONDuplicateKeysSilentlyAccepted(t *testing.T) {

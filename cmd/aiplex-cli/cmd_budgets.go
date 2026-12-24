@@ -52,12 +52,7 @@ not tool calls for this purpose: they are never charged or refused by it.`,
 	}
 	cmd.AddCommand(budgetsListCmd(), budgetsGetCmd(), budgetsCreateCmd(), budgetsUpdateCmd(), budgetsDeleteCmd(), budgetsStatusCmd(), budgetsPreviewCmd(), budgetsAdjustmentsCmd(), budgetsTopUpCmd(), budgetsBulkAdjustCmd(), budgetsReplayCmd())
 	registerLister("budgets", func(ctx context.Context, c *aiplex.Client) ([]string, error) {
-		list, err := c.ListBudgets(ctx)
-		ids := make([]string, 0, len(list))
-		for _, r := range list {
-			ids = append(ids, r.ID)
-		}
-		return ids, err
+		return resourceIDs(ctx, c, aiplex.Budgets)
 	})
 	return cmd
 }
@@ -123,9 +118,26 @@ func budgetsListCmd() *cobra.Command {
 		Example: "  aiplex budgets list\n  aiplex budgets list -o json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			list, err := newClient().ListBudgets(cmd.Context())
+			stored, err := newClient().ListResources(cmd.Context(), aiplex.Budgets)
 			if err != nil {
 				return fmt.Errorf("list budgets: %w", err)
+			}
+			list := make([]any, 0, len(stored))
+			t := newTable(keyCol("ID"), col("NAME"), idCol("PARENT"), col("LIMIT"), col("WINDOW"), col("MEMBERS"), col("REV"))
+			for _, rec := range stored {
+				rev := strconv.FormatUint(rec.Revision, 10)
+				r, err := typedBudget(&rec)
+				if err != nil {
+					// This budget can be the reason why somebody asks for the list.
+					cmd.PrintErrf("Note: this release cannot read budget %s in full: %v. Print it with: aiplex budgets get %s -o yaml\n", rec.ID, err, rec.ID)
+					list = append(list, rec)
+					t.add(rec.ID, usageUnknown, usageUnknown, usageUnknown, usageUnknown, usageUnknown, rev)
+					continue
+				}
+				list = append(list, r)
+				s := r.Spec
+				limitText, winText := budgetSummaryLimitAndWindow(s)
+				t.add(r.ID, spDash(s.DisplayName), spDash(s.Parent), limitText, winText, strconv.Itoa(s.Members.SelectorCount()), rev)
 			}
 			if spStructured(cmd, list) {
 				return nil
@@ -133,12 +145,6 @@ func budgetsListCmd() *cobra.Command {
 			if len(list) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "No budgets. Create one with: aiplex budgets create <id> --unit cost --currency USD --amount 100 --window month --group <group>")
 				return nil
-			}
-			t := newTable(keyCol("ID"), col("NAME"), idCol("PARENT"), col("LIMIT"), col("WINDOW"), col("MEMBERS"), col("REV"))
-			for _, r := range list {
-				s := r.Spec
-				limitText, winText := budgetSummaryLimitAndWindow(s)
-				t.add(r.ID, spDash(s.DisplayName), spDash(s.Parent), limitText, winText, strconv.Itoa(s.Members.SelectorCount()), strconv.FormatUint(r.Revision, 10))
 			}
 			t.render(cmd.OutOrStdout())
 			return nil
@@ -154,9 +160,18 @@ func budgetsGetCmd() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
-			r, err := c.GetBudget(cmd.Context(), args[0])
+			stored, err := c.GetResource(cmd.Context(), aiplex.Budgets, args[0])
 			if err != nil {
 				return fmt.Errorf("get budget: %w", err)
+			}
+			r, err := typedBudget(stored)
+			if err != nil {
+				if spStructured(cmd, stored) {
+					cmd.PrintErrf("Note: this is the record as it is stored. This release cannot read it in full: %v\n", err)
+					return nil
+				}
+				return usageError(fmt.Sprintf("this release cannot read budget %s in full: %v", args[0], err),
+					"Print it as it is stored with: aiplex budgets get "+args[0]+" -o yaml")
 			}
 			if spStructured(cmd, r) {
 				return nil
@@ -164,6 +179,42 @@ func budgetsGetCmd() *cobra.Command {
 			renderBudgetRecord(cmd.Context(), cmd.OutOrStdout(), c, r)
 			return nil
 		},
+	}
+}
+
+// typedBudget refuses a budget with a field that this release does not know.
+func typedBudget(stored *resources.Record) (*aiplex.BudgetRecord, error) {
+	raw, err := json.Marshal(stored)
+	if err != nil {
+		return nil, err
+	}
+	var budget aiplex.BudgetRecord
+	if err := json.Unmarshal(raw, &budget); err != nil {
+		var unknownField *aiplex.InputError
+		if errors.As(err, &unknownField) {
+			// The rest of the message tells programs which SDK method to use.
+			problem, _, _ := strings.Cut(unknownField.Message, ";")
+			return nil, errors.New(problem)
+		}
+		return nil, err
+	}
+	return &budget, nil
+}
+
+// warnUnreadBudget shows what a write replaces if this release cannot read it
+// in full. Whoever wrote the new budget may not have seen the old one.
+func warnUnreadBudget(cmd *cobra.Command, stored *resources.Record) {
+	_, err := typedBudget(stored)
+	if err == nil {
+		return
+	}
+	cmd.PrintErrf("Warning: this release cannot read budget %s in full: %v\nRevision %d has:\n", stored.ID, err, stored.Revision)
+	var spec map[string]json.RawMessage
+	_ = json.Unmarshal(stored.Spec, &spec)
+	for _, field := range []string{"limit", "window", "windows", "parent", "members"} {
+		if value, ok := spec[field]; ok {
+			cmd.PrintErrf("  %s: %s\n", field, value)
+		}
 	}
 }
 
@@ -203,6 +254,12 @@ func renderBudgetRecord(ctx context.Context, out io.Writer, c *aiplex.Client, r 
 	renderBudgetCountsLine(out, "  Counts:   ", s.IncludeToolCalls, s.IncludeAgentCalls)
 	renderBudgetRecordMembers(out, s)
 	_, _ = fmt.Fprintf(out, "  Alerts:   %s %%\n", intsText(s.EffectiveThresholds()))
+	if !s.AllowsSelfServiceTopUp() {
+		_, _ = fmt.Fprintln(out, "  Top-ups:  refusals show no link and members cannot request one (self_service_topup: false)")
+	}
+	if s.RefusalMessage != "" {
+		_, _ = fmt.Fprintf(out, "  Refusal message: %s\n", s.RefusalMessage)
+	}
 	renderBudgetRecordCounters(ctx, out, c, r.ID)
 	_, _ = fmt.Fprintf(out, "Next: aiplex budgets status %s    aiplex budgets preview --access-point <id>\n", r.ID)
 }
@@ -667,7 +724,7 @@ func runBudgetsCreate(cmd *cobra.Command, id, file string, expected uint64, f *b
 		return usageError(err.Error(), "For example, use --group <group> or set members.groups in the file")
 	}
 	if !rev.pinned {
-		existing, err := c.GetBudget(cmd.Context(), id)
+		existing, err := c.GetResource(cmd.Context(), aiplex.Budgets, id)
 		switch {
 		case err == nil:
 			if !f.update {
@@ -675,6 +732,7 @@ func runBudgetsCreate(cmd *cobra.Command, id, file string, expected uint64, f *b
 					"Replace its whole specification with the same command and --update (fields you omit are removed)",
 					"Or change only some fields: aiplex budgets update "+id+" --amount ...")
 			}
+			warnUnreadBudget(cmd, existing)
 			rev.read(existing.Revision)
 		case spIsNotFound(err):
 		default:
@@ -756,14 +814,21 @@ func runBudgetsUpdate(cmd *cobra.Command, id, file string, expected uint64, f *b
 		return err
 	}
 	c := newClient()
-	if !rev.pinned {
-		cur, gerr := c.GetBudget(cmd.Context(), id)
-		if gerr != nil {
-			return fmt.Errorf("read budget: %w", gerr)
+	switch {
+	case rev.pinned:
+	case file != "":
+		old, err := c.GetResource(cmd.Context(), aiplex.Budgets, id)
+		if err != nil {
+			return fmt.Errorf("read budget: %w", err)
 		}
-		if file == "" {
-			spec = cur.Spec
+		warnUnreadBudget(cmd, old)
+		rev.read(old.Revision)
+	default:
+		cur, err := c.GetBudget(cmd.Context(), id)
+		if err != nil {
+			return fmt.Errorf("read budget: %w", err)
 		}
+		spec = cur.Spec
 		rev.read(cur.Revision)
 	}
 	if err := applyBudgetUpdateFlags(cmd.Context(), c, cmd.Flags(), f, &spec, adds, removes); err != nil {
@@ -1169,14 +1234,15 @@ func budgetsDeleteCmd() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
-			cur, err := c.GetBudget(cmd.Context(), args[0])
+			// Not GetBudget, which refuses a budget that a newer release saved.
+			stored, err := c.GetResource(cmd.Context(), aiplex.Budgets, args[0])
 			if err != nil {
 				return fmt.Errorf("read budget: %w", err)
 			}
 			if err := confirm(cmd, yes, "Delete budget "+args[0]+"? Its limit stops applying to its members."); err != nil {
 				return err
 			}
-			if err = c.DeleteBudget(cmd.Context(), args[0], cur.Revision); err != nil {
+			if err = c.DeleteBudget(cmd.Context(), args[0], stored.Revision); err != nil {
 				return spExplain("delete budget", err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Deleted budget %s\n", args[0])

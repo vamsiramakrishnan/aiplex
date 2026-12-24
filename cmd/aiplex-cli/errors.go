@@ -302,7 +302,7 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 		case "QUOTA_BUDGETS_UNAVAILABLE":
 			hints = append(hints,
 				"QuotaPlex failed closed because budget evaluation or the quota store is unavailable.",
-				"Check the API health and quota status with: aiplex health",
+				"A saved budget that this release cannot read has the same effect. Look for one with: aiplex doctor",
 			)
 		case "TENANT_UNAVAILABLE":
 			// docs/tenant-authority.md: unknown directory state is refused, and

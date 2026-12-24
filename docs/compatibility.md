@@ -17,6 +17,22 @@ The compatibility boundary excludes internal Go packages, database tables, gener
 
 ## Upgrade from 2.2.0
 
+Replicas of 2.2.0 and of this release can use one database at the same time, so a rolling
+upgrade needs no downtime. A rollback to 2.2.0 needs no step: 2.2.0 reads everything that
+this release writes. The sections below name what changes for operators and callers.
+
+### Database
+
+- PostgreSQL 13 or newer is required. On an older server the migration fails and the
+  API does not start.
+- The first replica that starts brings the schema from version 5 to version 8. 2.2.0
+  works on version 8.
+- On PostgreSQL, version 8 replaces two indexes of `module_resources` with one. Writes to
+  that table wait while the new index is built; reads do not. Before the replica removes an
+  old index, it waits for every open transaction that uses the table, such as a running
+  backup. The other replicas keep serving meanwhile, and a replica that is stopped while it
+  waits continues at its next start.
+
 ### Quota
 
 **Calls end differently**
@@ -111,20 +127,61 @@ See [load shedding](high-availability.md#load-shedding) and
   until you ask with `--top-spenders` or `include_top_spenders=true`. 2.2.0 summed them
   for every administrator, which timed out on budgets with many calls. An integration
   that reads `top_spenders` has to add the parameter.
-- PostgreSQL 13 or newer is required. On an older server the migration fails and the
-  API does not start.
 - Two writers that create the same resource at once get one success and one revision
   conflict. On PostgreSQL the second could get a `500` before.
+- `aiplex db migrate --dry-run` ends with the exit code that the copy would have: `5` if the
+  target holds data and `--overwrite` is missing, `2` if text needs `--escape-text`. 2.2.0
+  ended with `0`. A script that only reads the plan has to allow for that.
+- A PostgreSQL URL with an unescaped `@` in the password is refused, by `aiplex db migrate`
+  and at the start of the API. Write it as `%40`.
+- `GET /api/v1/identity/oauth-profiles` also returns profiles that the server refuses to use,
+  such as one with a loopback endpoint that was saved in development mode. 2.2.0 left them
+  out. An export now holds them, and an import into a server that refuses one fails for it
+  and names it. Correct or delete such a profile before you export.
+  field `claimed_at`, which 2.2.0 cannot read: it answers `503 BUDGETS_UNAVAILABLE` for that
+  key and applies nothing. This release also
+- The API sets `created_at` of a budget override itself, to the time when its terms last
+  changed, and ignores the one in the request. A run that is finished late keeps the
+  overrides that are newer than itself. 2.2.0 stored the time that the client sent, and its
+  Console sent the old time with a changed limit. If a run of overrides was interrupted
+  before the upgrade, check the limits that somebody has changed since before you repeat its
+  request.
+
+### Bulk adjustments
+
+- Repeat an `adjustments:bulk` request, or
+  [finish an interrupted run](budgets.md#finish-an-interrupted-run), only when every replica
+  runs this release. A 2.2.0 replica can refuse a request that a new one ran with
+  `409 IDEMPOTENCY_CONFLICT`. Nothing is granted twice.
 
 ## Upgrade from 2.1.0
 
+**Do not use `self_service_topup` or `refusal_message` on a budget until every
+API replica runs 2.2.0 or later.** 2.1.0 does not know these two fields. While
+one saved budget has one of them, a 2.1.0 replica refuses every call of that
+tenant with `503 QUOTA_BUDGETS_UNAVAILABLE`, during a rolling upgrade and after
+a rollback. Its log line `budgets unavailable` names the budget and the field.
+
+Remove both fields in every tenant before you roll back to 2.1.0:
+
+```bash
+aiplex budgets list -o json \
+  | jq -r '.[] | select(.spec | has("self_service_topup") or has("refusal_message")) | .id'
+aiplex budgets get BUDGET -o yaml > budget.yaml   # delete the two lines, then:
+aiplex budgets update BUDGET -f budget.yaml
+```
+
+After 2.2.0, `aiplex budgets update BUDGET --self-service-topup --refusal-message ""`
+does the same: a field at its default is no longer stored. On 2.2.0,
+`--self-service-topup` stores `true`, and 2.1.0 refuses that too. If only 2.1.0
+replicas are left, delete the budget and create it again without the fields.
+
 Existing access points, budgets, policies, SDKs and database schemas remain
-compatible with no required schema migration. Optional features in 2.2.0
-(shared SQL rate limiting via `AIPLEX_RATE_LIMIT_BACKEND=store`, automatic
-resolution of `client_disconnected` or aged unknown quota attempts via
-`AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` /
-`AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER`, and per-budget
-`self_service_topup: false` / `refusal_message`) are opt-in.
+compatible with no required schema migration. Two more features of 2.2.0 are
+opt-in: shared SQL rate limiting (`AIPLEX_RATE_LIMIT_BACKEND=store`) and
+automatic resolution of `client_disconnected` or aged unknown quota attempts
+(`AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER`,
+`AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER`).
 
 Delegated OAuth session caching (`AIPLEX_OAUTH_SESSION_CACHE_TTL=30s`) and the
 reserved control-plane load-shedding lane (`AIPLEX_ADMIN_MAX_IN_FLIGHT`,

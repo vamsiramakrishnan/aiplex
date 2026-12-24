@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -13,7 +16,7 @@ const budgetStatusJSON = `{"id":"platform","display_name":"Platform team","unit"
 func TestBudgetsListGetStatusAndDelete(t *testing.T) {
 	var calls []spCall
 	spServer(t, &calls, map[string]string{
-		"GET /api/v1/budgets":                 "[" + budgetRecord + "]",
+		"GET /api/v1/budgets/":                "[" + budgetRecord + "]",
 		"GET /api/v1/budgets/platform":        budgetRecord,
 		"GET /api/v1/budgets/platform/status": budgetStatusJSON,
 		"DELETE /api/v1/budgets/platform":     "204",
@@ -222,7 +225,7 @@ func TestBudgetsEnterpriseMultiWindowRollingPartitionOverrideAndScopeKey(t *test
 
 	var calls []spCall
 	spServer(t, &calls, map[string]string{
-		"GET /api/v1/budgets":                     "[" + multiWindowSpec + "]",
+		"GET /api/v1/budgets/":                    "[" + multiWindowSpec + "]",
 		"GET /api/v1/budgets/seat-default":        multiWindowSpec,
 		"PUT /api/v1/budgets/seat-default":        multiWindowSpec,
 		"GET /api/v1/budgets/seat-single":         singleWindowSpec,
@@ -361,7 +364,7 @@ func TestBudgetsCreateAndUpdateAnchorSurfaceAndModelPrefix(t *testing.T) {
 	var calls []spCall
 	spServer(t, &calls, map[string]string{
 		"GET /api/v1/iam/whoami":        `{"identity":{"provider":"https://idp.example","pool_id":"people"}}`,
-		"GET /api/v1/budgets":           "[" + anchoredSpec + "]",
+		"GET /api/v1/budgets/":          "[" + anchoredSpec + "]",
 		"GET /api/v1/budgets/vertex-1p": anchoredSpec,
 		"PUT /api/v1/budgets/vertex-1p": anchoredSpec,
 		"PUT /api/v1/budgets/new-1p":    `{"tenant_id":"t","kind":"budget","id":"new-1p","revision":1,"spec":{"id":"new-1p"}}`,
@@ -766,5 +769,123 @@ func TestBudgetsPreviewSurfaceResolvedWindowsOverrideTiersAndConflicts(t *testin
 		if !strings.Contains(fallbackOut, want) {
 			t.Fatalf("fallback preview missing %q:\n%s", want, fallbackOut)
 		}
+	}
+}
+
+// A budget saved by a newer release stops every call of the tenant. Finding,
+// printing, replacing or deleting it must not depend on reading all of it.
+func TestBudgetOfANewerRelease(t *testing.T) {
+	const spec = `{"id":"seat","parent":"eng","limit":{"unit":"cost","currency":"USD","amount":"25.00"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"},"members":{"principals":["alice"]}}`
+	const newer = `{"id":"seat","parent":"eng","limit":{"unit":"cost","currency":"USD","amount":"25.00"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"},"members":{"principals":["alice"],"regions":["eu"]}}`
+	const parent = `{"tenant_id":"t","kind":"budget","id":"eng","revision":2,"spec":{"id":"eng","limit":{"unit":"cost","currency":"USD","amount":"100.00"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"},"members":{"groups":[{"source":"source-x","id":"eng"}]}}}`
+	record := func(revision, spec string) string {
+		return `{"tenant_id":"t","kind":"budget","id":"seat","revision":` + revision + `,"spec":` + spec + `}`
+	}
+	file := filepath.Join(t.TempDir(), "seat.json")
+	if err := os.WriteFile(file, []byte(spec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(stored, format string, args ...string) (stdout, stderr string, calls []spCall, err error) {
+		t.Helper()
+		spServer(t, &calls, map[string]string{
+			"GET /api/v1/budgets/":        "[" + record("7", stored) + "," + parent + "]",
+			"GET /api/v1/budgets/seat":    record("7", stored),
+			"PUT /api/v1/budgets/seat":    record("8", spec),
+			"DELETE /api/v1/budgets/seat": "204",
+		})
+		output = format
+		var out, notes strings.Builder
+		cmd := budgetsCmd()
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetOut(&out)
+		cmd.SetErr(&notes)
+		cmd.SetArgs(args)
+		err = cmd.Execute()
+		return out.String(), notes.String(), calls, err
+	}
+	const unknown = `budget contains an unmodeled field at "spec.members.regions"`
+	const seen = "  limit: {\"unit\":\"cost\",\"currency\":\"USD\",\"amount\":\"25.00\"}\n" +
+		"  window: {\"kind\":\"calendar\",\"unit\":\"month\",\"time_zone\":\"UTC\"}\n" +
+		"  parent: \"eng\"\n" +
+		"  members: {\"principals\":[\"alice\"],\"regions\":[\"eu\"]}\n"
+	for _, tc := range []struct {
+		args  []string
+		shows bool // what it replaces
+	}{
+		{[]string{"delete", "seat", "--yes"}, false},
+		{[]string{"update", "seat", "-f", file}, true},
+		{[]string{"create", "seat", "-f", file, "--update"}, true},
+	} {
+		for _, stored := range []string{newer, spec} {
+			_, notes, calls, err := run(stored, "table", tc.args...)
+			if err != nil {
+				t.Fatalf("%v: %v", tc.args, err)
+			}
+			if last := calls[len(calls)-1]; last.method == "GET" || strings.Trim(last.ifMatch, `"`) != "7" {
+				t.Errorf("%v ended with %+v", tc.args, last)
+			}
+			if shown := strings.Contains(notes, "cannot read budget seat in full: "+unknown+"\nRevision 7 has:\n"+seen); shown != (tc.shows && stored == newer) {
+				t.Errorf("%v shows what it replaces: %v\n%s", tc.args, shown, notes)
+			}
+		}
+	}
+
+	sorted := func(doc string) string {
+		t.Helper()
+		value, err := decodeSingleDoc([]byte(doc))
+		if err != nil {
+			t.Fatal(err, doc)
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	const listed = "Note: this release cannot read budget seat in full: " + unknown + ". Print it with: aiplex budgets get seat -o yaml\n"
+	for _, format := range []string{"json", "yaml"} {
+		out, notes, _, err := run(newer, format, "get", "seat")
+		if err != nil || !strings.HasSuffix(notes, "cannot read it in full: "+unknown+"\n") {
+			t.Errorf("get -o %s: %v\n%s", format, err, notes)
+		}
+		if sorted(out) != sorted(record("7", newer)) {
+			t.Errorf("get -o %s printed\n%s", format, out)
+		}
+		out, notes, _, err = run(newer, format, "list")
+		if err != nil || notes != listed {
+			t.Errorf("list -o %s: %v\n%s", format, err, notes)
+		}
+		if sorted(out) != sorted("["+record("7", newer)+","+parent+"]") {
+			t.Errorf("list -o %s printed\n%s", format, out)
+		}
+	}
+	out, notes, _, err := run(newer, "table", "list")
+	if err != nil || notes != listed {
+		t.Errorf("list: %v\n%s", err, notes)
+	}
+	var cells [][]string
+	for line := range strings.Lines(out) {
+		cells = append(cells, strings.Fields(line))
+	}
+	if len(cells) != 3 || !slices.Equal(cells[1], []string{"seat", "unknown", "unknown", "unknown", "unknown", "unknown", "7"}) ||
+		!slices.Equal(cells[2], []string{"eng", "-", "-", "100.00", "USD", "month", "(UTC)", "1", "2"}) {
+		t.Errorf("list printed\n%s", out)
+	}
+	_, _, _, err = run(newer, "table", "get", "seat")
+	if ce, ok := err.(*cliError); !ok || ce.code != exitUsage || !strings.HasSuffix(ce.msg, unknown) || !strings.Contains(strings.Join(ce.hints, "\n"), "budgets get seat -o yaml") {
+		t.Errorf("get: %T %v", err, err)
+	}
+	// Changing one field would drop the one this release does not know.
+	if _, _, calls, err := run(newer, "table", "update", "seat", "--amount", "5.00"); err == nil || !strings.Contains(err.Error(), "spec.members.regions") || len(calls) != 1 {
+		t.Errorf("%v after %+v", err, calls)
+	}
+}
+
+func TestBudgetsGetShowsTopUpAndRefusalSettings(t *testing.T) {
+	var calls []spCall
+	spServer(t, &calls, map[string]string{"GET /api/v1/budgets/seat": `{"tenant_id":"t","kind":"budget","id":"seat","revision":7,"spec":{"id":"seat","limit":{"unit":"cost","currency":"USD","amount":"25.00"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"},"members":{"principals":["alice"]},"self_service_topup":false,"refusal_message":"Ask the platform team"}}`})
+	out, err := runSP(t, "", budgetsCmd(), "get", "seat")
+	if err != nil || !strings.Contains(out, "self_service_topup: false") || !strings.Contains(out, "Refusal message: Ask the platform team") {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

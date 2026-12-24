@@ -307,7 +307,7 @@ func readSpecFile(path string, out any) error {
 	if strings.EqualFold(filepath.Ext(path), ".json") && !json.Valid(data) {
 		return fmt.Errorf("invalid JSON")
 	}
-	doc, err := decodeSingleYAMLDoc(data)
+	doc, err := decodeSingleDoc(data)
 	if err != nil {
 		return fmt.Errorf("invalid spec: %w", err)
 	}

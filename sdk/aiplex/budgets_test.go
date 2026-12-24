@@ -3,8 +3,10 @@ package aiplex_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
@@ -61,6 +63,29 @@ func TestBudgetClientRoutesAndRevisions(t *testing.T) {
 	for i := range want {
 		if calls[i] != want[i] {
 			t.Fatalf("call %d: %+v want %+v", i, calls[i], want[i])
+		}
+	}
+}
+
+// An API of 2.2.0 stores the field as it is sent, and 2.1.0 cannot read it.
+func TestPutBudgetLeavesOutDefaultTopUpSetting(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		body = string(raw)
+		_, _ = w.Write([]byte(`{"id":"seat","revision":2,"spec":{"id":"seat"}}`))
+	}))
+	defer srv.Close()
+	c := aiplex.NewClient(srv.URL)
+	for setting, sent := range map[bool]bool{true: false, false: true} {
+		if _, err := c.PutBudget(t.Context(), aiplex.Budget{ID: "seat", SelfServiceTopUp: &setting}, 1); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(body, "self_service_topup") != sent {
+			t.Errorf("%v sends %s", setting, body)
 		}
 	}
 }

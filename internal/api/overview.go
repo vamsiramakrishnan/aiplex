@@ -450,6 +450,12 @@ func (h *OverviewHandler) Diagnostics(w http.ResponseWriter, r *http.Request) {
 		}
 		warnings = append(warnings, quotaWarnings...)
 	}
+	budgetWarnings, err := h.Connected.unreadableBudgetWarnings(r.Context(), tenant)
+	if err != nil {
+		Error(w, r, http.StatusInternalServerError, "DIAGNOSTICS_FAILED", err.Error())
+		return
+	}
+	warnings = append(warnings, budgetWarnings...)
 	if warnings == nil {
 		warnings = []OperatorWarning{}
 	}

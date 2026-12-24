@@ -50,12 +50,12 @@ func TestSameDecimalAmountCanonicalTopUpIdempotency(t *testing.T) {
 	}
 	b := a
 	b.Amount = "1.00"
-	if !topUpMatches(a, b, true) {
-		t.Fatal("topUpMatches rejected equivalent decimal amounts 1.0 and 1.00")
+	if !sameEntryTerms(a, b, true) {
+		t.Fatal("sameEntryTerms rejected equivalent decimal amounts 1.0 and 1.00")
 	}
 	b.Amount = "1.01"
-	if topUpMatches(a, b, true) {
-		t.Fatal("topUpMatches accepted conflicting amounts 1.0 and 1.01")
+	if sameEntryTerms(a, b, true) {
+		t.Fatal("sameEntryTerms accepted conflicting amounts 1.0 and 1.01")
 	}
 }
 

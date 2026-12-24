@@ -38767,7 +38767,7 @@
     },
     "/api/v1/budgets/{id}/adjustments:bulk": {
       "post": {
-        "description": "Validate or apply up to 20,000 idempotent per-principal budget adjustments for a budget.",
+        "description": "Validate or apply up to 20,000 per-principal budget adjustments (16 MiB) for a budget. The API applies an idempotency_key once and answers a repeat of the same request with the first result, so a request without an answer can be sent again unchanged.",
         "operationId": "bulkBudgetAdjustments",
         "parameters": [
           {

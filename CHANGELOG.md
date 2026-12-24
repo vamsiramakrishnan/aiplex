@@ -12,6 +12,8 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex_quota_settlement_backlog` and `aiplex_quota_settlement_oldest_age_seconds` show usage reports that wait to be booked. `aiplex doctor` reports `QUOTA_SETTLEMENT_BACKLOG`, and the alert `AIPlexQuotaSettlementBacklog` fires after five minutes. `aiplex quota inventory terminal-pending` and the Console list them with the reason of the last failure.
 - `loadtest quota` measures on your own PostgreSQL database what a shared budget adds to a call.
 - `aiplex access-points simulate`, the API, the SDKs and the Console name the error code a call would get from each blocked backend.
+- `aiplex doctor` names a saved budget that the API cannot read (`BUDGETS_UNREADABLE`), and such a budget can be replaced in place.
+- `aiplex budgets get` shows `self_service_topup: false` and the refusal message.
 
 ### Changed
 
@@ -26,8 +28,9 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex_http_requests_shed_total` has the label `lane`, and refusals are logged once per lane and reason every ten seconds with the caller that holds the most slots.
 - The chart's default for `api.concurrency.adminMaxQueued` is 64, as in the API. It was 32.
 - `aiplex access-points simulate` runs the checks of a live call instead of a copy of some of them, for the plain and the streaming request. A check with `--expect eligible` can now fail for an alias whose calls already fail.
+- `aiplex budgets bulk-adjust` sends 1,000 rows per request. A repeat with the same key continues where the command stopped.
+- `POST /api/v1/budgets/{id}/adjustments:bulk` finishes a request that it accepted even if the caller disconnects.
 - Budget status leaves out top spenders until an admin asks with `--top-spenders` or `include_top_spenders=true`. They are summed from the usage ledger, which timed out on budgets with many calls. An empty list now means that nobody has spent; if the ledger cannot be read or has no record of what the counters show, the field is missing.
-- PostgreSQL 13 or newer is required.
 
 ### Fixed
 
@@ -46,10 +49,20 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Each call read the revision of every saved resource of the tenant to notice configuration changes. It now reads one short table, however much is configured.
 - Writers of different resources no longer fail each other on PostgreSQL. Writers of the same resource wait, and the later one gets a revision conflict.
 - Later pages of usage and audit listings no longer read all pages before them on PostgreSQL.
+- `aiplex budgets bulk-adjust`, `aiplex import`, `aiplex usage licensed-seats sync` and every other command that reads a file no longer refuse a file with more than 10,000 values.
+- An `adjustments:bulk` row whose `entry_id` was granted before and removed fails with `entry_id already granted`. 2.2.0 said `resource revision conflict`.
+- The API sets `created_at` of a budget override itself: the time when its terms last changed. A limit that was changed in the Console kept its old time, and `aiplex budgets adjustments set` stored none.
+- An OAuth profile that the server refuses to use is listed and can be read, so an administrator can correct or delete it, and `aiplex export` holds it. 2.2.0 left it out of the list and answered `409` for it.
+- A PostgreSQL URL with an unescaped `@` in the password is refused with a message that says so. The API used to look for the part behind the `@` as a host, and wrote it to the log.
+- `adjustments:bulk` recognises a repeat with an equal amount (`"1.0"` and `"1.00"`) or scope, like the route for a single top-up.
+- Reads and writes of one stored resource on PostgreSQL no longer scan all resources of its kind while the database has no statistics for them.
+- `aiplex budgets update --self-service-topup` and `--refusal-message ""` remove the field from the saved budget.
 
 ### Upgrade
 
 Read [Upgrade from 2.2.0](docs/compatibility.md#upgrade-from-220).
+If 2.1.0 replicas still use the same database, do not set `self_service_topup` or `refusal_message`, which are new in 2.2.0: one budget with either of them makes 2.1.0 refuse all calls of the tenant. Remove both before a rollback to 2.1.0. See [Upgrade from 2.1.0](docs/compatibility.md#upgrade-from-210).
+
 
 ## [2.2.0] - 2026-12-21
 

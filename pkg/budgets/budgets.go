@@ -104,10 +104,10 @@ type Budget struct {
 	ID          string       `json:"id"`
 	DisplayName string       `json:"display_name,omitempty"`
 	Parent      string       `json:"parent,omitempty"`
-	Limit       Limit        `json:"limit,omitempty"`
-	Window      Window       `json:"window,omitempty"`
+	Limit       Limit        `json:"limit,omitzero"`
+	Window      Window       `json:"window,omitzero"`
 	Windows     []WindowSpec `json:"windows,omitempty"`
-	Members     Members      `json:"members,omitempty"`
+	Members     Members      `json:"members,omitzero"`
 	// Partition controls counter isolation. Partitioned budgets cannot be
 	// parents of child budgets.
 	Partition string `json:"partition,omitempty"`
@@ -163,6 +163,17 @@ func (b Budget) AllowsSelfServiceTopUp() bool {
 		return *b.SelfServiceTopUp
 	}
 	return true
+}
+
+// Stored returns the budget as it is saved, without self_service_topup when
+// that is true, its default. A release that does not know a field refuses the
+// record, and with it every call of the tenant, so a field is saved only while
+// it changes something.
+func (b Budget) Stored() Budget {
+	if b.AllowsSelfServiceTopUp() {
+		b.SelfServiceTopUp = nil
+	}
+	return b
 }
 
 // Limit is what the budget caps. Amount is an exact decimal string: an

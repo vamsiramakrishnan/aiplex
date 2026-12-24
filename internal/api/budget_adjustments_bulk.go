@@ -17,15 +17,19 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 )
 
 const (
-	MaxBulkAdjustmentBodyBytes  = 16 << 20
-	maxBulkAdjustmentBodyBytes  = MaxBulkAdjustmentBodyBytes
-	maxBulkAdjustmentItems      = 20000
-	maxStoredBulkResultBytes    = 512 << 10
-	maxBulkIdempotencyKeyBytes  = 128
-	maxBulkAdjustmentReasonLen  = 256
+	MaxBulkAdjustmentBodyBytes = 16 << 20
+	maxBulkAdjustmentBodyBytes = MaxBulkAdjustmentBodyBytes
+	maxBulkAdjustmentItems     = 20000
+	maxStoredBulkResultBytes   = 512 << 10
+	maxBulkIdempotencyKeyBytes = 128
+	maxBulkAdjustmentReasonLen = 256
+	// bulkApplyTimeout bounds a claimed run that outlives its request. It ends
+	// a run on a stuck database, not a slow one.
+	bulkApplyTimeout            = 5 * time.Minute
 	maxBulkAdjustmentExpiryDays = 100 * 365 * 86400
 
 	// MaxBulkControlBodyBytes caps POST /adjustments:bulk and
@@ -106,24 +110,27 @@ type validatedBulkHeader struct {
 	windowID       string
 	model          string
 	expiresAt      *time.Time
+	relativeExpiry bool // expiresAt counts from now
 	reason         string
 	grantedBy      string
 	requestSHA256  string
 	now            time.Time
+	began          time.Time // when the run began. That is now, unless the request resumes it
+	resumes        bool      // the run was claimed before and has no result
 }
 
 type stagedBulkRow struct {
-	rowIdx        int
-	scopeKey      string
-	principalID   string
-	amount        string
-	entryID       string
-	adjID         string
-	expectedRev   uint64
-	hasExpRev     bool
-	parsedSuccess bool
-	rowError      string
-	entry         budgets.AdjustmentEntry
+	rowIdx      int
+	scopeKey    string
+	principalID string
+	amount      string
+	entryID     string
+	ownEntryID  bool   // the request gives the entry ID
+	adjID       string // set if the row is valid for itself
+	expectedRev uint64
+	hasExpRev   bool
+	entry       budgets.AdjustmentEntry
+	err         error // why the row is not written
 }
 
 func (c *budgetAdjustmentsController) bulkAdjustBudget(w http.ResponseWriter, r *http.Request) {
@@ -151,16 +158,21 @@ func (c *budgetAdjustmentsController) bulkAdjustBudget(w http.ResponseWriter, r 
 		return
 	}
 
-	if !req.DryRun {
-		existing, found, err := budgets.GetBulkAdjustmentRun(r.Context(), c.h.Store, tenant, budgetID, hdr.idempotencyKey)
-		if err != nil {
-			budgetStoreError(w, r, err)
+	run, found, err := budgets.GetBulkAdjustmentRun(r.Context(), c.h.Store, tenant, budgetID, hdr.idempotencyKey)
+	if err != nil {
+		budgetStoreError(w, r, err)
+		return
+	}
+	if found {
+		interrupted := bulkRunWait(run, hdr.now) <= 0
+		if !run.Pending || !sameBulkRequest(run, budgetID, req, hdr) || !req.DryRun && !interrupted {
+			c.writeBulkReplay(w, r, run, budgetID, req, hdr)
 			return
 		}
-		if found {
-			writeBulkReplay(w, r, existing, hdr.requestSHA256)
-			return
-		}
+		// Default entry IDs come from the fingerprint. With the stored one, the
+		// rows that an earlier attempt applied are recognized.
+		hdr.requestSHA256 = run.RequestSHA256
+		hdr.began, hdr.resumes = run.CreatedAt, true
 	}
 
 	// A completed run remains replayable after its window closes. New
@@ -176,65 +188,103 @@ func (c *budgetAdjustmentsController) bulkAdjustBudget(w http.ResponseWriter, r 
 	}
 
 	rows := c.stageBulkRows(tenant, budgetID, target, hdr, req.Items)
+	if hdr.resumes {
+		settleEarlierRows(hdr, rows, existingByID)
+	}
 	if req.DryRun {
-		if hdr.mode == budgets.AdjustmentModeTopUp {
-			for i, row := range rows {
-				if !row.parsedSuccess {
-					continue
-				}
-				used, err := c.hasGrantMarker(r.Context(), tenant, grantMarkerID(row.adjID, row.entryID))
-				if err != nil {
-					budgetStoreError(w, r, err)
-					return
-				}
-				if used {
-					rows[i].parsedSuccess = false
-					rows[i].rowError = "entry_id already granted"
-				}
-			}
+		resp, err := c.evaluateBulkDryRun(r.Context(), tenant, budgetID, hdr, rows, existingByID)
+		if err != nil {
+			budgetStoreError(w, r, err)
+			return
 		}
-		resp := evaluateBulkDryRun(budgetID, hdr, rows, existingByID)
 		JSON(w, http.StatusOK, resp)
 		return
 	}
 
+	// From the claim on, the run no longer depends on the caller staying
+	// connected. Its time counts from the start of the request, as in bulkRunWait.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), bulkApplyTimeout-c.h.now().Sub(hdr.now))
+	defer cancel()
+
 	// Pin the payload before the first row mutation. A completed receipt
 	// alone is too late: different scopes could both commit under one key.
-	id := budgets.BulkAdjustmentRunResourceID(budgetID, hdr.idempotencyKey)
-	claim, created, err := budgets.SaveBulkAdjustmentRun(r.Context(), c.h.Store, tenant, budgets.BulkAdjustmentRun{
-		ID: id, TenantID: tenant, BudgetID: budgetID, IdempotencyKey: hdr.idempotencyKey, RequestSHA256: hdr.requestSHA256,
-		CreatedBy: hdr.grantedBy, CreatedAt: hdr.now, Total: len(rows), Pending: true,
-	})
-	if errors.Is(err, resources.ErrConflict) {
-		Error(w, r, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "idempotency_key was already used with a different request payload")
-		return
+	claim := budgets.BulkAdjustmentRun{
+		TenantID: tenant, BudgetID: budgetID, IdempotencyKey: hdr.idempotencyKey, RequestSHA256: hdr.requestSHA256,
+		CreatedBy: hdr.grantedBy, CreatedAt: hdr.began, Total: len(rows), Pending: true, Revision: run.Revision,
 	}
-	if err != nil {
-		budgetStoreError(w, r, err)
-		return
+	if hdr.resumes {
+		claim.ClaimedAt = hdr.now
 	}
-	if !created {
-		writeBulkReplay(w, r, claim, hdr.requestSHA256)
-		return
-	}
-	resp, err := c.applyBulkRows(r.Context(), tenant, budgetID, hdr, rows, existingByID, claim.Revision)
-	if err != nil {
+	run, claimed, err := budgets.SaveBulkAdjustmentRun(ctx, c.h.Store, tenant, claim)
+	if claimed {
+		var resp BulkAdjustmentResponse
+		if resp, err = c.applyBulkRows(ctx, tenant, budgetID, hdr, rows, existingByID, run.Revision); err == nil {
+			JSON(w, http.StatusOK, resp)
+			return
+		}
 		c.cache.Invalidate(tenant) // an earlier chunk may have committed
+	}
+	if errors.Is(err, resources.ErrConflict) {
+		// Another request holds the key: one on a 2.2.0 replica, which
+		// fingerprints it differently, or one that took this run over.
+		run, _, err = budgets.GetBulkAdjustmentRun(r.Context(), c.h.Store, tenant, budgetID, hdr.idempotencyKey)
+	}
+	if err != nil {
 		budgetStoreError(w, r, err)
 		return
 	}
-	JSON(w, http.StatusOK, resp)
+	c.writeBulkReplay(w, r, run, budgetID, req, hdr)
 }
 
-func writeBulkReplay(w http.ResponseWriter, r *http.Request, run budgets.BulkAdjustmentRun, hash string) {
+func (c *budgetAdjustmentsController) writeBulkReplay(w http.ResponseWriter, r *http.Request, run budgets.BulkAdjustmentRun, budgetID string, req BulkAdjustmentRequest, hdr validatedBulkHeader) {
 	switch {
-	case run.RequestSHA256 != hash:
+	case !sameBulkRequest(run, budgetID, req, hdr):
 		Error(w, r, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "idempotency_key was already used with a different request payload")
 	case run.Pending:
-		Error(w, r, http.StatusConflict, "BULK_ADJUSTMENT_PENDING", "no final receipt yet. Retry the same request to check for completion. If interrupted, reconcile individual scopes before granting again")
+		w.Header().Set("Retry-After", retry.FormatRetryAfter(max(time.Second, bulkRunWait(run, c.h.now()))))
+		Error(w, r, http.StatusConflict, "BULK_ADJUSTMENT_PENDING", "no result yet: the run is still being applied, or it was interrupted. Repeat the same request later. From the time in Retry-After on, it finishes an interrupted run")
 	default:
-		JSON(w, http.StatusOK, bulkResponseFromStoredRun(run, true))
+		JSON(w, http.StatusOK, bulkResponseFromStoredRun(run, req.DryRun))
 	}
+}
+
+// sameBulkRequest reports whether run was claimed by the request in hand.
+func sameBulkRequest(run budgets.BulkAdjustmentRun, budgetID string, req BulkAdjustmentRequest, hdr validatedBulkHeader) bool {
+	if run.RequestSHA256 == hdr.requestSHA256 {
+		return true
+	}
+	// 2.2.0 fingerprinted the rows as they were sent.
+	sent, err := bulkRequestHash(budgetID, req, hdr.currency, sentBulkItem)
+	return err == nil && run.RequestSHA256 == sent
+}
+
+// sentBulkItem is the row as sent, without outer spaces.
+func sentBulkItem(it BulkAdjustmentItem) BulkAdjustmentItem {
+	return BulkAdjustmentItem{
+		PrincipalID: strings.TrimSpace(it.PrincipalID),
+		ScopeKey:    strings.TrimSpace(it.ScopeKey),
+		Amount:      strings.TrimSpace(it.Amount),
+		EntryID:     strings.TrimSpace(it.EntryID),
+		ExpectedRev: it.ExpectedRev,
+	}
+}
+
+// canonicalBulkItem is the row with its scope and amount in one spelling each,
+// so "1.0" and "1.00" are the same request here as on the single top-up route.
+// The spellings are those most requests already use, so that a 2.2.0 replica
+// fingerprints them alike. A row the budget refuses stays as it was sent.
+func canonicalBulkItem(b budgets.Budget, it BulkAdjustmentItem) BulkAdjustmentItem {
+	it = sentBulkItem(it)
+	if scope, err := resolveBulkRowScope(b, it.PrincipalID, it.ScopeKey); err == nil {
+		it.PrincipalID, it.ScopeKey = "", scope
+		if b.EffectivePartition() == budgets.PartitionPerPrincipal {
+			it.PrincipalID, it.ScopeKey = strings.TrimPrefix(scope, "principal:"), ""
+		}
+	}
+	if amount, ok := canonicalDecimalAmount(it.Amount); ok {
+		it.Amount = amount
+	}
+	return it
 }
 
 func decodeBulkAdjustmentRequest(w http.ResponseWriter, r *http.Request) (BulkAdjustmentRequest, error) {
@@ -924,8 +974,11 @@ func (c *budgetAdjustmentsController) validateBulkHeader(r *http.Request, budget
 	if req.Mode != budgets.AdjustmentModeTopUp && req.Mode != budgets.AdjustmentModeOverrideLimit {
 		return hdr, withField("mode", fmt.Errorf("mode must be %q or %q", budgets.AdjustmentModeTopUp, budgets.AdjustmentModeOverrideLimit))
 	}
-	if len(req.Items) == 0 || len(req.Items) > maxBulkAdjustmentItems {
+	if len(req.Items) == 0 {
 		return hdr, withField("items", fmt.Errorf("items must contain 1..%d entries", maxBulkAdjustmentItems))
+	}
+	if n := len(req.Items); n > maxBulkAdjustmentItems {
+		return hdr, withField("items", fmt.Errorf("items must contain 1..%d entries, got %d. Send more rows in further requests, each with its own idempotency_key", maxBulkAdjustmentItems, n))
 	}
 	wantUnit := target.refBudget.EffectiveUnit()
 	if req.Unit != wantUnit {
@@ -967,7 +1020,9 @@ func (c *budgetAdjustmentsController) validateBulkHeader(r *http.Request, budget
 			grantedBy = gb
 		}
 	}
-	sha, err := canonicalBulkRequestHash(budgetID, req, currency)
+	sha, err := bulkRequestHash(budgetID, req, currency, func(it BulkAdjustmentItem) BulkAdjustmentItem {
+		return canonicalBulkItem(target.refBudget, it)
+	})
 	if err != nil {
 		return hdr, err
 	}
@@ -979,10 +1034,12 @@ func (c *budgetAdjustmentsController) validateBulkHeader(r *http.Request, budget
 		windowID:       windowID,
 		model:          model,
 		expiresAt:      exp,
+		relativeExpiry: exp != nil && req.ExpiresAt == nil,
 		reason:         reason,
 		grantedBy:      grantedBy,
 		requestSHA256:  sha,
 		now:            now,
+		began:          now,
 	}
 	return hdr, nil
 }
@@ -1014,7 +1071,9 @@ func validateBulkExpiry(req BulkAdjustmentRequest, now time.Time) (*time.Time, e
 	return nil, nil
 }
 
-func canonicalBulkRequestHash(budgetID string, req BulkAdjustmentRequest, currency string) (string, error) {
+// bulkRequestHash fingerprints a request. The field order below is stored
+// state: runs stored by 2.2.0 hold this layout with rows from sentBulkItem.
+func bulkRequestHash(budgetID string, req BulkAdjustmentRequest, currency string, item func(BulkAdjustmentItem) BulkAdjustmentItem) (string, error) {
 	var normExp *time.Time
 	if req.ExpiresAt != nil {
 		t := req.ExpiresAt.UTC()
@@ -1026,13 +1085,7 @@ func canonicalBulkRequestHash(budgetID string, req BulkAdjustmentRequest, curren
 	}
 	normItems := make([]BulkAdjustmentItem, len(req.Items))
 	for i, it := range req.Items {
-		normItems[i] = BulkAdjustmentItem{
-			PrincipalID: strings.TrimSpace(it.PrincipalID),
-			ScopeKey:    strings.TrimSpace(it.ScopeKey),
-			Amount:      strings.TrimSpace(it.Amount),
-			EntryID:     strings.TrimSpace(it.EntryID),
-			ExpectedRev: it.ExpectedRev,
-		}
+		normItems[i] = item(it)
 	}
 	canonical := struct {
 		BudgetID         string               `json:"budget_id"`
@@ -1110,8 +1163,15 @@ func (c *budgetAdjustmentsController) stageBulkRows(tenant, budgetID string, tar
 	if len(shortHash) > 12 {
 		shortHash = shortHash[:12]
 	}
+	keys := make([]budgets.BulkRow, len(items))
 	for i, item := range items {
 		rows[i] = stageOneBulkRow(i, budgetID, target, hdr, hasEngine, shortHash, item)
+		keys[i] = budgets.BulkRow{Scope: rows[i].scopeKey, EntryID: strings.TrimSpace(item.EntryID)}
+	}
+	for i, earlier := range budgets.RepeatedBulkRows(hdr.mode, keys) {
+		if rows[i].err == nil {
+			rows[i].err = fmt.Errorf("row %d is for the same scope", earlier)
+		}
 	}
 	return rows
 }
@@ -1150,7 +1210,8 @@ func stageOneBulkRow(i int, budgetID string, target adjustmentTargetSpec, hdr va
 	principalID := strings.TrimSpace(item.PrincipalID)
 	rawScope := strings.TrimSpace(item.ScopeKey)
 	entryID := strings.TrimSpace(item.EntryID)
-	if entryID == "" {
+	ownEntryID := entryID != ""
+	if !ownEntryID {
 		entryID = fmt.Sprintf("bulk-%s-%d", shortHash, i)
 	}
 	row := stagedBulkRow{
@@ -1159,12 +1220,13 @@ func stageOneBulkRow(i int, budgetID string, target adjustmentTargetSpec, hdr va
 		principalID: principalID,
 		amount:      strings.TrimSpace(item.Amount),
 		entryID:     entryID,
+		ownEntryID:  ownEntryID,
 		expectedRev: item.ExpectedRev,
 		hasExpRev:   item.ExpectedRev > 0,
 	}
 	scopeKey, serr := resolveBulkRowScope(target.refBudget, principalID, rawScope)
 	if serr != nil {
-		row.rowError = serr.Error()
+		row.err = serr
 		return row
 	}
 	row.scopeKey = scopeKey
@@ -1173,7 +1235,7 @@ func stageOneBulkRow(i int, budgetID string, target adjustmentTargetSpec, hdr va
 	if hdr.unit == budgets.UnitCost && !hasEngine {
 		if _, frac, ok := strings.Cut(row.amount, "."); ok && uint8(len(frac)) > scale {
 			if len(frac) > 18 {
-				row.rowError = fmt.Sprintf("amount %q exceeds maximum cost precision", row.amount)
+				row.err = fmt.Errorf("amount %q exceeds maximum cost precision", row.amount)
 				return row
 			}
 			scale = uint8(len(frac))
@@ -1181,15 +1243,15 @@ func stageOneBulkRow(i int, budgetID string, target adjustmentTargetSpec, hdr va
 	}
 	parsed, err := budgets.ParseAmount(row.amount, scale)
 	if err != nil {
-		row.rowError = err.Error()
+		row.err = err
 		return row
 	}
 	if hdr.mode == budgets.AdjustmentModeTopUp && parsed <= 0 {
-		row.rowError = "top-up amount must be positive"
+		row.err = errors.New("top-up amount must be positive")
 		return row
 	}
 	if hdr.mode == budgets.AdjustmentModeOverrideLimit && parsed < 0 {
-		row.rowError = "override limit cannot be negative"
+		row.err = errors.New("override limit cannot be negative")
 		return row
 	}
 
@@ -1197,6 +1259,12 @@ func stageOneBulkRow(i int, budgetID string, target adjustmentTargetSpec, hdr va
 	if hdr.expiresAt != nil {
 		t := *hdr.expiresAt
 		expCopy = &t
+	}
+	// The lifetime of a top-up counts from its grant. An override is as old as
+	// the decision for it, so that a later one is recognized.
+	created := hdr.now
+	if hdr.mode == budgets.AdjustmentModeOverrideLimit {
+		created = hdr.began
 	}
 	entry := budgets.AdjustmentEntry{
 		ID:        entryID,
@@ -1209,7 +1277,7 @@ func stageOneBulkRow(i int, budgetID string, target adjustmentTargetSpec, hdr va
 		ExpiresAt: expCopy,
 		Reason:    hdr.reason,
 		GrantedBy: hdr.grantedBy,
-		CreatedAt: hdr.now,
+		CreatedAt: created,
 	}
 	adjID := budgets.AdjustmentResourceID(budgets.AdjustmentTargetBudget, budgetID, scopeKey)
 	candidate := budgets.Adjustment{
@@ -1221,12 +1289,11 @@ func stageOneBulkRow(i int, budgetID string, target adjustmentTargetSpec, hdr va
 		Entries:     []budgets.AdjustmentEntry{entry},
 	}
 	if err := candidate.Validate(); err != nil {
-		row.rowError = err.Error()
+		row.err = err
 		return row
 	}
 	row.adjID = adjID
 	row.entry = entry
-	row.parsedSuccess = true
 	return row
 }
 
@@ -1265,7 +1332,7 @@ func buildUpdatedAdjustment(budgetID string, row stagedBulkRow, existing *resour
 			}
 			match = idx
 		} else if cur.ID == row.entry.ID {
-			return adj, 0, fmt.Errorf("entry_id %q already belongs to a top-up or another selector", cur.ID)
+			return adj, 0, errEntryIDTaken(cur.ID)
 		}
 	}
 	if match >= 0 {
@@ -1282,6 +1349,10 @@ func buildUpdatedAdjustment(budgetID string, row stagedBulkRow, existing *resour
 	return decoded, rev, nil
 }
 
+func errEntryIDTaken(id string) error {
+	return fmt.Errorf("entry_id %q already belongs to a top-up or another selector", id)
+}
+
 func sameOverrideScope(a, b budgets.AdjustmentEntry) bool {
 	return a.Mode == budgets.AdjustmentModeOverrideLimit &&
 		b.Mode == budgets.AdjustmentModeOverrideLimit &&
@@ -1292,65 +1363,32 @@ func sameOverrideScope(a, b budgets.AdjustmentEntry) bool {
 		a.Model == b.Model
 }
 
-func evaluateBulkDryRun(budgetID string, hdr validatedBulkHeader, rows []stagedBulkRow, existing map[string]resources.Record) BulkAdjustmentResponse {
-	simExisting := make(map[string]resources.Record, len(rows))
-	for k, v := range existing {
-		simExisting[k] = v
-	}
-	resp := BulkAdjustmentResponse{
-		ID:             budgets.BulkAdjustmentRunResourceID(budgetID, hdr.idempotencyKey),
-		BudgetID:       budgetID,
-		IdempotencyKey: hdr.idempotencyKey,
-		RequestSHA256:  hdr.requestSHA256,
-		DryRun:         true,
-		CreatedBy:      hdr.grantedBy,
-		CreatedAt:      hdr.now,
-		Total:          len(rows),
-		Results:        make([]BulkAdjustmentRowResponse, len(rows)),
-	}
+// evaluateBulkDryRun reports what a run would do now. It writes the rows to
+// existing only, so that a second top-up for a scope sees the first.
+func (c *budgetAdjustmentsController) evaluateBulkDryRun(ctx context.Context, tenant, budgetID string, hdr validatedBulkHeader, rows []stagedBulkRow, existing map[string]resources.Record) (BulkAdjustmentResponse, error) {
+	results := make([]BulkAdjustmentRowResponse, len(rows))
 	for i, row := range rows {
-		rr := BulkAdjustmentRowResultFromStaged(row)
-		if !row.parsedSuccess {
-			rr.Status = "invalid"
-			resp.Invalid++
-			resp.Failed++
-			resp.Results[i] = BulkAdjustmentRowResponse{BulkAdjustmentRowResult: rr}
-			continue
+		verdict := row.err
+		if verdict == nil {
+			write, refused := bulkRowWrite(tenant, budgetID, row, existing)
+			var err error
+			if verdict, err = c.checkGrantMarker(ctx, tenant, row, refused); err != nil {
+				return BulkAdjustmentResponse{}, err
+			}
+			if verdict == nil {
+				write.Record.Revision = write.Expected + 1
+				existing[row.adjID] = write.Record
+			}
 		}
-		var curPtr *resources.Record
-		if rec, ok := simExisting[row.adjID]; ok {
-			curCopy := rec
-			curPtr = &curCopy
-		}
-		adj, rev, err := buildUpdatedAdjustment(budgetID, row, curPtr)
-		if err != nil {
-			rr.Status = "invalid"
-			rr.Error = err.Error()
-			resp.Invalid++
-			resp.Failed++
-			resp.Results[i] = BulkAdjustmentRowResponse{BulkAdjustmentRowResult: rr}
-			continue
-		}
-		spec, merr := json.Marshal(adj)
-		if merr != nil {
-			rr.Status = "invalid"
-			rr.Error = merr.Error()
-			resp.Invalid++
-			resp.Failed++
-			resp.Results[i] = BulkAdjustmentRowResponse{BulkAdjustmentRowResult: rr}
-			continue
-		}
-		simExisting[row.adjID] = resources.Record{ID: row.adjID, Spec: spec, Revision: rev + 1}
-		rr.Status = "valid"
-		resp.Valid++
-		resp.Results[i] = BulkAdjustmentRowResponse{BulkAdjustmentRowResult: rr}
+		results[i] = bulkRowResult(row, verdict, "valid", "invalid")
 	}
-	return resp
+	return bulkResponse(budgetID, hdr, true, results), nil
 }
 
-// BulkAdjustmentRowResultFromStaged converts a staged row into a BulkAdjustmentRowResult.
-func BulkAdjustmentRowResultFromStaged(row stagedBulkRow) budgets.BulkAdjustmentRowResult {
-	return budgets.BulkAdjustmentRowResult{
+// bulkRowResult is the answer about one row. A dry run has other words than a
+// run for a row that can be applied and for one that cannot.
+func bulkRowResult(row stagedBulkRow, err error, done, refused string) BulkAdjustmentRowResponse {
+	rr := budgets.BulkAdjustmentRowResult{
 		Row:          row.rowIdx,
 		ScopeKey:     row.scopeKey,
 		PrincipalID:  row.principalID,
@@ -1358,113 +1396,109 @@ func BulkAdjustmentRowResultFromStaged(row stagedBulkRow) budgets.BulkAdjustment
 		Amount:       row.amount,
 		AdjustmentID: row.adjID,
 		EntryID:      row.entryID,
-		Error:        row.rowError,
+		Status:       done,
 	}
+	switch {
+	case errors.Is(err, errBulkRowApplied):
+		rr.Status = "applied"
+	case err != nil:
+		rr.Status, rr.Error = refused, err.Error()
+	}
+	return BulkAdjustmentRowResponse{BulkAdjustmentRowResult: rr}
+}
+
+func bulkResponse(budgetID string, hdr validatedBulkHeader, dryRun bool, results []BulkAdjustmentRowResponse) BulkAdjustmentResponse {
+	resp := BulkAdjustmentResponse{
+		ID:             budgets.BulkAdjustmentRunResourceID(budgetID, hdr.idempotencyKey),
+		BudgetID:       budgetID,
+		IdempotencyKey: hdr.idempotencyKey,
+		RequestSHA256:  hdr.requestSHA256,
+		DryRun:         dryRun,
+		CreatedBy:      hdr.grantedBy,
+		CreatedAt:      hdr.began,
+		Total:          len(results),
+		Results:        results,
+	}
+	for _, r := range results {
+		switch r.Status {
+		case "applied":
+			resp.Applied++
+		case "valid":
+			resp.Valid++
+		case "invalid":
+			resp.Invalid++
+			resp.Failed++
+		default:
+			resp.Failed++
+		}
+	}
+	return resp
 }
 
 func (c *budgetAdjustmentsController) applyBulkRows(ctx context.Context, tenant, budgetID string, hdr validatedBulkHeader, rows []stagedBulkRow, existing map[string]resources.Record, claimRevision uint64) (BulkAdjustmentResponse, error) {
 	results := make([]BulkAdjustmentRowResponse, len(rows))
-	var applied, failed int
-
-	pending := make([]int, 0, len(rows))
+	pending := make([]stagedBulkRow, 0, len(rows))
 	for i, row := range rows {
-		if !row.parsedSuccess {
-			rr := BulkAdjustmentRowResultFromStaged(row)
-			rr.Status = "failed"
-			results[i] = BulkAdjustmentRowResponse{BulkAdjustmentRowResult: rr}
-			failed++
+		if row.err != nil {
+			results[i] = bulkRowResult(row, row.err, "applied", "failed")
 			continue
 		}
-		pending = append(pending, i)
+		pending = append(pending, row)
 	}
 
 	for len(pending) > 0 {
-		var round []int
-		var nextRound []int
-		seen := make(map[string]struct{}, len(pending))
-		for _, idx := range pending {
-			adjID := rows[idx].adjID
-			if _, dup := seen[adjID]; dup {
-				nextRound = append(nextRound, idx)
-				continue
-			}
-			seen[adjID] = struct{}{}
-			round = append(round, idx)
+		round, later := oneRowPerScope(pending)
+		written, err := c.writeBulkRows(ctx, tenant, budgetID, hdr.mode, round, existing)
+		if err != nil {
+			return BulkAdjustmentResponse{}, err
 		}
-		batchIndices, batchItems := buildBatchRound(tenant, budgetID, rows, existing, round, results, &failed)
-		if len(batchItems) > 0 {
-			var putRes []resources.BatchPutResult
-			var err error
-			if hdr.mode == budgets.AdjustmentModeTopUp {
-				putRes, err = c.execGrantBatch(ctx, tenant, batchItems, batchIndices, rows)
-			} else {
-				putRes, err = c.execBatchPut(ctx, batchItems)
-			}
-			if err != nil {
-				return BulkAdjustmentResponse{}, err
-			}
-			roundCommitted := make([]string, 0, len(batchIndices))
-			for j, idx := range batchIndices {
-				rr := BulkAdjustmentRowResultFromStaged(rows[idx])
-				if putRes[j].Err != nil {
-					rr.Status = "failed"
-					rr.Error = putRes[j].Err.Error()
-					results[idx] = BulkAdjustmentRowResponse{BulkAdjustmentRowResult: rr}
-					failed++
-					continue
-				}
-				saved := putRes[j].Record
+		committed := make([]string, 0, len(round))
+		for i, row := range round {
+			saved, refused := written[i].Record, written[i].Err
+			if refused == nil {
 				existing[saved.ID] = saved
-				roundCommitted = append(roundCommitted, saved.ID)
-				rr.Status = "applied"
-				results[idx] = BulkAdjustmentRowResponse{BulkAdjustmentRowResult: rr, Revision: saved.Revision}
-				applied++
+				committed = append(committed, saved.ID)
+			} else if errors.Is(refused, resources.ErrConflict) {
+				if refused, err = c.afterBulkConflict(ctx, tenant, hdr, row, existing); err != nil {
+					return BulkAdjustmentResponse{}, err
+				}
 			}
-			c.cache.NoteLocalWrites(tenant, roundCommitted...)
+			result := bulkRowResult(row, refused, "applied", "failed")
+			result.Revision = saved.Revision
+			results[row.rowIdx] = result
 		}
-		pending = nextRound
+		c.cache.NoteLocalWrites(tenant, committed...)
+		pending = later
 	}
 
-	runID := budgets.BulkAdjustmentRunResourceID(budgetID, hdr.idempotencyKey)
-	savedRun, _ := buildStoredBulkRun(runID, tenant, budgetID, hdr, len(rows), applied, failed, results)
-	if err := savedRun.Validate(); err != nil {
+	resp := bulkResponse(budgetID, hdr, false, results)
+	run := storedBulkRun(tenant, resp)
+	if err := run.Validate(); err != nil {
 		return BulkAdjustmentResponse{}, err
 	}
-	raw, err := json.Marshal(savedRun)
+	raw, err := json.Marshal(run)
 	if err != nil {
 		return BulkAdjustmentResponse{}, err
 	}
-	// Finish a known outcome even if the original HTTP request disconnected.
-	// On a lost writer or uncertain store result the key remains fenced.
+	// Finish a known outcome even if the time for the rows is over. If the store
+	// does not confirm it, the key stays claimed and a repeated request finishes
+	// the run.
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if _, err = c.h.Store.Put(finish, resources.Record{TenantID: tenant, Kind: budgets.KindBulkAdjustmentRun, ID: runID, Spec: raw}, claimRevision); err != nil {
+	if _, err = c.h.Store.Put(finish, resources.Record{TenantID: tenant, Kind: budgets.KindBulkAdjustmentRun, ID: run.ID, Spec: raw}, claimRevision); err != nil {
 		return BulkAdjustmentResponse{}, err
 	}
-	return BulkAdjustmentResponse{
-		ID:               savedRun.ID,
-		BudgetID:         budgetID,
-		IdempotencyKey:   hdr.idempotencyKey,
-		RequestSHA256:    hdr.requestSHA256,
-		Replayed:         false,
-		ResultsTruncated: false,
-		CreatedBy:        hdr.grantedBy,
-		CreatedAt:        hdr.now,
-		Total:            len(rows),
-		Applied:          applied,
-		Failed:           failed,
-		Results:          results,
-	}, nil
+	return resp, nil
 }
 
-func bulkResponseFromStoredRun(run budgets.BulkAdjustmentRun, replayed bool) BulkAdjustmentResponse {
+func bulkResponseFromStoredRun(run budgets.BulkAdjustmentRun, dryRun bool) BulkAdjustmentResponse {
 	out := BulkAdjustmentResponse{
 		ID:               run.ID,
 		BudgetID:         run.BudgetID,
 		IdempotencyKey:   run.IdempotencyKey,
 		RequestSHA256:    run.RequestSHA256,
-		DryRun:           run.DryRun,
-		Replayed:         replayed,
+		DryRun:           dryRun,
+		Replayed:         true,
 		ResultsTruncated: run.Total > len(run.Results),
 		CreatedBy:        run.CreatedBy,
 		CreatedAt:        run.CreatedAt,
@@ -1479,46 +1513,73 @@ func bulkResponseFromStoredRun(run budgets.BulkAdjustmentRun, replayed bool) Bul
 	return out
 }
 
-func buildBatchRound(tenant, budgetID string, rows []stagedBulkRow, existing map[string]resources.Record, round []int, results []BulkAdjustmentRowResponse, failed *int) ([]int, []resources.BatchPutItem) {
-	batchIndices := make([]int, 0, len(round))
-	batchItems := make([]resources.BatchPutItem, 0, len(round))
-	for _, idx := range round {
-		row := rows[idx]
-		var curPtr *resources.Record
-		if rec, ok := existing[row.adjID]; ok {
-			curCopy := rec
-			curPtr = &curCopy
-		}
-		adj, rev, err := buildUpdatedAdjustment(budgetID, row, curPtr)
-		if err != nil {
-			rr := BulkAdjustmentRowResultFromStaged(row)
-			rr.Status = "failed"
-			rr.Error = err.Error()
-			results[idx] = BulkAdjustmentRowResponse{BulkAdjustmentRowResult: rr}
-			*failed++
+// oneRowPerScope takes the rows that can be written together. Rows for one scope
+// change the same record, so the others wait for a later round.
+func oneRowPerScope(rows []stagedBulkRow) (round, later []stagedBulkRow) {
+	seen := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if _, again := seen[row.adjID]; again {
+			later = append(later, row)
 			continue
 		}
-		spec, merr := json.Marshal(adj)
-		if merr != nil {
-			rr := BulkAdjustmentRowResultFromStaged(row)
-			rr.Status = "failed"
-			rr.Error = merr.Error()
-			results[idx] = BulkAdjustmentRowResponse{BulkAdjustmentRowResult: rr}
-			*failed++
-			continue
-		}
-		batchIndices = append(batchIndices, idx)
-		batchItems = append(batchItems, resources.BatchPutItem{
-			Record: resources.Record{
-				TenantID: tenant,
-				Kind:     budgets.KindAdjustment,
-				ID:       row.adjID,
-				Spec:     spec,
-			},
-			Expected: rev,
-		})
+		seen[row.adjID] = struct{}{}
+		round = append(round, row)
 	}
-	return batchIndices, batchItems
+	return round, later
+}
+
+// writeBulkRows writes rows of different scopes. Each row can be refused on its
+// own. An error means that the outcome of some rows is unknown.
+func (c *budgetAdjustmentsController) writeBulkRows(ctx context.Context, tenant, budgetID, mode string, rows []stagedBulkRow, existing map[string]resources.Record) ([]resources.BatchPutResult, error) {
+	out := make([]resources.BatchPutResult, len(rows))
+	indices := make([]int, 0, len(rows))
+	writes := make([]resources.BatchPutItem, 0, len(rows))
+	for i, row := range rows {
+		write, err := bulkRowWrite(tenant, budgetID, row, existing)
+		if err != nil {
+			out[i].Err = err
+			continue
+		}
+		indices = append(indices, i)
+		writes = append(writes, write)
+	}
+	if len(writes) == 0 {
+		return out, nil
+	}
+	var written []resources.BatchPutResult
+	var err error
+	if mode == budgets.AdjustmentModeTopUp {
+		written, err = c.execGrantBatch(ctx, tenant, writes, indices, rows)
+	} else {
+		written, err = c.execBatchPut(ctx, writes)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for j, i := range indices {
+		out[i] = written[j]
+	}
+	return out, nil
+}
+
+// bulkRowWrite is the write that adds a row to what is stored for its scope.
+func bulkRowWrite(tenant, budgetID string, row stagedBulkRow, existing map[string]resources.Record) (resources.BatchPutItem, error) {
+	var cur *resources.Record
+	if rec := existing[row.adjID]; rec.ID != "" {
+		cur = &rec
+	}
+	adj, rev, err := buildUpdatedAdjustment(budgetID, row, cur)
+	if err != nil {
+		return resources.BatchPutItem{}, err
+	}
+	spec, err := json.Marshal(adj)
+	if err != nil {
+		return resources.BatchPutItem{}, err
+	}
+	return resources.BatchPutItem{
+		Record:   resources.Record{TenantID: tenant, Kind: budgets.KindAdjustment, ID: row.adjID, Spec: spec},
+		Expected: rev,
+	}, nil
 }
 
 func (c *budgetAdjustmentsController) execBatchPut(ctx context.Context, items []resources.BatchPutItem) ([]resources.BatchPutResult, error) {
@@ -1553,38 +1614,37 @@ func (c *budgetAdjustmentsController) execBatchPut(ctx context.Context, items []
 	return out, nil
 }
 
-func buildStoredBulkRun(runID, tenant, budgetID string, hdr validatedBulkHeader, total, applied, failed int, results []BulkAdjustmentRowResponse) (budgets.BulkAdjustmentRun, bool) {
+// storedBulkRun is the part of a result that a repeated request gets again.
+func storedBulkRun(tenant string, resp BulkAdjustmentResponse) budgets.BulkAdjustmentRun {
 	run := budgets.BulkAdjustmentRun{
-		ID:             runID,
+		ID:             resp.ID,
 		TenantID:       tenant,
-		IdempotencyKey: hdr.idempotencyKey,
-		BudgetID:       budgetID,
-		RequestSHA256:  hdr.requestSHA256,
-		CreatedBy:      hdr.grantedBy,
-		CreatedAt:      hdr.now,
-		Total:          total,
-		Applied:        applied,
-		Failed:         failed,
+		IdempotencyKey: resp.IdempotencyKey,
+		BudgetID:       resp.BudgetID,
+		RequestSHA256:  resp.RequestSHA256,
+		CreatedBy:      resp.CreatedBy,
+		CreatedAt:      resp.CreatedAt,
+		Total:          resp.Total,
+		Applied:        resp.Applied,
+		Failed:         resp.Failed,
 	}
-	if len(results) <= budgets.MaxBulkAdjustmentRows {
-		rows := make([]budgets.BulkAdjustmentRowResult, 0, len(results))
-		for _, r := range results {
-			rr := r.BulkAdjustmentRowResult
-			if rr.ScopeKey != "" && (boundedPrintable(rr.ScopeKey, 1024) != rr.ScopeKey || strings.ContainsAny(rr.ScopeKey, " \t\r\n")) {
-				rr.ScopeKey = ""
-			}
-			if rr.Error != "" {
-				rr.Error = sanitizeAlertField(rr.Error, 512, true, "row error")
-			}
-			rows = append(rows, rr)
+	if len(resp.Results) > budgets.MaxBulkAdjustmentRows {
+		return run
+	}
+	rows := make([]budgets.BulkAdjustmentRowResult, 0, len(resp.Results))
+	for _, r := range resp.Results {
+		rr := r.BulkAdjustmentRowResult
+		if rr.ScopeKey != "" && (boundedPrintable(rr.ScopeKey, 1024) != rr.ScopeKey || strings.ContainsAny(rr.ScopeKey, " \t\r\n")) {
+			rr.ScopeKey = ""
 		}
-		run.Results = rows
-		raw, err := json.Marshal(run)
-		if err == nil && len(raw) <= maxStoredBulkResultBytes {
-			return run, false
+		if rr.Error != "" {
+			rr.Error = sanitizeAlertField(rr.Error, 512, true, "row error")
 		}
+		rows = append(rows, rr)
+	}
+	run.Results = rows
+	if raw, err := json.Marshal(run); err != nil || len(raw) > maxStoredBulkResultBytes {
 		run.Results = nil
-		return run, true
 	}
-	return run, total > 0
+	return run
 }

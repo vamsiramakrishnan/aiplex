@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -172,12 +173,17 @@ func (h *ConnectedHandler) validateBudget(ctx context.Context, tenant, id string
 	if err = h.validateBudgetReferences(ctx, tenant, b, legacyAgents); err != nil {
 		return b, err
 	}
-	all, err := LoadBudgets(ctx, h.Store, tenant)
+	all, unreadable, err := readBudgets(ctx, h.Store, tenant)
 	if err != nil {
-		if errors.Is(err, errBudgetInvalid) {
-			return b, fmt.Errorf("another saved budget is invalid: %w", err)
-		}
 		return b, fmt.Errorf("%w: budgets could not be read", errAccessPointUnavailable)
+	}
+	// Replacing an unreadable budget is a repair, and several may need one.
+	// Until the last is repaired no call is admitted, and that last write is
+	// checked against all of them.
+	repair := slices.ContainsFunc(unreadable, func(u unreadableBudget) bool { return u.ID == id })
+	unreadable = slices.DeleteFunc(unreadable, func(u unreadableBudget) bool { return u.ID == id })
+	if len(unreadable) > 0 && !repair {
+		return b, fmt.Errorf("another saved budget is invalid: %w", unreadable[0])
 	}
 	merged := []budgets.Budget{b}
 	for _, other := range all {
@@ -186,6 +192,9 @@ func (h *ConnectedHandler) validateBudget(ctx context.Context, tenant, id string
 		}
 	}
 	if _, err = budgets.NewTree(merged); err != nil {
+		if len(unreadable) > 0 {
+			return b, fmt.Errorf("%w. Repair another budget first: %w", err, unreadable[0])
+		}
 		return b, err
 	}
 	if err = h.checkBudgetMetering(tenant, b); err != nil {
@@ -305,7 +314,8 @@ func (h *ConnectedHandler) budgetPut(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "bounded JSON required")
 		return
 	}
-	if _, err = h.validateBudget(r.Context(), tenant, id, payload); err != nil {
+	b, err := h.validateBudget(r.Context(), tenant, id, payload)
+	if err != nil {
 		if errors.Is(err, errBudgetsNeedQuota) {
 			Error(w, r, http.StatusConflict, "QUOTAPLEX_REQUIRED", err.Error())
 			return
@@ -317,7 +327,12 @@ func (h *ConnectedHandler) budgetPut(w http.ResponseWriter, r *http.Request) {
 		budgetFieldError(w, r, err)
 		return
 	}
-	rec, err := h.Store.Put(r.Context(), resources.Record{TenantID: tenant, Kind: BudgetKind, ID: id, Spec: payload}, expected)
+	spec, err := json.Marshal(b.Stored())
+	if err != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", err.Error())
+		return
+	}
+	rec, err := h.Store.Put(r.Context(), resources.Record{TenantID: tenant, Kind: BudgetKind, ID: id, Spec: spec}, expected)
 	if err != nil {
 		budgetStoreError(w, r, err)
 		return
@@ -341,13 +356,17 @@ func (h *ConnectedHandler) budgetDelete(w http.ResponseWriter, r *http.Request) 
 		Error(w, r, http.StatusPreconditionRequired, "REVISION_REQUIRED", "If-Match revision required")
 		return
 	}
-	all, err := LoadBudgets(r.Context(), h.Store, tenant)
-	if err != nil && !errors.Is(err, errBudgetInvalid) {
+	records, err := h.Store.List(r.Context(), tenant, BudgetKind)
+	if err != nil {
 		budgetStoreError(w, r, err)
 		return
 	}
-	for _, other := range all {
-		if other.Parent == id {
+	for _, other := range records {
+		// Not decoded strictly: a budget this release cannot read is a child too.
+		var child struct {
+			Parent string `json:"parent"`
+		}
+		if json.Unmarshal(other.Spec, &child) == nil && child.Parent == id {
 			Error(w, r, http.StatusConflict, "BUDGET_HAS_CHILDREN", fmt.Sprintf("budget %q is the parent of %q; delete or re-parent its children first", id, other.ID))
 			return
 		}

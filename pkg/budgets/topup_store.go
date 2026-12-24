@@ -652,10 +652,10 @@ func GetBulkAdjustmentRun(ctx context.Context, res resources.Store, tenant, budg
 	return run.Clone(), true, nil
 }
 
-// SaveBulkAdjustmentRun deterministically saves run under KindBulkAdjustmentRun
-// using CAS (expected=0). If an entry for the same (budgetID, idempotencyKey)
-// already exists with an identical RequestSHA256, it returns (existing, false, nil);
-// if RequestSHA256 differs, it fails closed with resources.ErrConflict.
+// SaveBulkAdjustmentRun writes run over the stored revision that it carries,
+// where 0 creates it. If the stored run is at another revision by now, it returns
+// (stored, false, nil) when that one is for the same request, by RequestSHA256,
+// and resources.ErrConflict when it is for a different one.
 func SaveBulkAdjustmentRun(ctx context.Context, res resources.Store, tenant string, run BulkAdjustmentRun) (BulkAdjustmentRun, bool, error) {
 	if res == nil {
 		return BulkAdjustmentRun{}, false, fmt.Errorf("%w: resource store is not configured", ErrTopUpInvalid)
@@ -672,6 +672,7 @@ func SaveBulkAdjustmentRun(ctx context.Context, res resources.Store, tenant stri
 	if candidate.ID == "" && candidate.BudgetID != "" && candidate.IdempotencyKey != "" {
 		candidate.ID = BulkAdjustmentRunResourceID(candidate.BudgetID, candidate.IdempotencyKey)
 	}
+	expected := candidate.Revision
 	candidate.Revision = 0
 	if err := candidate.Validate(); err != nil {
 		return BulkAdjustmentRun{}, false, err
@@ -685,7 +686,7 @@ func SaveBulkAdjustmentRun(ctx context.Context, res resources.Store, tenant stri
 		Kind:     KindBulkAdjustmentRun,
 		ID:       candidate.ID,
 		Spec:     specBytes,
-	}, 0)
+	}, expected)
 	if err == nil {
 		candidate.Revision = saved.Revision
 		return candidate.Clone(), true, nil

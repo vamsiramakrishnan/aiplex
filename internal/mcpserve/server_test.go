@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -291,7 +292,7 @@ func TestNewReadOnlyToolsFallbacksHintsAndSecretScrubbing(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"records":[{"id":"local","display_name":"Local","endpoints":[{"kind":"models","url":"http://127.0.0.1:8080/ap/local/v1/models"}]}],"scanned":1}`))
 	})
-	mux.HandleFunc("/api/v1/budgets", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/v1/budgets/", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"code":"FORBIDDEN","message":"operator role required"}`))
 	})
@@ -461,6 +462,27 @@ func TestBudgetStatusScopeKeyAndEnterpriseFields(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("budget_status response missing %s:\n%s", want, text)
 		}
+	}
+}
+
+// A budget with a field that this release does not know can stop every call of
+// the tenant, so an operator has to see it.
+func TestListBudgetsReturnsThemAsStored(t *testing.T) {
+	const stored = `{"tenant_id":"t","kind":"budget","id":"seat","revision":7,"spec":{"id":"seat","later_field":["eu"]}}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[" + stored + "]"))
+	}))
+	defer ts.Close()
+
+	s := &Server{Client: aiplex.NewClient(ts.URL), Version: "test"}
+	res := roundTrip(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_budgets","arguments":{}}}`)
+	var want any
+	if err := json.Unmarshal([]byte(`{"budgets":[`+stored+`]}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if result := res[0]["result"].(map[string]any); result["isError"] == true || !reflect.DeepEqual(result["structuredContent"], want) {
+		t.Errorf("list_budgets: %+v", result)
 	}
 }
 

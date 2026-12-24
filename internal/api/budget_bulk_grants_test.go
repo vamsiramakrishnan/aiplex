@@ -44,10 +44,16 @@ func TestGrantCannotReturnThroughAnotherWriter(t *testing.T) {
 				if err := b.h.Store.Delete(t.Context(), "tenant", budgets.KindAdjustment, id, 1); err != nil {
 					t.Fatal(err)
 				}
+				if tc.path == named && !batchFirst {
+					w = b.call(http.MethodPost, tc.path+second, strings.Replace(retry, "{", `{"dry_run":true,`, 1))
+					if !strings.Contains(w.Body.String(), `"invalid":1`) || !strings.Contains(w.Body.String(), "entry_id already granted") {
+						t.Errorf("dry run of a retired grant: %d %.240s", w.Code, w.Body.String())
+					}
+				}
 				w = b.call(http.MethodPost, tc.path+second, retry)
 				if tc.path == named && !batchFirst {
 					var result BulkAdjustmentResponse
-					if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Failed != 1 || result.Applied != 0 {
+					if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Failed != 1 || result.Results[0].Error != "entry_id already granted" {
 						t.Errorf("batch resurrected retired grant: %d %.240s", w.Code, w.Body.String())
 					}
 				} else if w.Code != 409 || !strings.Contains(w.Body.String(), "TOP_UP_RETIRED") {

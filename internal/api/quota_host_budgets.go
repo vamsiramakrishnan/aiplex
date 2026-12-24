@@ -73,13 +73,41 @@ func (c *BudgetCache) Invalidate(tenant string) {
 	c.entries[tenant] = &budgetEntry{}
 }
 
-// LoadAll reads and validates the tenant's budgets straight from the store.
+// LoadBudgets reads and validates the tenant's budgets straight from the
+// store. One unreadable budget fails the whole read: which calls it covers is
+// part of what cannot be read.
 func LoadBudgets(ctx context.Context, store resources.Store, tenant string) ([]budgets.Budget, error) {
-	records, err := store.List(ctx, tenant, budgets.Kind)
+	all, unreadable, err := readBudgets(ctx, store, tenant)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]budgets.Budget, 0, len(records))
+	if len(unreadable) > 0 {
+		return nil, unreadable[0]
+	}
+	return all, nil
+}
+
+// unreadableBudget is a saved budget that this release cannot decode or that
+// does not validate, such as one with a field from a newer release.
+type unreadableBudget struct {
+	ID    string
+	Cause error
+}
+
+func (u unreadableBudget) Error() string {
+	return fmt.Sprintf("saved budget %q: %v: %v", u.ID, errBudgetInvalid, u.Cause)
+}
+
+func (u unreadableBudget) Unwrap() error { return errBudgetInvalid }
+
+// readBudgets returns the unreadable budgets apart. Only what repairs or
+// reports them may go on without them.
+func readBudgets(ctx context.Context, store resources.Store, tenant string) (all []budgets.Budget, unreadable []unreadableBudget, err error) {
+	records, err := store.List(ctx, tenant, budgets.Kind)
+	if err != nil {
+		return nil, nil, err
+	}
+	all = make([]budgets.Budget, 0, len(records))
 	for _, rec := range records {
 		if rec.TenantID != tenant || rec.Kind != budgets.Kind {
 			continue
@@ -89,11 +117,12 @@ func LoadBudgets(ctx context.Context, store resources.Store, tenant string) ([]b
 			err = b.Validate()
 		}
 		if err != nil {
-			return nil, fmt.Errorf("saved budget %q: %w: %v", rec.ID, errBudgetInvalid, err)
+			unreadable = append(unreadable, unreadableBudget{ID: rec.ID, Cause: err})
+			continue
 		}
-		out = append(out, b)
+		all = append(all, b)
 	}
-	return out, nil
+	return all, unreadable, nil
 }
 
 // Tree returns the tenant's budget tree, refreshing it when older than TTL.

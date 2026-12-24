@@ -500,6 +500,21 @@ func TestBulkAdjustmentRunSaveDecodeAndIdempotency(t *testing.T) {
 		t.Fatalf("expected ErrConflict on mismatched RequestSHA256 replay, got %v", err)
 	}
 
+	// A run is replaced only at the revision that was read.
+	claim := BulkAdjustmentRun{IdempotencyKey: "taken-over", BudgetID: "team-eng", RequestSHA256: digest, CreatedAt: now, Total: 2, Pending: true}
+	first, _, err := store.SaveBulkAdjustmentRun(ctx, "acme", claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim.Revision, claim.CreatedAt = first.Revision, now.Add(time.Hour)
+	second, taken, err := store.SaveBulkAdjustmentRun(ctx, "acme", claim)
+	if err != nil || !taken || second.Revision != first.Revision+1 || !second.CreatedAt.Equal(claim.CreatedAt) {
+		t.Fatalf("take over: taken=%v run=%+v err=%v", taken, second, err)
+	}
+	if late, taken, err := store.SaveBulkAdjustmentRun(ctx, "acme", claim); err != nil || taken || late.Revision != second.Revision {
+		t.Fatalf("take over at a stale revision: taken=%v run=%+v err=%v", taken, late, err)
+	}
+
 	got, found, err := store.GetBulkAdjustmentRun(ctx, "acme", "team-eng", "idem-key-1")
 	if err != nil || !found || got.ID != saved.ID || len(got.Results) != 2 {
 		t.Fatalf("GetBulkAdjustmentRun failed: found=%v got=%+v err=%v", found, got, err)

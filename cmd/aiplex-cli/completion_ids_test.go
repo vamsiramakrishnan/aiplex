@@ -343,7 +343,7 @@ func TestCompletionRoutesAndIDs(t *testing.T) {
 		"/api/v1/instances":                 `[{"id":"inst-1"}]`,
 		"/api/v1/catalog":                   `{"templates":[{"id":"tpl-1"}],"total":1}`,
 		"/api/v1/modules":                   `[{"name":"llmplex"}]`,
-		"/api/v1/budgets":                   `[{"id":"team-a","revision":1,"spec":{}}]`,
+		"/api/v1/budgets/":                  `[{"id":"team-a","revision":1,"spec":{"later_field":1}}]`,
 		"/api/v1/mcp/connections/":          `[{"id":"docs","revision":1,"spec":{}}]`,
 	}
 	cs := serveCompletion(t, func(w http.ResponseWriter, r *http.Request) {
@@ -370,7 +370,7 @@ func TestCompletionRoutesAndIDs(t *testing.T) {
 		{[]string{"logs", ""}, "inst-1", "GET /api/v1/instances"},
 		{[]string{"deploy", ""}, "tpl-1", "GET /api/v1/catalog"},
 		{[]string{"modules", "inspect", ""}, "llmplex", "GET /api/v1/modules"},
-		{[]string{"budgets", "status", ""}, "team-a", "GET /api/v1/budgets"},
+		{[]string{"budgets", "status", ""}, "team-a", "GET /api/v1/budgets/"},
 		{[]string{"mcp", "connections", "rules", "list", ""}, "docs", "GET /api/v1/mcp/connections/"},
 		{[]string{"resources", "get", "tool-connection", ""}, "docs", "GET /api/v1/mcp/connections/"},
 		{[]string{"resources", "get", ""}, "tool-connection", ""},

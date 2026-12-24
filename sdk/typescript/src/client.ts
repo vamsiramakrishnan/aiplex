@@ -3974,6 +3974,16 @@ export class AiplexClient {
 
   // ---------------------------------------------------------------- Enterprise FinOps & Self-Service
 
+  /**
+   * Validates or applies per-principal budget adjustments. One request holds up
+   * to 20,000 rows and 16 MiB. The API carries an accepted request out even if
+   * the caller gives up. Send about 1,000 rows at a time, or raise `timeoutMs`,
+   * and repeat a request that got no answer unchanged: the API applies an
+   * `idempotency_key` once and answers a repeat with the first result. Until
+   * there is one, a repeat gets 409 `BULK_ADJUSTMENT_PENDING`. After the
+   * `retryAfterMs` of that error, a repeat finishes a request that a stopped
+   * server left undone.
+   */
   public async bulkBudgetAdjustments(
     budgetId: string,
     req: BulkAdjustmentRequest,

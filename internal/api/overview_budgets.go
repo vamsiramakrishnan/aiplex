@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"sort"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
@@ -157,3 +158,35 @@ const (
 	overviewBudgetSubjectNote = "Budgets that select by group apply per request from the token's verified groups, which this view cannot know; use `aiplex budgets preview` with a subject's groups."
 	overviewBudgetAPNote      = "Only budgets that select this access point or its project are listed; budgets that select callers by group, principal, agent or client apply per request."
 )
+
+// WarningCodeBudgetsUnreadable identifies saved budgets that this release
+// cannot use. While there is one, every call that budgets apply to is refused.
+const WarningCodeBudgetsUnreadable = "BUDGETS_UNREADABLE"
+
+// unreadableBudgetWarnings reports why calls end in QUOTA_BUDGETS_UNAVAILABLE
+// while the store itself answers.
+func (h *ConnectedHandler) unreadableBudgetWarnings(ctx context.Context, tenant string) ([]OperatorWarning, error) {
+	all, unreadable, err := readBudgets(ctx, h.Store, tenant)
+	if err != nil {
+		return nil, err
+	}
+	const effect = ". Until it is repaired, calls are refused with 503 QUOTA_BUDGETS_UNAVAILABLE"
+	var out []OperatorWarning
+	for _, u := range unreadable {
+		out = append(out, OperatorWarning{
+			Code: WarningCodeBudgetsUnreadable, Severity: "warning", BudgetID: u.ID,
+			Message:     fmt.Sprintf("this release cannot read the saved budget %q: %v", u.ID, u.Cause) + effect,
+			Remediation: fmt.Sprintf("Run the API release that saved the budget. Or print it with aiplex budgets get %[1]s -o yaml, and replace it with aiplex budgets update %[1]s -f <budget.yaml>", u.ID),
+		})
+	}
+	if len(unreadable) == 0 {
+		if _, err := budgets.NewTree(all); err != nil {
+			out = append(out, OperatorWarning{
+				Code: WarningCodeBudgetsUnreadable, Severity: "warning",
+				Message:     "the saved budgets do not fit together: " + err.Error() + effect,
+				Remediation: "Correct or delete the named budget with aiplex budgets update or aiplex budgets delete",
+			})
+		}
+	}
+	return out, nil
+}

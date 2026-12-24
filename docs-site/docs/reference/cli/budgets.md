@@ -47,7 +47,7 @@ Available Commands:
   preview     Which budgets would a request draw from, and why (admin; changes nothing)
   adjustments Manage per-principal / per-actor budget overrides and adjustments
   top-up      Grant an expiring top-up to a principal or actor budget partition
-  bulk-adjust Validate or apply up to 20,000 per-principal budget adjustments
+  bulk-adjust Validate or apply per-principal budget adjustments from a file
   replay      Simulate budget changes against a local usage ledger snapshot
 
 Flags:
@@ -679,10 +679,18 @@ Exit codes:
 ### `aiplex budgets bulk-adjust`
 
 ```text
-Submit a batch of up to 20,000 per-principal or per-scope budget adjustments
-from a JSON or YAML file. Accepts either a full bulk adjustment object or a raw
-list of items combined with flags. Use --dry-run to validate every row without
-changing counters.
+Apply per-principal or per-scope budget adjustments from a JSON or YAML file of
+up to 16 MiB. The file is either a full bulk adjustment object or a plain list
+of items combined with flags. Use --dry-run to validate every row without
+changing anything.
+
+The command sends 1,000 rows per request, in file order, and stops at the first
+request without a definite answer. To continue, run the same command with the
+same --idempotency-key: rows that were applied are not applied again. The key is
+printed before the first request. Never reuse a key for other rows. If the API's
+rate limit is reached, the command says how long it waits and goes on.
+
+Rows count from 0. The command exits with 1 if any row was not applied.
 
 Usage:
   aiplex budgets bulk-adjust <budget-id> [flags]
@@ -698,7 +706,7 @@ Flags:
       --expires-in-seconds int   Top-up lifetime in seconds
   -f, --file string              JSON or YAML bulk adjustments file, or - for stdin
   -h, --help[=true|false]        help for bulk-adjust
-      --idempotency-key string   Idempotency key (auto-generated if omitted)
+      --idempotency-key string   Names this set of rows, so that a repeat applies nothing twice (generated and printed if omitted)
       --mode string              Adjustment mode: top_up or override_limit
       --model string             Optional model selector
       --reason string            Optional audit reason

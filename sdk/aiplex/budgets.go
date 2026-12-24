@@ -102,7 +102,7 @@ func (c *Client) PutBudget(ctx context.Context, spec Budget, expectedRevision ui
 		return nil, err
 	}
 	var out BudgetRecord
-	if err = c.doWithHeaders(ctx, http.MethodPut, path, spec, &out, map[string]string{"If-Match": strconv.FormatUint(expectedRevision, 10)}); err != nil {
+	if err = c.doWithHeaders(ctx, http.MethodPut, path, spec.Stored(), &out, map[string]string{"If-Match": strconv.FormatUint(expectedRevision, 10)}); err != nil {
 		return nil, err
 	}
 	return &out, nil

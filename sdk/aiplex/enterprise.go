@@ -414,8 +414,16 @@ func topUpFilterQuery(f *TopUpRequestFilter) (url.Values, error) {
 	return q, nil
 }
 
-// BulkBudgetAdjustments validates or applies up to 20,000 idempotent per-principal
-// budget adjustments on POST /api/v1/budgets/{id}/adjustments:bulk.
+// BulkBudgetAdjustments validates or applies per-principal budget adjustments on
+// POST /api/v1/budgets/{id}/adjustments:bulk. One request holds up to 20,000
+// rows and 16 MiB.
+//
+// The API carries an accepted request out even if the caller gives up. Send
+// about 1,000 rows at a time, or raise the 30 s client timeout with WithTimeout,
+// and repeat a request that got no answer unchanged: the API applies an
+// IdempotencyKey once and answers a repeat with the first result. Until there is
+// one, a repeat gets 409 BULK_ADJUSTMENT_PENDING. After the RetryAfter of that
+// error, a repeat finishes a request that a stopped server left undone.
 func (c *Client) BulkBudgetAdjustments(ctx context.Context, budgetID string, req BulkAdjustmentRequest) (*BulkAdjustmentResponse, error) {
 	if err := validateResourceID(budgetID); err != nil {
 		return nil, err
@@ -662,7 +670,7 @@ func (c *Client) ListLicensedSeats(ctx context.Context, activeOnly *bool) ([]Lic
 	return out, nil
 }
 
-// BulkPutLicensedSeats bulk upserts up to 5,000 licensed seat records.
+// BulkPutLicensedSeats creates or replaces up to 20,000 licensed seat records.
 func (c *Client) BulkPutLicensedSeats(ctx context.Context, req BulkLicensedSeatsRequest) (*BulkLicensedSeatsResponse, error) {
 	var out BulkLicensedSeatsResponse
 	if err := c.do(ctx, http.MethodPut, "/api/v1/usage/licensed-seats", req, &out); err != nil {
