@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 )
 
 const (
@@ -139,5 +141,41 @@ func TestAlertsDeleteAndTestDelivery(t *testing.T) {
 	out, err = runSP(t, "", cmd, "test", "broken")
 	if err == nil || codeOf(cmd, err) != exitError || !strings.Contains(out, "bad gateway") {
 		t.Fatalf("failed delivery must exit 1: err=%v out=%s", err, out)
+	}
+}
+
+func TestAlertsEventsShowsWhatEachAlertMeans(t *testing.T) {
+	var calls []spCall
+	raw, err := json.Marshal(alerts.EventCatalog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spServer(t, &calls, map[string]string{"GET /api/v1/alerts/event-types": string(raw)})
+	out, err := runSP(t, "", alertsCmd(), "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range alerts.EventCatalog().EventTypes {
+		if !strings.Contains(out, e.Type) || !strings.Contains(out, e.Description) {
+			t.Errorf("%s or its meaning is missing:\n%s", e.Type, out)
+		}
+	}
+}
+
+func TestAlertsApplySwitchesTheWebhookOnUnlessTheFileSaysOtherwise(t *testing.T) {
+	const file = `{"id":"ops","format":"generic","url":"https://alerts.example.com/hook","events":["policy.denial"]%s}`
+	for _, tc := range []struct{ field, sent, said string }{
+		{``, `"enabled":true`, "Enabled: true"},
+		{`,"enabled":false`, `"enabled":false`, "Enabled: false (it receives no alerts)"},
+	} {
+		var calls []spCall
+		spServer(t, &calls, map[string]string{"PUT /api/v1/alerts/webhooks/ops": `{"id":"ops","revision":1,"spec":{"id":"ops",` + tc.sent + `}}`})
+		out, err := runSP(t, strings.Replace(file, "%s", tc.field, 1), alertsCmd(), "apply", "-f", "-", "--expected-revision", "0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sent := string(lastPut(t, calls).body); !strings.Contains(sent, tc.sent) || !strings.Contains(out, tc.said) {
+			t.Errorf("file %q: sent %s, printed\n%s", tc.field, sent, out)
+		}
 	}
 }

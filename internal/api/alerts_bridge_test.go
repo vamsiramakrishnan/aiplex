@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/elevation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
 func TestEmitUnknownExposureAlertDeliversThroughDispatcherAndDeduplicates(t *testing.T) {
@@ -71,9 +74,9 @@ func TestEmitUnknownExposureAlertDeliversThroughDispatcherAndDeduplicates(t *tes
 		},
 	}
 
-	EmitUnknownExposureAlert(sink, "acme", scan, time.Hour)
+	sink.Enqueue(UnknownExposureCondition("acme", scan, time.Hour).Event)
 	// Immediate duplicate within dedup window must be suppressed.
-	EmitUnknownExposureAlert(sink, "acme", scan, time.Hour)
+	sink.Enqueue(UnknownExposureCondition("acme", scan, time.Hour).Event)
 	// Also verify policy denial alert flows through the same sink cleanly.
 	emitPolicyDenialAlert(sink, "acme", "egress-target", "api.openai.com", "MODEL_DISALLOWED")
 
@@ -120,25 +123,84 @@ func TestEmitUnknownExposureAlertDeliversThroughDispatcherAndDeduplicates(t *tes
 	}
 }
 
-func TestEmitUnknownExposureAlertHandlesNilAndInvalidTenant(t *testing.T) {
-	EmitUnknownExposureAlert(nil, "acme", quotaplex.UnknownExposure{Attempts: 1}, time.Hour)
-	rec := &bridgeRecordingAlertSink{}
-	EmitUnknownExposureAlert(rec, "", quotaplex.UnknownExposure{Attempts: 1}, time.Hour)
-	EmitUnknownExposureAlert(rec, "sk-1234567890abcdef1234", quotaplex.UnknownExposure{Attempts: 1}, time.Hour)
-	if len(rec.events) != 0 {
-		t.Fatalf("expected empty/sensitive tenant alerts to be dropped, got %+v", rec.events)
+// A quota state that gets worse is an alert of its own, although the webhook has
+// just accepted one about the same binding.
+func TestAWorseQuotaStateIsAnotherAlert(t *testing.T) {
+	var received sync.Map // type and severity
+	receiver := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var ev alerts.Event
+		_ = json.NewDecoder(r.Body).Decode(&ev)
+		received.Store(ev.Type+" "+ev.Severity, true)
+	}))
+	defer receiver.Close()
+	types := []string{alerts.EventQuotaBindingExposure, alerts.EventProviderLimitExpiry}
+	dispatcher := alerts.NewDispatcher(func(context.Context, string) ([]alerts.WebhookSpec, error) {
+		return []alerts.WebhookSpec{{ID: "ops", Enabled: true, Format: alerts.FormatGeneric, URL: receiver.URL, Events: types}}, nil
+	}, nil, true)
+	defer dispatcher.Close()
+
+	at := time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
+	states := func(exposure, expiry string) []alerts.Condition {
+		return []alerts.Condition{
+			BindingExposureCondition("acme", ActiveBindingQuarantine{BindingID: "b", State: exposure, Reason: "input_limit", At: at}),
+			ProviderLimitExpiryCondition("acme", "b", expiry, at),
+		}
 	}
-	EmitUnknownExposureAlert(rec, "acme", quotaplex.UnknownExposure{Attempts: 1, UndatedAttempts: 1}, 0)
-	if len(rec.events) != 1 || rec.events[0].Details["oldest_age"] != "unknown" || rec.events[0].Details["exposure"] != "none" || rec.events[0].Details["undated_attempts"] != "1" {
-		t.Fatalf("unexpected undated fallback event: %+v", rec.events)
+	store := resources.NewMemoryStore()
+	for _, now := range [][]alerts.Condition{states("using_full_provider_limits", "expiring"), states("quarantined", "expired")} {
+		conditions := alerts.StartConditions(alerts.ConditionConfig{
+			Dispatcher: dispatcher, Store: store, Tenants: []string{"acme"}, Types: types,
+			Read: func(context.Context, string) ([]alerts.Condition, error) { return now, nil },
+		})
+		for _, c := range now {
+			want := c.Event.Type + " " + c.Event.Severity
+			wait.Until(t, 10*time.Second, want, func() bool { _, ok := received.Load(want); return ok })
+		}
+		conditions.Close()
 	}
 }
 
-type bridgeRecordingAlertSink struct {
-	events []alerts.Event
+func TestUnknownExposureConditionSaysUnknown(t *testing.T) {
+	ev := UnknownExposureCondition("acme", quotaplex.UnknownExposure{Attempts: 1, UndatedAttempts: 1}, 0).Event
+	if ev.Details["oldest_age"] != "unknown" || ev.Details["exposure"] != "none" || ev.Details["undated_attempts"] != "1" || ev.Details["threshold"] != "unknown" {
+		t.Fatalf("unexpected undated event: %+v", ev)
+	}
 }
 
-func (r *bridgeRecordingAlertSink) Enqueue(ev alerts.Event) bool {
-	r.events = append(r.events, ev)
-	return true
+// Two callers who reach their own limits at the same moment, and one budget
+// that passes two thresholds at once, are different alerts.
+func TestBudgetThresholdAlertsAreToldApart(t *testing.T) {
+	sink := &meTestAlertSink{}
+	h := &QuotaHost{alertSink: alerts.NewDeduplicatingSink(sink, 30*time.Second)}
+	for range 2 {
+		for _, scope := range []string{"principal:u1", "principal:u2"} {
+			for _, percent := range []int{50, 80, 90} {
+				h.budgetThresholdCrossed(quotaplex.ThresholdCrossing{TenantID: "acme",
+					Draw:  quotaplex.BudgetDraw{ID: "team", WindowID: "day", ScopeKey: scope, Unit: quotaplex.DrawCost, Currency: "USD", Scale: 6, Limit: 1_000_000},
+					Cross: quotaplex.ThresholdCross{Percent: percent, Consumed: 900_000}})
+			}
+		}
+	}
+	evs := sink.Events()
+	if len(evs) != 6 {
+		t.Fatalf("%d alerts, want 6: %+v", len(evs), evs)
+	}
+	if ev := evs[0]; ev.Spent != "0.900000" || ev.Limit != "1.000000" || ev.Currency != "USD" || ev.Details["scope_key"] != "principal:u1" || ev.Details["window_id"] != "day" {
+		t.Fatalf("%+v", ev)
+	}
+}
+
+func TestApprovalAlertsWithALongURIAreSent(t *testing.T) {
+	sink := &meTestAlertSink{}
+	req := elevation.Request{ID: "elv_1", PrincipalID: "u1", CanonicalURI: "aiplex://tool/" + strings.Repeat("x", 400), ResourceID: "tool", RuleID: "r", Status: elevation.StatusApproved}
+	emitApprovalRequiredAlert(sink, "acme", req)
+	emitApprovalDecidedAlert(sink, "acme", req)
+	for _, ev := range sink.Events() {
+		if err := ev.ValidateContentFree(); err != nil {
+			t.Errorf("%s: %v", ev.Type, err)
+		}
+	}
+	if n := len(sink.Events()); n != 2 {
+		t.Fatalf("%d alerts, want 2", n)
+	}
 }

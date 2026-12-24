@@ -653,7 +653,7 @@ func (h *ConnectedHandler) serveRoutedModel(w http.ResponseWriter, r *http.Reque
 	ctx, span := telemetry.Tracer().Start(r.Context(), "aiplex.route "+entry.Name, trace.WithSpanKind(trace.SpanKindInternal))
 	defer span.End()
 	x.span = span
-	r = r.WithContext(withAlertSink(ctx, h.alertSink()))
+	r = r.WithContext(ctx)
 	if h.BAICProcess != nil {
 		hasBAIC, err := x.hasBAIC(r.Context())
 		var status *execution.StatusError

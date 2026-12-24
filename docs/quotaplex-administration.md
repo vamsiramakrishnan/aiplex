@@ -161,9 +161,10 @@ number of recorded calls. When a scan completes, its
 summary becomes that tenant's current figures, exported as the
 `aiplex.quota.unknown.*` metrics (see [observability](observability.md#quotaplex-unknown-attempts)),
 and the worker warns when the oldest unknown attempt passes
+updates metrics. An [alert webhook](alerts.md) that subscribes to
+`quota.unknown_exposure` hears of it once an hour for all replicas together.
 `unknown_warn_after` or its age is unknown. It repeats the warning once an hour while
 that lasts, whatever the figures do; every complete scan updates the metrics. An
-updates metrics.
 
 ```text
 quota attempts in the unknown state are older than the warning threshold and still hold budget

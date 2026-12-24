@@ -2074,10 +2074,34 @@ class AuditExportResult:
 
 
 @dataclass(frozen=True)
+class AlertEventType:
+    """One alert a webhook can subscribe to."""
+
+    type: str
+    severities: list[str] = _list_field()
+    description: str | None = None
+    details: list[str] = _list_field()
+    raw: dict[str, Any] = _raw_field()
+
+    @classmethod
+    def from_wire(cls, data: Any) -> AlertEventType:
+        d = _expect_dict(data, "alert_event_type")
+        return cls(
+            type=_req_str(d, "type"),
+            severities=_str_list(d, "severities"),
+            description=_opt_str(d, "description"),
+            details=_str_list(d, "details"),
+            raw=dict(d),
+        )
+
+
+@dataclass(frozen=True)
 class AlertEventCatalog:
     events: list[str] = _list_field()
     formats: list[str] = _list_field()
     raw: dict[str, Any] = _raw_field()
+    # Empty when the server is release 2.2 or earlier.
+    event_types: list[AlertEventType] = _list_field()
 
     @classmethod
     def from_wire(cls, data: Any) -> AlertEventCatalog:
@@ -2086,6 +2110,7 @@ class AlertEventCatalog:
             events=_str_list(d, "events"),
             formats=_str_list(d, "formats"),
             raw=dict(d),
+            event_types=_opt_list(d, "event_types", AlertEventType),
         )
 
 

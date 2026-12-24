@@ -197,7 +197,7 @@ func TestAlertsInterrogateDeduplicatingSinkKeysWindowAndConcurrentStress(t *test
 	if !sink.Enqueue(base) {
 		t.Fatalf("first Enqueue returned false, want true")
 	}
-	// Duplicate with same 5-tuple (TenantID, Type, BudgetID, ResourceKind, ResourceID) even with different Summary/ID must be suppressed within window.
+	// The same alert in other words is suppressed within the window.
 	dup := base
 	dup.ID = "evt-different-id"
 	dup.Summary = "different summary"
@@ -208,7 +208,7 @@ func TestAlertsInterrogateDeduplicatingSinkKeysWindowAndConcurrentStress(t *test
 		t.Fatalf("duplicate within window leaked to underlying sink: count=%d, want 1", got)
 	}
 
-	// Changing ANY one of the 5 dedupe key components lets the alert pass through immediately.
+	// An alert that says anything else passes at once.
 	distinctVariants := []struct {
 		name   string
 		mutate func(ev *Event)
@@ -218,17 +218,24 @@ func TestAlertsInterrogateDeduplicatingSinkKeysWindowAndConcurrentStress(t *test
 		{"distinct_budget", func(ev *Event) { ev.BudgetID = "bgt-2" }},
 		{"distinct_resource_kind", func(ev *Event) { ev.ResourceKind = "agent-connection" }},
 		{"distinct_resource_id", func(ev *Event) { ev.ResourceID = "other-mcp" }},
+		{"distinct_severity", func(ev *Event) { ev.Severity = SeverityCritical }},
+		{"distinct_reason", func(ev *Event) { ev.Reason = "unpinned_tool" }},
+		{"distinct_percent", func(ev *Event) { ev.Percent = 90 }},
+		{"distinct_limit", func(ev *Event) { ev.Limit = "200.00" }},
+		{"distinct_detail", func(ev *Event) { ev.Details = map[string]string{"tool_name": "create_issue"} }},
 	}
 	for _, v := range distinctVariants {
 		ev := base
 		v.mutate(&ev)
-		sink.Enqueue(ev)
+		if !sink.Enqueue(ev) {
+			t.Errorf("%s was suppressed", v.name)
+		}
 	}
 	if got := len(next.snapshot()); got != 1+len(distinctVariants) {
-		t.Fatalf("distinct tuple axis suppressed unexpectedly: got %d, want %d", got, 1+len(distinctVariants))
+		t.Fatalf("%d alerts passed, want %d", got, 1+len(distinctVariants))
 	}
 
-	// Advancing fake clock past window allows the exact original 5-tuple through again.
+	// After the window the first alert passes again.
 	advance(2*time.Minute + time.Millisecond)
 	sink.Enqueue(dup)
 	if got := len(next.snapshot()); got != 2+len(distinctVariants) {

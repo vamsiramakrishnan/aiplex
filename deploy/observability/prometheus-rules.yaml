@@ -130,6 +130,20 @@ spec:
             summary: "Execution hook errors detected"
             description: "Hook evaluation errors can fail closed or degrade requests; check webhook endpoints and hook configuration."
 
+        # increase() needs two samples of a series, so the first loss after a start
+        # is found by the second half: the series did not exist 30 minutes ago.
+        - alert: AIPlexAlertDeliveryFailed
+          expr: |
+            sum by (aiplex_alert_event) (increase(aiplex_alerts_deliveries_total{aiplex_alert_outcome=~"failed|dropped"}[30m])) > 0
+            or
+            sum by (aiplex_alert_event) (aiplex_alerts_deliveries_total{aiplex_alert_outcome=~"failed|dropped"} unless aiplex_alerts_deliveries_total{aiplex_alert_outcome=~"failed|dropped"} offset 30m) > 0
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Alert webhooks do not get their alerts"
+            description: "AIPlex could not deliver an alert. The API log lines \"alert not delivered\" and \"alert dropped\" name the tenant, the webhook and the receiver's status."
+
         - alert: AIPlexOTLPIngestFailures
           expr: sum by (aiplex_otlp_signal) (increase(aiplex_otlp_ingest_total{aiplex_otlp_outcome=~"forward_failed|rejected|dropped"}[5m])) > 25
           for: 5m

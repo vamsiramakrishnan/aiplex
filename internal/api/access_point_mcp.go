@@ -231,7 +231,6 @@ func (h *ConnectedHandler) AccessPointMCP(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	r = r.WithContext(withAlertSink(r.Context(), h.alertSink()))
 	hasTools := h.moduleEnabled("mcplex")
 	if !prepareCodeMode(r, tenant, call, connection, raw, &message) || (call.codeMode != nil && !hasTools) {
 		writeRPCError(w, http.StatusBadRequest, id, rpcInvalidParams, "INVALID_PARAMS", "code mode requires the aggregate tools endpoint and matching v1 request parameters", nil)

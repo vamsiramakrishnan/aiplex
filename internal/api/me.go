@@ -1421,7 +1421,7 @@ func emitBudgetTopUpRequestedAlert(sink alerts.EventSink, tenant string, req bud
 	if req.Currency != "" {
 		details["currency"] = sanitizeAlertField(req.Currency, 16, false, "")
 	}
-	enqueueValidatedAlert(sink, alerts.Event{
+	enqueueAlert(sink, alerts.Event{
 		Type:         alerts.EventBudgetTopUpRequested,
 		TenantID:     t,
 		Severity:     "info",

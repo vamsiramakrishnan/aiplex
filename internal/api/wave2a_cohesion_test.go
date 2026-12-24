@@ -688,7 +688,7 @@ func TestWave2A_MCPlexSchemaPinSessionsAndPrimitives(t *testing.T) {
 			Meters: map[string]string{"requests": "requests", "tool_calls": "calls"},
 		}},
 	}
-	qHost, qErr := NewQuotaHost(context.Background(), qCfg, quotaplex.NewMemoryStore(), func() time.Time { return apQuotaNow }, nil, nil)
+	qHost, qErr := NewQuotaHost(context.Background(), qCfg, quotaplex.NewMemoryStore(), func() time.Time { return apQuotaNow }, nil, nil, WithQuotaAlertSink(h.Alerts))
 	if qErr != nil {
 		t.Fatal(qErr)
 	}
@@ -878,7 +878,7 @@ func TestWave2A_AlertsPolicyQuarantineAndBudgets(t *testing.T) {
 	// 2. Budget 50 / 80 / 100 crossing + exhaustion alerts via budgetAPINew.
 	b := budgetAPINew(t, true)
 	bSink := &wave2aAlertSink{}
-	b.h.Alerts = bSink
+	b.h.Quota.alertSink = bSink
 	b.role(models.RoleAdmin)
 	if w := b.call("PUT", "/api/v1/budgets/team-grad", budgetJSON("team-grad", "", "Gradual", "requests", "5", `,"members":{"groups":[`+apGroup("platform-eng")+`]}`)); w.Code != 200 {
 		t.Fatalf("create budget: %d %s", w.Code, w.Body.String())

@@ -330,7 +330,7 @@ func initServerHandlersAndModules(
 		return serverHandlers{}, serverModules{}, fmt.Errorf("quota module configuration failed: %w", err)
 	}
 	attachQuotaFinOpsConfig(cfg, st, connectedH, usageH)
-	wireQuotaUnknownExposureAlerts(quotaRuntime, alertsSink, &s.closers)
+	startQuotaAlerts(quotaRuntime, alertsH.Dispatcher, st.resources, &s.closers)
 	connectedH.AttachBudgetAdjustments()
 	attStore, err := buildAttestationStore(cfg, st.resources)
 	if err != nil {

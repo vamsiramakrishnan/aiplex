@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -53,14 +52,14 @@ func TestPlainSimulationBlocksQuarantinedBindingAndExpiredProviderLimits(t *test
 	stream := generate
 	stream.ID, stream.OperationID = "stream", modelapi.BusinessAICodeStreamGenerateOperation
 
-	sink := &recordingAlertSink{}
+	changed := make(chan string, 1)
 	// First: expired/uncovered provider_limits on stream binding -> plain simulate must block!
 	limits := preflightLimits{&quotaHostTestBounds{input: 100, expiry: apQuotaNow.Add(time.Hour)}, s.Project, s.Location}
 	activate := func(auth TrustedBoundsAuthority) {
 		t.Helper()
 		cfg := QuotaHostConfig{Tenants: []QuotaTenantConfig{{Policy: policy, Activate: true}}, Bindings: []QuotaBinding{generate, stream}}
 		var err error
-		f.h.Quota, err = NewQuotaHost(t.Context(), cfg, quotaplex.NewMemoryStore(), h.clock, nil, auth, WithQuotaAlertSink(sink))
+		f.h.Quota, err = NewQuotaHost(t.Context(), cfg, quotaplex.NewMemoryStore(), h.clock, nil, auth, WithQuotaConditionChange(func(tenant string) { changed <- tenant }))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -92,9 +91,8 @@ func TestPlainSimulationBlocksQuarantinedBindingAndExpiredProviderLimits(t *test
 	if err := f.h.Quota.quarantineBinding(t.Context(), stream, "base-drifted", "model_version_mismatch"); err != nil {
 		t.Fatalf("quarantineBinding: %v", err)
 	}
-	evts := sink.Events()
-	if len(evts) != 1 || evts[0].Type != alerts.EventQuotaBindingExposure || evts[0].Details["state"] != "quarantined" {
-		t.Fatalf("expected quota.binding_exposure_changed alert, got %+v", evts)
+	if len(changed) != 1 || <-changed != "tenant" {
+		t.Fatal("the quarantine was not announced")
 	}
 	activeQ, err := f.h.Quota.ListActiveQuarantines(t.Context(), "tenant")
 	if err != nil || len(activeQ) != 1 || activeQ[0].BindingID != stream.ID || activeQ[0].ObservedModelVersion != "base-drifted" {

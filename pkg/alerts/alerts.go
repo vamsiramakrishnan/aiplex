@@ -5,18 +5,13 @@
 package alerts
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"log/slog"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -27,8 +22,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/hashicorp/golang-lru/v2/simplelru"
-
-	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 )
 
 const (
@@ -62,46 +55,7 @@ const (
 
 var (
 	idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
-	allEvents = map[string]bool{
-		EventBudgetThreshold50:    true,
-		EventBudgetThreshold80:    true,
-		EventBudgetThreshold100:   true,
-		EventBudgetExhausted:      true,
-		EventBudgetTopUpRequested: true,
-		EventBudgetTopUpDecided:   true,
-		EventUnknownExposure:      true,
-		EventQuotaBindingExposure: true,
-		EventProviderLimitExpiry:  true,
-		EventPolicyDenial:         true,
-		EventTrustQuarantined:     true,
-		EventToolSchemaDrift:      true,
-		EventApprovalRequired:     true,
-		EventApprovalDecided:      true,
-	}
 )
-
-// ValidEventType reports whether eventType is a recognized subscribable alert event type.
-func ValidEventType(eventType string) bool {
-	return allEvents[eventType]
-}
-
-// AllEventTypes returns the list of subscribable alert event types.
-func AllEventTypes() []string {
-	return []string{
-		EventBudgetThreshold50,
-		EventBudgetThreshold80,
-		EventBudgetThreshold100,
-		EventBudgetExhausted,
-		EventBudgetTopUpRequested,
-		EventBudgetTopUpDecided,
-		EventUnknownExposure,
-		EventPolicyDenial,
-		EventTrustQuarantined,
-		EventToolSchemaDrift,
-		EventApprovalRequired,
-		EventApprovalDecided,
-	}
-}
 
 // WebhookSpec defines one tenant-scoped webhook subscription.
 // SigningSecretRef is an opaque reference (never a raw secret value).
@@ -159,7 +113,7 @@ func (w *WebhookSpec) Validate(allowDevLoopback bool) error {
 	seen := make(map[string]bool, len(w.Events))
 	cleanEvents := make([]string, 0, len(w.Events))
 	for _, ev := range w.Events {
-		if !allEvents[ev] {
+		if !ValidEventType(ev) {
 			return fmt.Errorf("unknown alert event %q", ev)
 		}
 		if !seen[ev] {
@@ -437,6 +391,15 @@ func (ev Event) ValidateContentFree() error {
 	return nil
 }
 
+// validate is ValidateContentFree plus the rule that a type is registered:
+// nobody can subscribe to any other, so the alert would vanish.
+func (ev Event) validate() error {
+	if ev.Type != EventTest && !ValidEventType(ev.Type) {
+		return fmt.Errorf("unregistered alert event type")
+	}
+	return ev.ValidateContentFree()
+}
+
 func cloneEvent(ev Event) Event {
 	if ev.Details != nil {
 		cp := make(map[string]string, len(ev.Details))
@@ -612,18 +575,20 @@ var (
 	_ EventSink = (*DeduplicatingSink)(nil)
 )
 
-type dedupKey struct {
-	tenantID     string
-	eventType    string
-	budgetID     string
-	resourceKind string
-	resourceID   string
-	toolName     string
+// fingerprint identifies what an event says. Two events are the same when they
+// differ only in ID, time, wording and the amount spent so far. A field that is
+// added later is part of the fingerprint without further work: forgetting to
+// exclude one costs a duplicate, never an alert.
+func fingerprint(ev Event) [sha256.Size]byte {
+	ev.ID, ev.Timestamp, ev.Title, ev.Summary, ev.Spent = "", time.Time{}, "", "", ""
+	raw, _ := json.Marshal(ev) // strings, ints and a string map always encode, map keys sorted
+	return sha256.Sum256(raw)
 }
 
-// DeduplicatingSink wraps an EventSink and suppresses duplicate
-// (TenantID, Type, BudgetID, ResourceKind, ResourceID[, tool_name]) events
-// within window, using a bounded cache of at most MaxDedupeKeys (4096) keys.
+// DeduplicatingSink wraps an EventSink and suppresses an event when the same
+// one (see fingerprint) was accepted within window. It remembers at most
+// MaxDedupeKeys (4096) events. Any other severity, state, reason, limit or
+// resource is another event and passes.
 type DeduplicatingSink struct {
 	next       EventSink
 	window     time.Duration
@@ -631,9 +596,9 @@ type DeduplicatingSink struct {
 	clock      func() time.Time
 
 	mu sync.Mutex
-	// keys maps each accepted key to the end of its window. Lookups use Peek,
+	// keys maps each accepted event to the end of its window. Lookups use Peek,
 	// so the order stays the order of acceptance and the oldest is evicted.
-	keys *simplelru.LRU[dedupKey, time.Time]
+	keys *simplelru.LRU[[sha256.Size]byte, time.Time]
 }
 
 // NewDeduplicatingSink creates a thread-safe deduplicating EventSink wrapping next.
@@ -675,7 +640,8 @@ func (s *DeduplicatingSink) Enqueue(ev Event) bool {
 	if s == nil || s.next == nil {
 		return false
 	}
-	if err := ev.ValidateContentFree(); err != nil {
+	if err := ev.validate(); err != nil {
+		refuse(ev, err)
 		return false
 	}
 	ev = cloneEvent(ev)
@@ -686,19 +652,7 @@ func (s *DeduplicatingSink) Enqueue(ev Event) bool {
 	if s.window <= 0 {
 		return s.next.Enqueue(ev)
 	}
-
-	toolName := ""
-	if ev.Type == EventToolSchemaDrift {
-		toolName = ev.Details["tool_name"]
-	}
-	k := dedupKey{
-		tenantID:     ev.TenantID,
-		eventType:    ev.Type,
-		budgetID:     ev.BudgetID,
-		resourceKind: ev.ResourceKind,
-		resourceID:   ev.ResourceID,
-		toolName:     toolName,
-	}
+	k := fingerprint(ev)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -706,7 +660,7 @@ func (s *DeduplicatingSink) Enqueue(ev Event) bool {
 		s.maxEntries = MaxDedupeKeys
 	}
 	if s.keys == nil {
-		keys, err := simplelru.NewLRU[dedupKey, time.Time](s.maxEntries, nil)
+		keys, err := simplelru.NewLRU[[sha256.Size]byte, time.Time](s.maxEntries, nil)
 		if err != nil {
 			return false
 		}
@@ -740,240 +694,4 @@ func (s *DeduplicatingSink) Len() int {
 		return 0
 	}
 	return s.keys.Len()
-}
-
-const maxAlertCachedClients = 256
-
-// Dispatcher delivers alert events asynchronously with bounded concurrency and
-// SSRF protection via endpointpolicy.
-type Dispatcher struct {
-	lister           WebhookLister
-	resolveSecret    SecretResolver
-	allowDevLoopback bool
-	client           *http.Client
-	clientsMu        sync.Mutex
-	clients          map[string]*http.Client
-	queue            chan Event
-	stopOnce         sync.Once
-	done             chan struct{}
-	workerDone       chan struct{}
-}
-
-// NewDispatcher creates and starts a bounded async webhook dispatcher.
-func NewDispatcher(lister WebhookLister, resolveSecret SecretResolver, allowDevLoopback bool) *Dispatcher {
-	d := &Dispatcher{
-		lister:           lister,
-		resolveSecret:    resolveSecret,
-		allowDevLoopback: allowDevLoopback,
-		clients:          make(map[string]*http.Client),
-		queue:            make(chan Event, MaxQueueSize),
-		done:             make(chan struct{}),
-		workerDone:       make(chan struct{}),
-	}
-	go d.run()
-	return d
-}
-
-// Enqueue queues an event without blocking callers; drops when full or invalid.
-func (d *Dispatcher) Enqueue(ev Event) bool {
-	if d == nil {
-		return false
-	}
-	if err := ev.ValidateContentFree(); err != nil {
-		return false
-	}
-	ev = cloneEvent(ev)
-	if ev.ID == "" {
-		ev.ID = NewEventID()
-	}
-	if ev.Timestamp.IsZero() {
-		ev.Timestamp = time.Now().UTC()
-	}
-	select {
-	case d.queue <- ev:
-		return true
-	default:
-		return false
-	}
-}
-
-// Close stops background delivery, waits for the worker to exit, and closes
-// idle pooled connections.
-func (d *Dispatcher) Close() {
-	if d == nil {
-		return
-	}
-	d.stopOnce.Do(func() {
-		if d.done != nil {
-			close(d.done)
-		}
-	})
-	if d.workerDone != nil {
-		<-d.workerDone
-	}
-	d.clientsMu.Lock()
-	for origin, c := range d.clients {
-		c.CloseIdleConnections()
-		delete(d.clients, origin)
-	}
-	d.clientsMu.Unlock()
-}
-
-func (d *Dispatcher) run() {
-	defer close(d.workerDone)
-	for {
-		select {
-		case <-d.done:
-			return
-		case ev := <-d.queue:
-			if d.lister == nil {
-				continue
-			}
-			listCtx, listCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			webhooks, err := d.lister(listCtx, ev.TenantID)
-			listCancel()
-			if err != nil {
-				slog.Warn("alert webhook listing failed", "tenant_id", ev.TenantID, "event", ev.Type, "error", err)
-				continue
-			}
-			for _, wh := range webhooks {
-				if !wh.Subscribes(ev.Type, ev.BudgetID) {
-					continue
-				}
-				whTimeout := time.Duration(wh.TimeoutMS) * time.Millisecond
-				if whTimeout <= 0 {
-					whTimeout = time.Duration(DefaultTimeoutMS) * time.Millisecond
-				}
-				whCtx, whCancel := context.WithTimeout(context.Background(), whTimeout+time.Second)
-				if _, derr := d.Deliver(whCtx, wh, ev); derr != nil {
-					slog.Warn("alert webhook delivery failed", "webhook_id", wh.ID, "tenant_id", ev.TenantID, "event", ev.Type, "error", derr)
-				}
-				whCancel()
-			}
-		}
-	}
-}
-
-func (d *Dispatcher) clientForOrigin(origin, rawURL string) (client *http.Client, ephemeral bool, resErrMsg string, err error) {
-	if d != nil && d.client != nil {
-		return d.client, false, "", nil
-	}
-	allowLoopback := d != nil && d.allowDevLoopback
-	polCfg := endpointpolicy.Config{
-		AllowedOrigins: []string{origin},
-		AllowLoopback:  allowLoopback,
-	}
-	pol, perr := endpointpolicy.New(polCfg)
-	if perr != nil {
-		return nil, false, "webhook endpoint policy failed", perr
-	}
-	if verr := pol.ValidateURL(rawURL); verr != nil {
-		return nil, false, "webhook destination blocked by endpoint policy", verr
-	}
-	if d == nil {
-		c, cerr := endpointpolicy.NewClient(polCfg)
-		if cerr != nil {
-			return nil, false, "webhook HTTP client failed", cerr
-		}
-		return c, true, "", nil
-	}
-	d.clientsMu.Lock()
-	if d.clients == nil {
-		d.clients = make(map[string]*http.Client)
-	}
-	if cached, ok := d.clients[origin]; ok {
-		d.clientsMu.Unlock()
-		return cached, false, "", nil
-	}
-	d.clientsMu.Unlock()
-
-	c, cerr := endpointpolicy.NewClient(polCfg)
-	if cerr != nil {
-		return nil, false, "webhook HTTP client failed", cerr
-	}
-	d.clientsMu.Lock()
-	defer d.clientsMu.Unlock()
-	if existing, ok := d.clients[origin]; ok {
-		c.CloseIdleConnections()
-		return existing, false, "", nil
-	}
-	if len(d.clients) < maxAlertCachedClients {
-		d.clients[origin] = c
-		return c, false, "", nil
-	}
-	return c, true, "", nil
-}
-
-// Deliver performs one synchronous SSRF-guarded webhook POST.
-func (d *Dispatcher) Deliver(ctx context.Context, wh WebhookSpec, ev Event) (DeliveryResult, error) {
-	start := time.Now()
-	res := DeliveryResult{WebhookID: wh.ID, EventID: ev.ID}
-	u, err := url.Parse(wh.URL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		res.Error = "invalid webhook URL"
-		return res, fmt.Errorf("%s", res.Error)
-	}
-	payload, err := FormatPayload(wh.Format, ev)
-	if err != nil {
-		res.Error = "failed to format payload"
-		return res, err
-	}
-
-	client, ephemeral, errMsg, err := d.clientForOrigin(u.Scheme+"://"+u.Host, wh.URL)
-	if err != nil {
-		res.Error = errMsg
-		return res, err
-	}
-	if ephemeral {
-		defer client.CloseIdleConnections()
-	}
-
-	timeout := time.Duration(wh.TimeoutMS) * time.Millisecond
-	if timeout <= 0 {
-		timeout = time.Duration(DefaultTimeoutMS) * time.Millisecond
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, wh.URL, bytes.NewReader(payload))
-	if err != nil {
-		res.Error = "failed to build request"
-		return res, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "AIPlex-Alerts/1.0")
-	req.Header.Set("X-Aiplex-Event", ev.Type)
-	req.Header.Set("X-Aiplex-Delivery", ev.ID)
-
-	if wh.SigningSecretRef != "" {
-		if d == nil || d.resolveSecret == nil {
-			res.Error = "signing secret reference unavailable"
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res, errors.New("signing secret resolver unavailable")
-		}
-		secret, serr := d.resolveSecret(reqCtx, ev.TenantID, wh.SigningSecretRef)
-		if serr != nil {
-			res.Error = "signing secret reference unavailable"
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res, serr
-		}
-		req.Header.Set("X-Aiplex-Signature-256", SignPayload(secret, payload))
-	}
-
-	resp, err := client.Do(req)
-	res.DurationMS = time.Since(start).Milliseconds()
-	if err != nil {
-		res.Error = "delivery failed"
-		return res, err
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-	}()
-	res.StatusCode = resp.StatusCode
-	res.Delivered = resp.StatusCode >= 200 && resp.StatusCode < 300
-	if !res.Delivered {
-		res.Error = fmt.Sprintf("webhook returned HTTP %d", resp.StatusCode)
-	}
-	return res, nil
 }

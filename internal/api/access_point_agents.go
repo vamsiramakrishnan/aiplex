@@ -623,7 +623,7 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	r = r.WithContext(withAccessPointCall(withAlertSink(r.Context(), h.alertSink()), call))
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
 	if identity := GetWIFIdentity(r.Context()); identity != nil && identity.PrincipalID != "" {
 		r = r.WithContext(connections.WithDelegatedPrincipal(r.Context(), tenant, identity.PrincipalID))
 	}

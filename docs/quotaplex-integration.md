@@ -233,10 +233,12 @@ and preserves the price of every actual token.
 
 ### Renew evidence without interrupting other bindings
 
-The worker warns once per replica on entering the seven days before expiry
-and again at expiry. Filter on `provider limit evidence expires soon` or
+The worker logs a warning once per replica on entering the seven days before
+expiry and again at expiry. Filter on `provider limit evidence expires soon` or
 `provider limit evidence expired` and group by `tenant`, `binding` and
-`expires_at`. The first pass checks already expired entries. A restart loads
+`expires_at`. An [alert webhook](alerts.md) that subscribes to
+`quota.provider_limit_expiry` gets each of the two once, whatever the number of
+replicas and restarts. The first pass checks already expired entries. A restart loads
 a well-formed expired attestation into the same immutable manifest. Only calls
 depending on that evidence fail with `503 QUOTA_BOUNDS_UNAVAILABLE`.
 Malformed intervals, future issue times, duplicate bindings and missing
@@ -295,9 +297,10 @@ ceiling to make the fallback look larger. Both sets of limits need evidence.
 
 Both transitions are durable across replicas. An admitted call must pass the
 same check again before dispatch. A partial stream can tighten the restriction
-immediately. Later observations can never relax it. Alert on `quota binding
-exposure changed`, reconcile the affected attempts, then install verified
-evidence under a fresh policy revision. Expiry of a timer cannot restore a
+immediately. Later observations can never relax it. Alert on the log message
+`quota binding exposure changed` or subscribe an [alert webhook](alerts.md) to
+`quota.binding_exposure_changed`. Reconcile the affected attempts, then install
+verified evidence under a fresh policy revision. Expiry of a timer cannot restore a
 disproven bound.
 
 ## Identity, funding and retries

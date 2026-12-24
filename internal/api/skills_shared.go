@@ -1647,7 +1647,6 @@ func (h *ConnectedHandler) prepareSkillQuotaLeaseForOperation(
 		}
 		return nil
 	}
-	ctx = withAlertSink(ctx, h.alertSink())
 	return h.Quota.Prepare(ctx, r, QuotaInvocation{
 		Context:       trustedCtx,
 		Plane:         usageledger.PlaneSkills,

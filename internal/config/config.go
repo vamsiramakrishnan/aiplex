@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/sethvargo/go-envconfig"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -502,6 +503,19 @@ func validateConfigEndpointURL(envName, raw string, allowDevHTTP, allowPath bool
 	return nil
 }
 
+// ParseLogLevel reads a value of LOG_LEVEL. An empty one means the default.
+func ParseLogLevel(name string) (zerolog.Level, error) {
+	switch lower := strings.ToLower(name); lower {
+	case "":
+		return zerolog.InfoLevel, nil
+	case "warning": // zerolog knows only "warn"
+		return zerolog.WarnLevel, nil
+	case "trace", "debug", "info", "warn", "error", "fatal", "panic", "disabled":
+		return zerolog.ParseLevel(lower)
+	}
+	return zerolog.NoLevel, fmt.Errorf("LOG_LEVEL %q must be one of trace, debug, info, warn, warning, error, fatal, panic, disabled", name)
+}
+
 // Load reads Config from the environment.
 func Load(ctx context.Context) (*Config, error) {
 	var cfg Config
@@ -531,12 +545,8 @@ func Load(ctx context.Context) (*Config, error) {
 	if cfg.TrustedProxyHops < 0 || cfg.TrustedProxyHops > 16 {
 		return nil, fmt.Errorf("TRUSTED_PROXY_HOPS must be between 0 and 16, got %d", cfg.TrustedProxyHops)
 	}
-	if cfg.LogLevel != "" {
-		switch strings.ToLower(cfg.LogLevel) {
-		case "trace", "debug", "info", "warn", "warning", "error", "fatal", "panic", "disabled":
-		default:
-			return nil, fmt.Errorf("LOG_LEVEL %q must be one of trace, debug, info, warn, warning, error, fatal, panic, disabled", cfg.LogLevel)
-		}
+	if _, err := ParseLogLevel(cfg.LogLevel); err != nil {
+		return nil, err
 	}
 	for i, raw := range cfg.AllowedOrigins {
 		o := strings.TrimSpace(raw)

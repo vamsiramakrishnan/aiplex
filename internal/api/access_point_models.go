@@ -936,7 +936,6 @@ func (h *ConnectedHandler) dispatchAccessPointModel(w http.ResponseWriter, r *ht
 		fail(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "access point QoS requires quota enforcement, which is not configured")
 		return
 	}
-	r = r.WithContext(withAlertSink(r.Context(), h.alertSink()))
 	if entry.routed() {
 		// Routed attempts resolve each backend's effective bridge and wrap
 		// responses per attempt inside serveRoutedModel so failover can mix

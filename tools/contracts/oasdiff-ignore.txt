@@ -66,4 +66,6 @@ GET /api/v1/me/budgets added the optional property `budgets/items/unknown_attemp
 GET /api/v1/me/budgets added the optional property `budgets/items/unknown_held` to the response with the `200` status
 GET /api/v1/me/budgets added the optional property `budgets/items/windows/items/unknown_attempts` to the response with the `200` status
 GET /api/v1/me/budgets added the optional property `budgets/items/windows/items/unknown_held` to the response with the `200` status
-
+# Additive optional field: what each alert event means, how severe it is and
+# which detail keys it carries.
+GET /api/v1/alerts/event-types added the optional property `event_types` to the response with the `200` status

@@ -29,8 +29,15 @@ export interface AlertDeliveryResult {
   error?: string
 }
 
+export interface AlertEventType {
+  type: string
+  severities: string[]
+  description: string
+}
+
+/** event_types is missing when the server is release 2.2 or earlier. */
 export const listAlertEventTypes = () =>
-  authenticatedRequest<{ events: string[]; formats: AlertFormat[] }>('/api/v1/alerts/event-types')
+  authenticatedRequest<{ events: string[]; event_types?: AlertEventType[]; formats: AlertFormat[] }>('/api/v1/alerts/event-types')
 
 export const listAlertWebhooks = async (): Promise<AlertWebhookRecord[]> => {
   const res = await authenticatedRequest<{ webhooks: AlertWebhookRecord[] }>('/api/v1/alerts/webhooks')

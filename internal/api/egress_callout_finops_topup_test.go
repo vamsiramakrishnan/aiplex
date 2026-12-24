@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,50 @@ func TestEgressCalloutTopUpURLPropagationAndNonDisclosure(t *testing.T) {
 		strings.Contains(resp4.SelfServiceTopUpURL, "budget_id=") ||
 		w4.Header().Get("X-Aiplex-Budget-ID") != "" {
 		t.Fatalf("indirect parent denial leaked hidden parent id or dropped base URL: hdrs=%+v resp=%+v", w4.Header(), resp4)
+	}
+}
+
+// A budget that refuses a proxied call alerts like one that refuses a managed
+// call, and so does the last settlement that fills it.
+func TestEgressBudgetAlerts(t *testing.T) {
+	f := newEgressAPIFixture(t, true)
+	sink := &meTestAlertSink{}
+	f.h.Quota.alertSink = sink
+	now := apQuotaNow
+	f.h.clock = func() time.Time { return now }
+	f.h.Quota.clock = func() time.Time { return now }
+	f.identity = makeVerifiedWIFIdentity(t, "alice", "alice@example.com", []string{"engineering"}, true, now)
+	putBudgetRecord(t, f.h.Store, "tenant", budgets.Budget{
+		ID:         "eng-egress",
+		Limit:      budgets.Limit{Unit: budgets.UnitRequests, Amount: "1"},
+		Window:     budgets.Window{Kind: budgets.WindowCalendar, Unit: "day", TimeZone: "UTC"},
+		Members:    budgets.Members{Groups: []quotaplex.GroupRef{budgetTestGroup("engineering")}},
+		Thresholds: []int{100},
+	})
+	f.h.budgetCache().Invalidate("tenant")
+
+	const body = `{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai","body":{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}}`
+	evaluate := func() (resp egresscallout.EvaluateResponse) {
+		w := f.call(http.MethodPost, "/api/v1/egress/evaluate", body)
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	first := evaluate()
+	if first.Decision != egresscallout.DecisionAllow {
+		t.Fatalf("%+v", first)
+	}
+	f.call(http.MethodPost, "/api/v1/egress/settle", `{"reservation_id":"`+first.ReservationID+`","http_status":200,"observed_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+	if second := evaluate(); second.Decision != egresscallout.DecisionDeny {
+		t.Fatalf("%+v", second)
+	}
+	var got []string
+	for _, ev := range sink.Events() {
+		got = append(got, ev.Type+" "+ev.BudgetID)
+	}
+	if want := []string{"budget.threshold.100 eng-egress", "budget.exhausted eng-egress"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

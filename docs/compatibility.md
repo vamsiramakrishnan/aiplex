@@ -147,6 +147,21 @@ See [load shedding](high-availability.md#load-shedding) and
   before the upgrade, check the limits that somebody has changed since before you repeat its
   request.
 
+### Alert webhooks
+
+- After the upgrade each [alert webhook](alerts.md) gets one alert for every quota condition
+  that stands, even if a 2.2.0 replica has sent it before. 2.2.0 replicas that still run
+  keep sending their own.
+- 2.2.0 saved a webhook switched off when its file had no `enabled` field, and did not say
+  so. Such a webhook stays off: find it with `aiplex alerts list` and save it again. In this
+  release a file without the field gives a webhook that is on.
+- `quota.unknown_exposure` comes once an hour. 2.2.0 sent it every 30 seconds from every
+  replica.
+- `budget.exhausted` also comes for denied egress evaluations, and different alerts within
+  30 seconds no longer suppress each other. A busy tenant can get more alerts than before.
+- Log lines that packages write through Go's `log/slog` now have the format of all other
+  lines (`LOG_FORMAT`). A collector rule that parses their old plain text has to change.
+
 ### Moving data and bulk adjustments
 
 - `aiplex db migrate` refuses a source that does not exist, is empty or has another schema

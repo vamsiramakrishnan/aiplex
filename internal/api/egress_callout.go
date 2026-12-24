@@ -1582,6 +1582,7 @@ func (h *EgressCalloutHandler) egressQuotaDeniedResult(
 	budgetSet budgetDraws,
 	budgetIDs []string,
 ) egresscallout.QuotaReservation {
+	h.Connected.Quota.budgetExhausted(ctx, tenantID, dec, budgetSet)
 	statusErr := h.Connected.Quota.budgetAdmissionError(ctx, tenantID, &quotaplex.AdmissionDenied{Decision: dec}, budgetSet)
 	var se *execution.StatusError
 	code := "QUOTA_EXCEEDED"

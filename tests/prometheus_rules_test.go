@@ -114,4 +114,15 @@ func TestPrometheusRulesCoverQuotaHealth(t *testing.T) {
 			t.Errorf("AIPlexQuotaSettlementBacklog expr %q must contain %q", backlog.Expr, want)
 		}
 	}
+
+	// 4. Lost alerts. increase() alone misses the first loss of a new series.
+	delivery, ok := byAlert["AIPlexAlertDeliveryFailed"]
+	if !ok {
+		t.Fatal("missing AIPlexAlertDeliveryFailed alert in deploy/observability/prometheus-rules.yaml")
+	}
+	for _, part := range []string{`increase(aiplex_alerts_deliveries_total{aiplex_alert_outcome=~"failed|dropped"}[30m])`, "unless", "offset 30m"} {
+		if !strings.Contains(delivery.Expr, part) {
+			t.Errorf("AIPlexAlertDeliveryFailed expr %q must contain %q", delivery.Expr, part)
+		}
+	}
 }

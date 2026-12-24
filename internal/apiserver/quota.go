@@ -22,7 +22,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accounting"
-	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -354,20 +353,21 @@ func validateQuotaJSON(raw []byte) error {
 }
 
 type quotaRuntime struct {
-	limits         *declaredProviderLimits
-	limitWarnings  map[quotaTenantKey]string
-	alertSink      alerts.EventSink
-	mu             sync.Mutex
-	host           *api.QuotaHost
-	replica        *quotaplex.Replica
-	workers        []quotaWorker
-	interval       time.Duration
-	cancel         context.CancelFunc
-	done           chan struct{}
-	running        bool
-	administration api.QuotaAdminOptions
-	warnAfter      time.Duration
-	figuresMu      sync.Mutex
+	limits        *declaredProviderLimits
+	limitWarnings map[quotaTenantKey]string
+	// conditionChanged names tenants whose quota state has just changed.
+	conditionChanged chan string
+	mu               sync.Mutex
+	host             *api.QuotaHost
+	replica          *quotaplex.Replica
+	workers          []quotaWorker
+	interval         time.Duration
+	cancel           context.CancelFunc
+	done             chan struct{}
+	running          bool
+	administration   api.QuotaAdminOptions
+	warnAfter        time.Duration
+	figuresMu        sync.Mutex
 	// clock is time.Now unless a test replaces it.
 	clock func() time.Time
 }
@@ -474,6 +474,13 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 		return nil, err
 	}
 	options = append(options, api.WithQuotaReplica(replica.ID()))
+	changed := make(chan string, 16)
+	options = append(options, api.WithQuotaConditionChange(func(tenant string) {
+		select {
+		case changed <- tenant:
+		default: // the next regular check finds the change
+		}
+	}))
 	host, err := api.NewQuotaHost(ctx, spec.Host, quotaStore, time.Now, actors, limits, options...)
 	if err != nil {
 		return nil, err
@@ -483,11 +490,7 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 			return nil, err
 		}
 	}
-	var sink alerts.EventSink
-	if h != nil {
-		sink = h.Alerts
-	}
-	runtime := &quotaRuntime{host: host, replica: replica, limits: limits, alertSink: sink, interval: interval, administration: spec.Administration, warnAfter: warnAfter}
+	runtime := &quotaRuntime{host: host, replica: replica, limits: limits, conditionChanged: changed, interval: interval, administration: spec.Administration, warnAfter: warnAfter}
 	engines := host.Engines()
 	names := make([]string, 0, len(engines))
 	for tenant := range engines {
@@ -597,12 +600,8 @@ func (m *quotaRuntime) warnLimitExpiry() {
 	}
 	now := m.now()
 	for key, e := range m.limits.entries {
-		state := "expires soon"
-		alertState := "expiring"
-		if !now.Before(e.ExpiresAt) {
-			state = "expired"
-			alertState = "expired"
-		} else if e.ExpiresAt.Sub(now) > 7*24*time.Hour {
+		state := e.expiryState(now)
+		if state == "" {
 			continue
 		}
 		if m.limitWarnings[key] == state {
@@ -612,9 +611,12 @@ func (m *quotaRuntime) warnLimitExpiry() {
 			m.limitWarnings = make(map[quotaTenantKey]string)
 		}
 		m.limitWarnings[key] = state
-		api.EmitProviderLimitExpiryAlert(m.alertSink, e.TenantID, e.BindingID, alertState, e.ExpiresAt)
+		message := "provider limit evidence expired"
+		if state == "expiring" {
+			message = "provider limit evidence expires soon"
+		}
 		log.Warn().Str("tenant", e.TenantID).Str("binding", e.BindingID).Time("expires_at", e.ExpiresAt.UTC()).
-			Str("action", "Verify and renew provider_limits in a new policy revision.").Msg("provider limit evidence " + state)
+			Str("action", "Verify and renew provider_limits in a new policy revision.").Msg(message)
 	}
 }
 
@@ -626,9 +628,10 @@ func (m *quotaRuntime) healthMetrics() (telemetry.QuotaHealth, bool) {
 	var expired, expiring int64
 	if m.limits != nil {
 		for _, e := range m.limits.entries {
-			if !now.Before(e.ExpiresAt) {
+			switch e.expiryState(now) {
+			case "expired":
 				expired++
-			} else if e.ExpiresAt.Sub(now) <= 7*24*time.Hour {
+			case "expiring":
 				expiring++
 			}
 		}
@@ -660,28 +663,19 @@ func (m *quotaRuntime) Diagnostics(ctx context.Context, tenant string) ([]api.Op
 }
 
 func (m *quotaRuntime) providerLimitDiagnostics(tenant string) []api.OperatorWarning {
-	if m.limits == nil {
-		return nil
-	}
 	now := m.now()
-	var entries []providerLimitEvidence
-	for _, e := range m.limits.entries {
-		if e.TenantID == tenant {
-			entries = append(entries, e)
-		}
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].BindingID < entries[j].BindingID })
 	var out []api.OperatorWarning
-	for _, e := range entries {
+	for _, e := range m.limits.byExpiry(tenant) {
 		exp := e.ExpiresAt.UTC().Format(time.RFC3339)
-		if !now.Before(e.ExpiresAt) {
+		switch e.expiryState(now) {
+		case "expired":
 			out = append(out, api.OperatorWarning{
 				Code:        "QUOTA_PROVIDER_LIMIT_EXPIRED",
 				Severity:    "warning",
 				Message:     fmt.Sprintf("provider_limits attestation %q for binding %q expired at %s; quota admission for this binding fails closed until renewed.", e.ID, e.BindingID, exp),
 				Remediation: "Verify provider limits and activate renewed provider_limits in a new policy revision.",
 			})
-		} else if e.ExpiresAt.Sub(now) <= 7*24*time.Hour {
+		case "expiring":
 			out = append(out, api.OperatorWarning{
 				Code:        "QUOTA_PROVIDER_LIMIT_EXPIRING",
 				Severity:    "warning",

@@ -17,31 +17,11 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 )
 
-type alertSinkContextKey struct{}
-
 func (h *ConnectedHandler) alertSink() alerts.EventSink {
 	if h == nil {
 		return nil
 	}
 	return h.Alerts
-}
-
-func withAlertSink(ctx context.Context, sink alerts.EventSink) context.Context {
-	if sink == nil {
-		return ctx
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, alertSinkContextKey{}, sink)
-}
-
-func alertSinkFromContext(ctx context.Context) alerts.EventSink {
-	if ctx == nil {
-		return nil
-	}
-	sink, _ := ctx.Value(alertSinkContextKey{}).(alerts.EventSink)
-	return sink
 }
 
 // sanitizeAlertField ensures a string is safe, bounded, single-line, and
@@ -75,7 +55,7 @@ func sanitizeAlertField(value string, maxLen int, allowSpaces bool, fallback str
 	return cleaned
 }
 
-func enqueueValidatedAlert(sink alerts.EventSink, ev alerts.Event) {
+func enqueueAlert(sink alerts.EventSink, ev alerts.Event) {
 	if sink == nil {
 		return
 	}
@@ -85,9 +65,7 @@ func enqueueValidatedAlert(sink alerts.EventSink, ev alerts.Event) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
-	if ev.ValidateContentFree() != nil {
-		return
-	}
+	// The sink refuses, logs and counts an event that is not a valid alert.
 	_ = sink.Enqueue(ev)
 }
 
@@ -115,7 +93,7 @@ func emitPolicyDenialAlertWithTitle(sink alerts.EventSink, tenant, title, defaul
 	if !at.IsZero() {
 		ts = at.UTC()
 	}
-	enqueueValidatedAlert(sink, alerts.Event{
+	enqueueAlert(sink, alerts.Event{
 		Type:         alerts.EventPolicyDenial,
 		Timestamp:    ts,
 		TenantID:     t,
@@ -128,41 +106,48 @@ func emitPolicyDenialAlertWithTitle(sink alerts.EventSink, tenant, title, defaul
 	})
 }
 
-func emitBudgetThresholdAlert(sink alerts.EventSink, tenant, budgetID string, percent int, spent, limit, currency string) {
+// emitBudgetThresholdAlert reports one committed threshold crossing. scope_key
+// and window_id say whose limit it was, so two callers who reach their own
+// limits at the same time are two alerts.
+func emitBudgetThresholdAlert(sink alerts.EventSink, c quotaplex.ThresholdCrossing) {
+	percent := c.Cross.Percent
 	if sink == nil || percent < 50 {
 		return
 	}
-	var evType, severity string
+	evType, severity := alerts.EventBudgetThreshold50, alerts.SeverityInfo
 	switch {
 	case percent >= 100:
-		evType = alerts.EventBudgetThreshold100
-		severity = "critical"
+		evType, severity = alerts.EventBudgetThreshold100, alerts.SeverityCritical
 	case percent >= 80:
-		evType = alerts.EventBudgetThreshold80
-		severity = "warning"
-	default:
-		evType = alerts.EventBudgetThreshold50
-		severity = "info"
+		evType, severity = alerts.EventBudgetThreshold80, alerts.SeverityWarning
 	}
-	t := sanitizeAlertField(tenant, 512, false, "")
-	bID := sanitizeAlertField(budgetID, 256, false, "")
+	t := sanitizeAlertField(c.TenantID, 512, false, "")
+	bID := sanitizeAlertField(c.Draw.ID, 256, false, "")
 	if t == "" || bID == "" {
 		return
 	}
-	cur := sanitizeAlertField(currency, 32, false, "units")
-	sp := sanitizeAlertField(spent, 64, false, "0")
-	lim := sanitizeAlertField(limit, 64, false, "0")
-	enqueueValidatedAlert(sink, alerts.Event{
+	currency := c.Draw.Unit
+	if c.Draw.Unit == quotaplex.DrawCost {
+		currency = c.Draw.Currency
+	}
+	details := map[string]string{}
+	for k, v := range map[string]string{"scope_key": c.Draw.ScopeKey, "window_id": c.Draw.WindowID} {
+		if v = sanitizeAlertField(v, 256, true, ""); v != "" {
+			details[k] = v
+		}
+	}
+	enqueueAlert(sink, alerts.Event{
 		Type:     evType,
 		TenantID: t,
 		Severity: severity,
 		Title:    fmt.Sprintf("Budget reached %d%% threshold", percent),
-		Summary:  sanitizeAlertField(fmt.Sprintf("Budget %s reached %d%% (%s / %s %s)", bID, percent, sp, lim, cur), 1024, true, "Budget threshold reached"),
+		Summary:  sanitizeAlertField(fmt.Sprintf("Budget %s reached %d%% (%s of %s)", bID, percent, drawAmountText(c.Draw, c.Cross.Consumed), drawAmountText(c.Draw, c.Draw.Limit)), 1024, true, "Budget threshold reached"),
 		BudgetID: bID,
 		Percent:  percent,
-		Spent:    sp,
-		Limit:    lim,
-		Currency: cur,
+		Spent:    budgets.FormatAmount(max(c.Cross.Consumed, 0), c.Draw.Scale),
+		Limit:    budgets.FormatAmount(max(c.Draw.Limit, 0), c.Draw.Scale),
+		Currency: sanitizeAlertField(currency, 32, false, ""),
+		Details:  details,
 	})
 }
 
@@ -197,7 +182,7 @@ func emitBudgetExhaustedAlert(sink alerts.EventSink, tenant string, dec quotaple
 			ev.Percent = 100
 		}
 	}
-	enqueueValidatedAlert(sink, ev)
+	enqueueAlert(sink, ev)
 }
 
 func emitTrustQuarantinedAlert(sink alerts.EventSink, tenant, plane, resourceID, digest, reason string) {
@@ -216,7 +201,7 @@ func emitTrustQuarantinedAlert(sink alerts.EventSink, tenant, plane, resourceID,
 	if dig != "" {
 		details = map[string]string{"digest": dig}
 	}
-	enqueueValidatedAlert(sink, alerts.Event{
+	enqueueAlert(sink, alerts.Event{
 		Type:         alerts.EventTrustQuarantined,
 		TenantID:     t,
 		Severity:     "critical",
@@ -240,7 +225,7 @@ func emitToolSchemaDriftAlert(sink alerts.EventSink, tenant, connID, toolName, k
 	ci := sanitizeAlertField(connID, 512, false, "unknown")
 	tn := sanitizeAlertField(toolName, 256, false, "unknown")
 	kd := sanitizeAlertField(kind, 128, false, "schema_drift")
-	enqueueValidatedAlert(sink, alerts.Event{
+	enqueueAlert(sink, alerts.Event{
 		Type:         alerts.EventToolSchemaDrift,
 		TenantID:     t,
 		Severity:     "warning",
@@ -267,7 +252,7 @@ func emitApprovalRequiredAlert(sink alerts.EventSink, tenant string, req elevati
 	eid := sanitizeAlertField(req.ID, 128, false, "unknown")
 	plane := sanitizeAlertField(req.Plane, 64, false, "policy")
 	resID := sanitizeAlertField(req.ResourceID, 512, false, "unknown")
-	uri := sanitizeAlertField(req.CanonicalURI, 512, false, "")
+	uri := sanitizeAlertField(req.CanonicalURI, 256, false, "")
 	princ := sanitizeAlertField(req.PrincipalID, 256, false, "unknown")
 	pol := sanitizeAlertField(req.PolicyID, 128, false, "")
 	rule := sanitizeAlertField(req.RuleID, 128, false, "")
@@ -288,7 +273,7 @@ func emitApprovalRequiredAlert(sink alerts.EventSink, tenant string, req elevati
 	if rule != "" {
 		reason = "rule:" + rule
 	}
-	enqueueValidatedAlert(sink, alerts.Event{
+	enqueueAlert(sink, alerts.Event{
 		Type:         alerts.EventApprovalRequired,
 		TenantID:     t,
 		Severity:     "warning",
@@ -314,7 +299,7 @@ func emitApprovalDecidedAlert(sink alerts.EventSink, tenant string, req elevatio
 	resID := sanitizeAlertField(req.ResourceID, 512, false, "unknown")
 	status := sanitizeAlertField(req.Status, 64, false, "decided")
 	decider := sanitizeAlertField(req.DecidedBy, 256, false, "unknown")
-	uri := sanitizeAlertField(req.CanonicalURI, 512, false, "")
+	uri := sanitizeAlertField(req.CanonicalURI, 256, false, "")
 	severity := "info"
 	if status == elevation.StatusDenied || status == elevation.StatusRevoked {
 		severity = "warning"
@@ -327,7 +312,7 @@ func emitApprovalDecidedAlert(sink alerts.EventSink, tenant string, req elevatio
 	if uri != "" {
 		details["canonical_uri"] = uri
 	}
-	enqueueValidatedAlert(sink, alerts.Event{
+	enqueueAlert(sink, alerts.Event{
 		Type:         alerts.EventApprovalDecided,
 		TenantID:     t,
 		Severity:     severity,
@@ -338,13 +323,6 @@ func emitApprovalDecidedAlert(sink alerts.EventSink, tenant string, req elevatio
 		Reason:       status,
 		Details:      details,
 	})
-}
-
-func budgetAlertCurrency(b budgets.Budget) string {
-	if b.EffectiveUnit() == budgets.UnitCost && b.EffectiveCurrency() != "" {
-		return b.EffectiveCurrency()
-	}
-	return b.EffectiveUnit()
 }
 
 func isTrustRecordQuarantined(ctx context.Context, store resources.Store, tenant, plane, resourceID, digest string) bool {
@@ -388,22 +366,17 @@ func evaluateTrustWithQuarantineAlert(ctx context.Context, store resources.Store
 	return sum, err
 }
 
-// EmitUnknownExposureAlert emits a content-free quota.unknown_exposure alert
-// when unknown quota attempts exceed the configured warning threshold or lack a
-// valid dispatch timestamp.
-func EmitUnknownExposureAlert(sink alerts.EventSink, tenant string, scan quotaplex.UnknownExposure, threshold time.Duration) {
-	if sink == nil {
-		return
-	}
+// UnknownExposureCondition describes quota attempts whose outcome has been
+// unknown for longer than threshold, or that lack a dispatch time. The figures
+// change with every scan, so they are not part of the state: the alert repeats
+// every hour while the condition stands.
+func UnknownExposureCondition(tenant string, scan quotaplex.UnknownExposure, threshold time.Duration) alerts.Condition {
 	t := sanitizeAlertField(tenant, 512, false, "")
-	if t == "" {
-		return
-	}
 	oldest := "unknown"
 	if age, known := scan.OldestAge(); known {
 		oldest = age.Round(time.Second).String()
 	}
-	thresh := "0s"
+	thresh := "unknown"
 	if threshold > 0 {
 		thresh = threshold.Round(time.Second).String()
 	}
@@ -420,10 +393,10 @@ func EmitUnknownExposureAlert(sink alerts.EventSink, tenant string, scan quotapl
 	unreadableStr := strconv.Itoa(scan.Unreadable)
 	completeStr := strconv.FormatBool(scan.Complete())
 	safeOldest := sanitizeAlertField(oldest, 64, false, "unknown")
-	safeThresh := sanitizeAlertField(thresh, 64, false, "0s")
+	safeThresh := sanitizeAlertField(thresh, 64, false, "unknown")
 	safeExposure := sanitizeAlertField(exposureStr, 256, true, "none")
 
-	enqueueValidatedAlert(sink, alerts.Event{
+	return alerts.Condition{State: "standing", Repeat: time.Hour, Event: alerts.Event{
 		Type:         alerts.EventUnknownExposure,
 		TenantID:     t,
 		Severity:     "warning",
@@ -441,28 +414,23 @@ func EmitUnknownExposureAlert(sink alerts.EventSink, tenant string, scan quotapl
 			"exposure_complete":   completeStr,
 			"exposure":            safeExposure,
 		},
-	})
+	}}
 }
 
-// EmitQuotaBindingExposureAlert emits a content-free webhook alert when a
-// quota binding transitions to using_full_provider_limits or quarantined.
-func EmitQuotaBindingExposureAlert(sink alerts.EventSink, tenant, bindingID, state, reason string) {
-	if sink == nil {
-		return
-	}
+// BindingExposureCondition describes a quota binding that is quarantined or
+// reserves the full provider limits. A later transition is another state.
+func BindingExposureCondition(tenant string, q ActiveBindingQuarantine) alerts.Condition {
 	t := sanitizeAlertField(tenant, 512, false, "")
-	if t == "" {
-		return
-	}
-	safeBinding := sanitizeAlertField(bindingID, 256, false, "unknown")
-	safeState := sanitizeAlertField(state, 64, false, "quarantined")
-	safeReason := sanitizeAlertField(reason, 128, false, "exposure_changed")
+	safeBinding := sanitizeAlertField(q.BindingID, 256, false, "unknown")
+	safeState := sanitizeAlertField(q.State, 64, false, "quarantined")
+	safeReason := sanitizeAlertField(q.Reason, 128, false, "exposure_changed")
 	severity := "critical"
 	if safeState == "using_full_provider_limits" {
 		severity = "warning"
 	}
-	enqueueValidatedAlert(sink, alerts.Event{
+	return alerts.Condition{State: strings.Join([]string{q.BindingID, q.State, q.Reason, q.At.UTC().Format(time.RFC3339Nano)}, "\n"), Event: alerts.Event{
 		Type:         alerts.EventQuotaBindingExposure,
+		Timestamp:    q.At,
 		TenantID:     t,
 		Severity:     severity,
 		Title:        "Quota binding exposure changed",
@@ -475,19 +443,14 @@ func EmitQuotaBindingExposureAlert(sink alerts.EventSink, tenant, bindingID, sta
 			"state":      safeState,
 			"reason":     safeReason,
 		},
-	})
+	}}
 }
 
-// EmitProviderLimitExpiryAlert emits a content-free webhook alert when
-// provider_limits evidence enters the warning window or expires.
-func EmitProviderLimitExpiryAlert(sink alerts.EventSink, tenant, bindingID, state string, expiresAt time.Time) {
-	if sink == nil {
-		return
-	}
+// ProviderLimitExpiryCondition describes provider_limits evidence that is
+// "expiring" or "expired". Renewed evidence has another expires_at and so
+// another state.
+func ProviderLimitExpiryCondition(tenant, bindingID, state string, expiresAt time.Time) alerts.Condition {
 	t := sanitizeAlertField(tenant, 512, false, "")
-	if t == "" {
-		return
-	}
 	safeBinding := sanitizeAlertField(bindingID, 256, false, "unknown")
 	safeState := sanitizeAlertField(state, 64, false, "expiring")
 	severity := "warning"
@@ -495,7 +458,7 @@ func EmitProviderLimitExpiryAlert(sink alerts.EventSink, tenant, bindingID, stat
 		severity = "critical"
 	}
 	expStr := expiresAt.UTC().Format(time.RFC3339)
-	enqueueValidatedAlert(sink, alerts.Event{
+	return alerts.Condition{State: strings.Join([]string{bindingID, state, expStr}, "\n"), Event: alerts.Event{
 		Type:         alerts.EventProviderLimitExpiry,
 		TenantID:     t,
 		Severity:     severity,
@@ -509,5 +472,5 @@ func EmitProviderLimitExpiryAlert(sink alerts.EventSink, tenant, bindingID, stat
 			"state":      safeState,
 			"expires_at": expStr,
 		},
-	})
+	}}
 }

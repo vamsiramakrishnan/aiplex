@@ -977,13 +977,20 @@ export async function* consumeAuditExportNDJSON(
 
 export type AlertWebhookSpec = components["schemas"]["AlertWebhookSpec"] & { [ext: string]: unknown };
 
+export interface AlertEventType {
+  type: string;
+  severities: string[];
+  description: string;
+  /** Keys that `details` of such an event can hold. */
+  details: string[];
+  raw: Record<string, unknown>;
+}
+
 export interface AlertEventCatalog {
-  events: Array<{
-    type: string;
-    description: string;
-    category: string;
-    raw: Record<string, unknown>;
-  }>;
+  /** Names of the event types a webhook can subscribe to. */
+  events: string[];
+  /** Empty when the server is release 2.2 or earlier. */
+  eventTypes: AlertEventType[];
   formats: string[];
   raw: Record<string, unknown>;
 }
@@ -1011,10 +1018,12 @@ export function parseAlertEventCatalog(value: unknown): AlertEventCatalog {
   const ctx = "AlertEventCatalog";
   const obj = asObject(value, ctx);
   return {
-    events: objectList(obj, "events", ctx).map((e, i) => ({
-      type: reqString(e, "type", `${ctx}.events[${i}]`),
-      description: reqString(e, "description", `${ctx}.events[${i}]`),
-      category: reqString(e, "category", `${ctx}.events[${i}]`),
+    events: stringList(obj, "events", ctx),
+    eventTypes: objectList(obj, "event_types", ctx).map((e, i) => ({
+      type: reqString(e, "type", `${ctx}.event_types[${i}]`),
+      severities: stringList(e, "severities", `${ctx}.event_types[${i}]`),
+      description: reqString(e, "description", `${ctx}.event_types[${i}]`),
+      details: stringList(e, "details", `${ctx}.event_types[${i}]`),
       raw: e,
     })),
     formats: stringList(obj, "formats", ctx),

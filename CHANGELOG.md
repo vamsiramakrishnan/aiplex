@@ -15,6 +15,9 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex export` lists what the bundle holds and what it leaves out, on stderr and in `skipped_sections`. `aiplex import` prints what a bundle does not hold.
 - `aiplex doctor` names a saved budget that the API cannot read (`BUDGETS_UNREADABLE`), and such a budget can be replaced in place.
 - `aiplex budgets get` shows `self_service_topup: false` and the refusal message.
+- `GET /api/v1/alerts/event-types` has `event_types` with the severities, the meaning and the detail keys of every alert. `aiplex alerts events` and the Console show them, and the Go, Python and TypeScript SDKs return them.
+- Metric `aiplex.alerts.deliveries` and Prometheus rule `AIPlexAlertDeliveryFailed` for alerts that a webhook did not get. `aiplex.budget.threshold_crosses` is now counted.
+- [Alert webhooks](docs/alerts.md) describes the request, its signature, retries and limits.
 
 ### Changed
 
@@ -33,6 +36,9 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Administrators read saved agent bindings without the grant `aiplex:governance:read:bindings`, so `aiplex export` works with the `admin` role alone. Every other caller still needs the grant.
 - `aiplex budgets bulk-adjust` sends 1,000 rows per request. A repeat with the same key continues where the command stopped.
 - `POST /api/v1/budgets/{id}/adjustments:bulk` finishes a request that it accepted even if the caller disconnects.
+- An alert webhook saved without `enabled` is on. It used to be saved switched off without a word. Webhooks that were saved that way stay off until you save them again.
+- `quota.unknown_exposure` goes to each webhook once an hour for all replicas together. Every replica used to send it every 30 seconds.
+- Server log lines that packages write through Go's `log/slog`, and those of the standard logger, now have the same format as all others. They used to be plain text between the JSON lines.
 - Budget status leaves out top spenders until an admin asks with `--top-spenders` or `include_top_spenders=true`. They are summed from the usage ledger, which timed out on budgets with many calls. An empty list now means that nobody has spent; if the ledger cannot be read or has no record of what the counters show, the field is missing.
 
 ### Fixed
@@ -64,6 +70,14 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex export` works for the administrator of a tenant other than the home tenant. The bundle then names `role_bindings` as left out.
 - `aiplex import` saves a parent budget before the budgets below it, and reads the bundles that 2.1.0 wrote.
 - `aiplex budgets update --self-service-topup` and `--refusal-message ""` remove the field from the saved budget.
+- Alert webhooks: a delivery that fails with a network error, 408, 429 or 5xx is repeated for up to 15 minutes with the same `X-Aiplex-Delivery`. Every result is logged; before, an answer such as 401 left no trace.
+- Alert webhooks: a more severe alert is never suppressed because a similar one was sent less than 30 seconds earlier.
+- Alert webhooks: `quota.provider_limit_expiry` and `quota.binding_exposure_changed` reach each webhook once for all replicas and restarts, and are offered again until the receiver accepts them.
+- `aiplex alerts events` and the API list `quota.binding_exposure_changed` and `quota.provider_limit_expiry`.
+- Budget threshold alerts are sent once, also when a recovery worker books the usage, and no longer read the budget balances twice on every call.
+- `budget.exhausted` alerts are sent for denied egress evaluations, and approval alerts with a long resource URI are no longer lost.
+- When two replicas create the same resource at the same moment on PostgreSQL, the second gets `REVISION_CONFLICT` instead of an internal error.
+- The TypeScript SDK's `listAlertEventTypes()` reads the API's answer instead of throwing.
 
 ### Upgrade
 

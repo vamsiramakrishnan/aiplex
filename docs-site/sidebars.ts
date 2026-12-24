@@ -240,6 +240,7 @@ const sidebars: SidebarsConfig = {
                 L('high-availability', 'High availability and concurrency'),
                 L('operations-resilience', 'Run failure drills'),
                 L('observability', 'Observability (OpenTelemetry)'),
+                L('alerts', 'Alert webhooks'),
                 L('policy-denials', 'Policy denials'),
                 L('authorization', 'Authorization policy architecture'),
                 L('modules', 'Independent modules'),

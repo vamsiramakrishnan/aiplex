@@ -263,10 +263,19 @@ const (
 	AttrAuditAction       = "aiplex.audit.action"
 	AttrAuditOutcome      = "aiplex.audit.outcome"
 	AttrIAPOutcome        = "aiplex.iap.outcome"
+	AttrAlertEvent        = "aiplex.alert.event"
+	AttrAlertOutcome      = "aiplex.alert.outcome"
 
 	MetricBudgetThresholdCrosses = "aiplex.budget.threshold_crosses"
 	MetricAuditMutations         = "aiplex.audit.mutations"
 	MetricIAPVerifications       = "aiplex.iap.verifications"
+	MetricAlertDeliveries        = "aiplex.alerts.deliveries"
+
+	// Outcomes of an alert delivery. Only AlertRetried is followed by another.
+	AlertDelivered = "delivered"
+	AlertRetried   = "retried"
+	AlertFailed    = "failed"
+	AlertDropped   = "dropped"
 )
 
 // Access policy enforcement and audit decisions (AIPlex). Metric labels

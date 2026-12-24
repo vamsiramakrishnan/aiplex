@@ -122,7 +122,6 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	id := idParam(r)
 	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneMCP, id)
 	defer usage.finish()
-	r = r.WithContext(withAlertSink(r.Context(), h.alertSink()))
 	record, err := h.Store.Get(r.Context(), tenant, "tool-connection", id)
 	if err != nil {
 		resourceError(w, r, err)

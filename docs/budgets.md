@@ -192,7 +192,7 @@ Requests settled with an estimate are part of `spent` and are counted in `estima
 
 ## Thresholds and status
 
-When settled consumption reaches a configured threshold, QuotaPlex records a threshold event in the budget's counter for that window. The list is bounded by the threshold set (at most 8), resets with the window, and is read through the status route. There are **no outbound notifications**: no webhook, email or chat message is sent. A reader has to poll `status`.
+When settled consumption reaches a configured threshold, QuotaPlex records a threshold event in the budget's counter for that window. The list is bounded by the threshold set (at most 8), resets with the window, and is read through the status route. Reaching a threshold of 50% or more also sends one `budget.threshold.*` alert to the tenant's [alert webhooks](alerts.md) when the usage is booked. Lower thresholds are only recorded. AIPlex sends no email.
 
 `GET /api/v1/budgets/{id}/status` returns the current window's counters (and `windows[]` per-window status entries when `windows[]` is configured). Direct members of `per_principal` and `per_actor` budgets read their own counter by default. Operators may inspect an explicit partition with `?scope_key=<key>`.
 
@@ -691,7 +691,7 @@ Both modes use in-memory counters. The tariffs are fixtures for exercising admis
 
 ## Not implemented, and not validated
 
-* **Notifications beyond alert webhooks.** Threshold events (`budget.threshold.*`), exhaustions (`budget.exhausted`), and top-up workflow events (`budget.topup.requested`, `budget.topup.decided`) emit deduplicated content-free webhook deliveries when alert webhooks are configured; built-in email/chat push notifications are not implemented.
+* **Notifications beyond alert webhooks.** Threshold events (`budget.threshold.*`), exhaustions (`budget.exhausted`), and top-up workflow events (`budget.topup.requested`, `budget.topup.decided`) go to [alert webhooks](alerts.md), which can send Slack and PagerDuty payloads. There is no email and no other built-in notification.
 * **Cross-currency roll-up** and currency conversion. A tree's cost budgets share one currency.
 * **Forecasting** and burn-rate projection.
 * **Agent-internal work, and tool/agent tokens.** Token budgets never count tool calls (`include_tool_calls` is `cost` only), and count managed `a2aplex` agent or `skillsplex` skill calls only when `include_agent_calls` / `include_skill_calls` is enabled (priced/metered at the policy boundary; opaque internal model or tool work inside a remote agent is not observed).

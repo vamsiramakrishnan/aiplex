@@ -3596,6 +3596,7 @@ from ._models_wave4 import (  # noqa: E402,F401
     AgentVerifyResponse,
     AlertDeliveryResult,
     AlertEventCatalog,
+    AlertEventType,
     AlertWebhookRecord,
     AlertWebhookSpec,
     AuditEvent,

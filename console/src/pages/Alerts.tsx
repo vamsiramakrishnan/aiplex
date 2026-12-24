@@ -129,17 +129,13 @@ export default function Alerts() {
     saveMut.mutate()
   }
 
-  const allEvents = typesQuery.data?.events ?? [
-    'budget.threshold.50',
-    'budget.threshold.80',
-    'budget.threshold.100',
-    'budget.exhausted',
-    'quota.unknown_exposure',
-    'policy.denial',
-    'trust.quarantined',
-    'tool.schema_drift',
-    'approval.required',
-    'approval.decided',
+  // The server says which events exist. A selected event the server did not list
+  // stays visible, so a save cannot change it unseen.
+  const listed: { type: string; description?: string }[] =
+    typesQuery.data?.event_types ?? typesQuery.data?.events.map((type) => ({ type })) ?? []
+  const allEvents = [
+    ...listed,
+    ...form.events.filter((type) => !listed.some((ev) => ev.type === type)).map((type) => ({ type, description: undefined })),
   ]
   const webhooks = webhooksQuery.data ?? []
 
@@ -147,7 +143,7 @@ export default function Alerts() {
     <Page>
       <PageHeader
         title="Alerts"
-        description="Webhooks for budget, policy denial, trust quarantine, tool schema drift, and step-up approval events."
+        description="Webhooks that receive alerts about budgets, quota, policy denials, trust and approvals."
         actions={
           <Button variant="primary" disabledReason={access.reason('admin')} onClick={() => { setEditing(null); setForm(EMPTY_FORM); setShowForm(true) }}>Add webhook</Button>
         }
@@ -200,11 +196,18 @@ export default function Alerts() {
               </div>
               <fieldset className="space-y-2">
                 <legend className="text-sm font-medium text-fg">Subscribed events</legend>
-                <div className="flex flex-wrap gap-x-6 gap-y-2">
+                {typesQuery.isLoading && <Loading label="Loading alert events" />}
+                {typesQuery.isError && <LoadError what="alert events" error={typesQuery.error} onRetry={() => void typesQuery.refetch()} />}
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                   {allEvents.map((ev) => (
-                    <label key={ev} className="inline-flex items-center gap-2 font-mono text-xs text-fg">
-                      <input type="checkbox" className={checkboxClass} checked={form.events.includes(ev)} onChange={() => toggleEvent(ev)} />
-                      {ev}
+                    <label key={ev.type} className="flex items-start gap-2 text-fg">
+                      <input type="checkbox" className={checkboxClass} aria-label={ev.type}
+                        aria-describedby={ev.description ? `alert-event-${ev.type}` : undefined}
+                        checked={form.events.includes(ev.type)} onChange={() => toggleEvent(ev.type)} />
+                      <span>
+                        <span className="block font-mono text-xs">{ev.type}</span>
+                        {ev.description && <span id={`alert-event-${ev.type}`} className="block text-xs text-muted">{ev.description}</span>}
+                      </span>
                     </label>
                   ))}
                 </div>

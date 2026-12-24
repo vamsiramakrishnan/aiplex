@@ -53,7 +53,7 @@ If an audit store is not configured on the deployment, audit routes fail closed 
 
 ## Step 3: Set up proactive webhook alerts (`aiplex alerts`)
 
-Receive signed webhooks whenever a team crosses budget thresholds, exhausts a budget, creates unknown cost exposure, hits policy denials, detects tool schema drift, quarantines a skill, or requires/decides a step-up approval (`approval.required`, `approval.decided`):
+Receive signed webhooks when a budget reaches a threshold, provider limit evidence is about to expire, a quota binding is quarantined, a policy refuses a request, a tool's schema changes or an approval is waiting. `aiplex alerts events` lists every alert and what it means:
 
 ```bash
 aiplex alerts events
@@ -62,7 +62,7 @@ aiplex alerts list
 aiplex alerts test ops-slack
 ```
 
-Signing keys are stored via `signing_secret_ref` (never plaintext), and updates enforce optimistic revision checks (`If-Match`).
+A webhook is on unless its file says `enabled: false`. Signing keys are stored via `signing_secret_ref` (never plaintext), and updates enforce optimistic revision checks (`If-Match`). [Alert webhooks](../library/alerts.md) describes the request, the signature, the retries and what to look for when an alert does not arrive.
 
 ![Tenant audit events table in the web Console](/img/console/audit.webp)
 

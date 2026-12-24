@@ -3975,6 +3975,12 @@ export interface components {
         /** AlertEventCatalog */
         AlertEventCatalog: {
             events: null | string[];
+            event_types?: null | {
+                type: string;
+                severities: null | string[];
+                description: string;
+                details?: null | string[];
+            }[];
             formats: null | string[];
         };
         AlertWebhookList: {

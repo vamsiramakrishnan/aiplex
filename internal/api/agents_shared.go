@@ -2702,7 +2702,6 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			if identity := GetWIFIdentity(r.Context()); identity != nil && identity.PrincipalID != "" {
 				childDispatchCtx = connections.WithDelegatedPrincipal(childDispatchCtx, tenant, identity.PrincipalID)
 			}
-			childDispatchCtx = withAlertSink(childDispatchCtx, h.alertSink())
 			inner := delegateRequest(r.WithContext(childDispatchCtx), effectiveCall, "/api/v1/a2a/connections/"+ver.Spec.DelegateConnectionID+"/invoke", ver.Spec.DelegateConnectionID, delegateForwardBody)
 			namespaceChildIdempotencyHeader(inner.Header, "child-delegate:"+shared.ID)
 			childBuf := newBufferedResponseWriter()
@@ -2865,7 +2864,6 @@ func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 	reauthorize := func(callCtx context.Context) error {
 		return h.reauthorizeSharedAgentQuotaLease(callCtx, r, tenant, caller, svc, shared, ver, delegateOp, delegateForwardBody, rawBody, approvalArgs, ap)
 	}
-	ctx = withAlertSink(ctx, h.alertSink())
 	return h.Quota.Prepare(ctx, r, QuotaInvocation{
 		Context:       trustedCtx,
 		Plane:         usageledger.PlaneA2A,

@@ -13,13 +13,11 @@ import (
 type (
 	AlertWebhookSpec    = alerts.WebhookSpec
 	AlertDeliveryResult = alerts.DeliveryResult
+	// AlertEventCatalog is returned by GET /api/v1/alerts/event-types.
+	// EventTypes is empty when the server is release 2.2 or earlier.
+	AlertEventCatalog = alerts.Catalog
+	AlertEventType    = alerts.EventType
 )
-
-// AlertEventCatalog is returned by GET /api/v1/alerts/event-types.
-type AlertEventCatalog struct {
-	Events  []string `json:"events"`
-	Formats []string `json:"formats"`
-}
 
 // AlertWebhookRecord is a stored alert webhook configuration with its revision.
 type AlertWebhookRecord struct {

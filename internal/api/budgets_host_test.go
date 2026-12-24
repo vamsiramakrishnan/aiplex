@@ -331,7 +331,8 @@ func TestBudgetReservationShortfallUsesDenyingWindow(t *testing.T) {
 	})
 	req, in := quotaHostTestInvocation(identity, "short", `{}`)
 	sink := &meTestAlertSink{}
-	_, err := f.host.Prepare(withAlertSink(req.Context(), sink), req, in)
+	f.host.alertSink = sink
+	_, err := f.host.Prepare(req.Context(), req, in)
 	failure := quotaHostTestStatus(t, err, 429)
 	if failure.Code != "QUOTA_BUDGET_EXHAUSTED" || strings.Contains(failure.Message, "is exhausted") ||
 		!strings.Contains(failure.Message, "has 0.000999 USD remaining, below this call's maximum reservation of 0.001000 USD") ||

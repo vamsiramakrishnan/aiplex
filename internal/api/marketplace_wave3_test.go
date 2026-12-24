@@ -341,7 +341,7 @@ func TestAlertsBridge_MarketplacePolicyDenialSanitizesAndDelivers(t *testing.T) 
 		Alerts: sink,
 		Now:    func() time.Time { return time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC) },
 	})
-	mh.emitAlert(context.Background(), "acme\n", alerts.EventPolicyDenial, "marketplace", "analytics", "operator_required\r\n")
+	mh.emitPolicyDenial("acme\n", "marketplace", "analytics", "operator_required\r\n")
 
 	var ev alerts.Event
 	select {

@@ -99,6 +99,15 @@ func WithQuotaReplica(id string) QuotaHostOption {
 	}
 }
 
+// WithQuotaConditionChange sets a function that is told which tenant a binding
+// was quarantined for, so that the alert goes out at once. It must not block.
+func WithQuotaConditionChange(fn func(tenant string)) QuotaHostOption {
+	return func(h *QuotaHost) error {
+		h.conditionChanged = fn
+		return nil
+	}
+}
+
 func WithQuotaAlertSink(sink alerts.EventSink) QuotaHostOption {
 	return func(h *QuotaHost) error {
 		h.alertSink = sink
@@ -163,6 +172,7 @@ type QuotaHost struct {
 	configurationDigests map[string]string
 	alertSink            alerts.EventSink
 	replica              string
+	conditionChanged     func(tenant string)
 	// budgets resolves a tenant's budget tree; nil means no tenant budgets.
 	budgets BudgetSource
 	// adjustments resolves per-principal / per-actor budget overrides and top-ups.

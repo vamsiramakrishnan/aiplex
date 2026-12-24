@@ -19,9 +19,8 @@ func alertsCmd() *cobra.Command {
 		Aliases:     []string{"alert"},
 		Short:       "Manage alert webhooks and inspect supported alert event types",
 		Annotations: map[string]string{"kind": "alert webhook"},
-		Long: `Manage tenant-scoped proactive alert webhooks for budget thresholds,
-budget exhaustion, unknown exposure, policy denials, trust quarantine and tool
-schema drift.
+		Long: `Manage the webhooks that receive a tenant's alerts. 'aiplex alerts events'
+lists every alert and what it means.
 
 Signing credentials are secret references (signing_secret_ref), never secret
 values. Writes and deletes use If-Match revision checking so stale edits are
@@ -68,9 +67,14 @@ func alertsEventsCmd() *cobra.Command {
 				return nil
 			}
 			out := cmd.OutOrStdout()
-			t := newTable(keyCol("EVENT"))
-			for _, ev := range catalog.Events {
-				t.add(ev)
+			t := newTable(keyCol("EVENT"), col("SEVERITY"), col("MEANING"))
+			for _, e := range catalog.EventTypes {
+				t.add(e.Type, strings.Join(e.Severities, ", "), e.Description)
+			}
+			if len(catalog.EventTypes) == 0 { // the server is release 2.2 or earlier
+				for _, name := range catalog.Events {
+					t.add(name, spUnknown, spUnknown)
+				}
 			}
 			t.render(out)
 			_, _ = fmt.Fprintf(out, "\nFormats: %s\n", strings.Join(catalog.Formats, ", "))
@@ -177,7 +181,7 @@ func decodeAlertWebhookFile(raw []byte, argID string) (aiplex.AlertWebhookSpec, 
 	if err != nil {
 		return aiplex.AlertWebhookSpec{}, nil, usageError("invalid alert webhook file: " + err.Error())
 	}
-	var spec aiplex.AlertWebhookSpec
+	spec := aiplex.AlertWebhookSpec{Enabled: true} // unless the file says otherwise
 	dec := json.NewDecoder(bytes.NewReader(rf.spec))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&spec); err != nil {
@@ -264,6 +268,11 @@ Otherwise the current revision is read just before writing.`,
 			}
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprintf(out, "%s alert webhook %s (revision %d)\n", verb, saved.ID, saved.Revision)
+			state := "true"
+			if !saved.Spec.Enabled {
+				state = "false (it receives no alerts)"
+			}
+			_, _ = fmt.Fprintf(out, "  Enabled: %s\n", state)
 			rev.print(out)
 			return nil
 		},

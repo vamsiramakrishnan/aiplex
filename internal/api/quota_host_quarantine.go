@@ -62,7 +62,9 @@ func (h *QuotaHost) quarantineBinding(ctx context.Context, binding QuotaBinding,
 			state = "using_full_provider_limits"
 		}
 		telemetry.Metrics().RecordQuotaBindingExposureChange(ctx, state, reason)
-		EmitQuotaBindingExposureAlert(h.alertSink, binding.TenantID, binding.ID, state, reason)
+		if h.conditionChanged != nil {
+			h.conditionChanged(binding.TenantID)
+		}
 		log.Warn().Str("tenant", binding.TenantID).Str("binding", binding.ID).Str("state", state).Str("reason", reason).
 			Str("action", "Verify provider evidence and activate corrected limits in a new policy revision.").Msg("quota binding exposure changed")
 	}

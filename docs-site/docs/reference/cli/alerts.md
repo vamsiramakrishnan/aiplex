@@ -7,9 +7,8 @@ description: "Manage alert webhooks and inspect supported alert event types"
 This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
 
 ```text
-Manage tenant-scoped proactive alert webhooks for budget thresholds,
-budget exhaustion, unknown exposure, policy denials, trust quarantine and tool
-schema drift.
+Manage the webhooks that receive a tenant's alerts. 'aiplex alerts events'
+lists every alert and what it means.
 
 Signing credentials are secret references (signing_secret_ref), never secret
 values. Writes and deletes use If-Match revision checking so stale edits are

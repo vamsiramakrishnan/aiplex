@@ -3,7 +3,6 @@ package apiserver
 import (
 	"context"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,24 +11,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
-
-type captureAlertSink struct {
-	mu     sync.Mutex
-	events []alerts.Event
-}
-
-func (s *captureAlertSink) Enqueue(ev alerts.Event) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.events = append(s.events, ev)
-	return true
-}
-
-func (s *captureAlertSink) snapshot() []alerts.Event {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]alerts.Event(nil), s.events...)
-}
 
 func TestQuotaRuntimeDiagnosticsAndLimitExpiryAlert(t *testing.T) {
 	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -71,26 +52,23 @@ func TestQuotaRuntimeDiagnosticsAndLimitExpiryAlert(t *testing.T) {
 		t.Fatalf("newDeclaredProviderLimits: %v", err)
 	}
 
-	sink := &captureAlertSink{}
 	rt := &quotaRuntime{
 		limits:    limits,
-		alertSink: sink,
 		warnAfter: time.Hour,
 		clock:     func() time.Time { return now },
 	}
 
-	rt.warnLimitExpiry()
-	// Calling again at the same timestamp must not emit duplicate alerts.
-	rt.warnLimitExpiry()
-
-	evts := sink.snapshot()
-	if len(evts) != 2 {
-		t.Fatalf("expected 2 provider_limit_expiry alerts, got %d: %+v", len(evts), evts)
+	conditions, err := rt.alertConditions(t.Context(), "tenant-a")
+	if err != nil || len(conditions) != 2 {
+		t.Fatalf("expected 2 conditions, got %v: %+v", err, conditions)
 	}
-	for _, ev := range evts {
-		if ev.Type != alerts.EventProviderLimitExpiry {
-			t.Fatalf("unexpected alert type: %s", ev.Type)
+	for _, c := range conditions {
+		if c.Event.Type != alerts.EventProviderLimitExpiry || c.Event.ValidateContentFree() != nil {
+			t.Fatalf("unexpected condition: %+v", c)
 		}
+	}
+	if other, err := rt.alertConditions(t.Context(), "tenant-b"); err != nil || len(other) != 0 {
+		t.Fatalf("conditions leaked to another tenant: %v %+v", err, other)
 	}
 
 	health, ok := rt.healthMetrics()

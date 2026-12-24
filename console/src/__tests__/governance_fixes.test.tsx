@@ -49,17 +49,24 @@ beforeEach(() => {
 })
 
 describe('Alerts', () => {
-  it('omits the stale non-delivery notice and offers all 10 fallback event types', async () => {
+  it('omits the stale non-delivery notice, and says when the events cannot be loaded instead of guessing them', async () => {
     vi.mocked(alertsApi.listAlertWebhooks).mockResolvedValue([])
-    vi.mocked(alertsApi.listAlertEventTypes).mockRejectedValue(new Error('unavailable'))
+    vi.mocked(alertsApi.listAlertEventTypes).mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue({
+      events: ['policy.denial'],
+      event_types: [{ type: 'policy.denial', severities: ['warning'], description: 'A policy refused a request.' }],
+      formats: ['slack'],
+    })
     mount(<Alerts />)
     expect(await screen.findByText(/No alert webhooks yet/)).toBeInTheDocument()
     expect(screen.queryByText(/Nothing sends these events yet/)).not.toBeInTheDocument()
     expect(screen.queryByText(/budgets approach exhaustion/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Add webhook' }))
-    for (const ev of ['trust.quarantined', 'tool.schema_drift', 'approval.required', 'approval.decided']) {
-      expect(screen.getByLabelText(ev)).toBeInTheDocument()
-    }
+    expect(screen.getByText(/Could not load alert events: unavailable/)).toBeInTheDocument()
+    expect(screen.getByLabelText('budget.exhausted')).toBeChecked()
+    expect(screen.queryByLabelText('trust.quarantined')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByLabelText('policy.denial')).toHaveAccessibleDescription('A policy refused a request.')
+    expect(screen.getByLabelText('budget.exhausted')).toBeChecked()
   })
 
   it('shows a load error without the empty state', async () => {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -85,6 +87,29 @@ func NotifyShutdownSignals(parent context.Context) (ctx context.Context, forceCl
 	return ctx, force, stop
 }
 
+// setupLogging writes structured JSON in production by default (for SIEM/OTel
+// collectors), and human-readable lines in development mode or with
+// LOG_FORMAT=console. Lines that packages write through log/slog, and those of
+// the standard logger, go the same way.
+func setupLogging(cfg *config.Config, out io.Writer) error {
+	level, err := config.ParseLogLevel(cfg.LogLevel)
+	if err != nil {
+		return err
+	}
+	zerolog.SetGlobalLevel(level)
+	logFmt := strings.ToLower(strings.TrimSpace(cfg.LogFormat))
+	if logFmt == "console" || (logFmt != "json" && cfg.DevelopmentMode) {
+		log.Logger = log.Output(zerolog.ConsoleWriter{Out: out, TimeFormat: time.RFC3339})
+	} else {
+		log.Logger = zerolog.New(out).With().Timestamp().Logger()
+	}
+	// net/http reports its errors through the standard logger. slog takes those
+	// lines for info, and LOG_LEVEL=warn would hide them.
+	slog.SetLogLoggerLevel(slog.LevelWarn)
+	slog.SetDefault(slog.New(zerolog.NewSlogHandler(log.Logger)))
+	return nil
+}
+
 // Run configures, starts and gracefully drains the AIPlex API server when
 // ctx is cancelled (or when AIPLEX_EXIT_WITH_PARENT's parent exits).
 func Run(ctx context.Context, opts RunOptions) error {
@@ -105,15 +130,8 @@ func Run(ctx context.Context, opts RunOptions) error {
 		cfg.DrainTimeout = opts.DrainTimeout
 	}
 
-	// Logging: structured JSON in production by default (for SIEM/OTel collectors),
-	// human-readable console writer in development mode or LOG_FORMAT=console.
-	level, _ := zerolog.ParseLevel(cfg.LogLevel)
-	zerolog.SetGlobalLevel(level)
-	logFmt := strings.ToLower(strings.TrimSpace(cfg.LogFormat))
-	if logFmt == "console" || (logFmt != "json" && cfg.DevelopmentMode) {
-		log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: time.RFC3339})
-	} else {
-		log.Logger = zerolog.New(os.Stderr).With().Timestamp().Logger()
+	if err := setupLogging(cfg, os.Stderr); err != nil {
+		return err
 	}
 
 	ver := opts.Version

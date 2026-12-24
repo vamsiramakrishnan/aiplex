@@ -954,16 +954,16 @@ func (h *A2AGatewayHandler) emitPolicyAlert(ctx context.Context, tenant, evType,
 	if h.deps.Alerts == nil || tenant == "" || evType == "" {
 		return
 	}
-	_ = h.deps.Alerts.Enqueue(alerts.Event{
-		ID:           alerts.NewEventID(),
+	reason = sanitizeAlertField(reason, 256, true, "refused")
+	enqueueAlert(h.deps.Alerts, alerts.Event{
 		Type:         evType,
 		Timestamp:    h.now().UTC(),
 		TenantID:     tenant,
-		Severity:     "warning",
-		Title:        fmt.Sprintf("A2A %s", evType),
-		Summary:      fmt.Sprintf("A2A request rejected (%s)", reason),
-		ResourceKind: kind,
-		ResourceID:   id,
+		Severity:     alerts.SeverityWarning,
+		Title:        "A2A request refused",
+		Summary:      sanitizeAlertField(fmt.Sprintf("A2A request refused (%s)", reason), 1024, true, "A2A request refused"),
+		ResourceKind: sanitizeAlertField(kind, 128, false, "agent-connection"),
+		ResourceID:   sanitizeAlertField(id, 512, false, "unknown"),
 		Reason:       reason,
 	})
 }

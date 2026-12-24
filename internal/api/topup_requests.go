@@ -871,7 +871,7 @@ func emitBudgetTopUpDecidedAlert(sink alerts.EventSink, tenant string, req budge
 	if req.AdjustmentEntryID != "" {
 		details["adjustment_entry_id"] = sanitizeAlertField(req.AdjustmentEntryID, 128, false, "")
 	}
-	enqueueValidatedAlert(sink, alerts.Event{
+	enqueueAlert(sink, alerts.Event{
 		Type:         alerts.EventBudgetTopUpDecided,
 		TenantID:     t,
 		Severity:     severity,

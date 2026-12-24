@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
 )
@@ -183,5 +185,32 @@ func TestDocumentedCallerRateLimitDefaultsMatchCode(t *testing.T) {
 		if strings.Contains(string(doc), "RATE_LIMIT_UNAVAILABLE") {
 			t.Errorf("%s names a refusal the API does not have", path)
 		}
+	}
+}
+
+func TestDocsListEveryAlertEvent(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "docs", "alerts.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, e := range alerts.EventCatalog().EventTypes {
+		details := "none"
+		if len(e.Details) > 0 {
+			details = "`" + strings.Join(e.Details, "`, `") + "`"
+		}
+		want = append(want, fmt.Sprintf("| `%s` | %s | %s | %s |", e.Type, strings.Join(e.Severities, ", "), e.Description, details))
+	}
+	_, section, _ := strings.Cut(string(raw), "\n## Events\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	var got []string
+	for line := range strings.Lines(section) {
+		if strings.HasPrefix(line, "| `") {
+			got = append(got, strings.TrimSpace(line))
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the event table in docs/alerts.md differs from pkg/alerts/events.go; its rows must be:\n%s", strings.Join(want, "\n"))
 	}
 }

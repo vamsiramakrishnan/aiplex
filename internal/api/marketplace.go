@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -238,7 +237,7 @@ func (h *MarketplaceHandler) parseMarketplaceCatalogParams(w http.ResponseWriter
 		includeUnadmitted = parsed
 	}
 	if includeUnadmitted && !isOperator {
-		h.emitAlert(r.Context(), tenant, alerts.EventPolicyDenial, "marketplace", "catalog", "include_unadmitted_forbidden")
+		h.emitPolicyDenial(tenant, "marketplace", "catalog", "include_unadmitted_forbidden")
 		Error(w, r, http.StatusForbidden, "FORBIDDEN", "include_unadmitted requires an operator identity")
 		return marketplaceCatalogParams{}, false
 	}
@@ -422,7 +421,7 @@ func (h *MarketplaceHandler) GetMarketplace(w http.ResponseWriter, r *http.Reque
 		case errors.Is(err, sharing.ErrUnauthorized):
 			Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
 		case errors.Is(err, sharing.ErrForbidden):
-			h.emitAlert(r.Context(), tenant, alerts.EventPolicyDenial, "marketplace", "catalog", "marketplace_forbidden")
+			h.emitPolicyDenial(tenant, "marketplace", "catalog", "marketplace_forbidden")
 			Error(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())
 		case errors.Is(err, marketplace.ErrInvalidQuery):
 			Error(w, r, http.StatusBadRequest, "INVALID_QUERY", err.Error())
@@ -452,7 +451,7 @@ func (h *MarketplaceHandler) GetAnalytics(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !h.isOperatorCaller(r, caller) {
-		h.emitAlert(r.Context(), tenant, alerts.EventPolicyDenial, "marketplace", "analytics", "operator_required")
+		h.emitPolicyDenial(tenant, "marketplace", "analytics", "operator_required")
 		Error(w, r, http.StatusForbidden, "FORBIDDEN", "operator role required for marketplace analytics")
 		return
 	}
@@ -807,34 +806,8 @@ func (h *MarketplaceHandler) loadMemoryFacts(ctx context.Context, tenant, id str
 	return facts, trustFacts, nil
 }
 
-func (h *MarketplaceHandler) emitAlert(_ context.Context, tenant, evType, kind, id, reason string) {
-	if h == nil || h.deps.Alerts == nil || tenant == "" || evType == "" {
-		return
-	}
-	ts := h.now().UTC()
-	if evType == alerts.EventPolicyDenial {
-		emitMarketplacePolicyDenialAlert(h.deps.Alerts, tenant, kind, id, reason, ts)
-		return
-	}
-	t := sanitizeAlertField(tenant, 512, false, "")
-	if t == "" {
-		return
-	}
-	et := sanitizeAlertField(evType, 128, false, alerts.EventPolicyDenial)
-	rk := sanitizeAlertField(kind, 128, false, "marketplace")
-	ri := sanitizeAlertField(id, 512, false, "unknown")
-	rs := sanitizeAlertField(reason, 256, true, "marketplace alert")
-	enqueueValidatedAlert(h.deps.Alerts, alerts.Event{
-		Type:         et,
-		Timestamp:    ts,
-		TenantID:     t,
-		Severity:     "warning",
-		Title:        sanitizeAlertField("Marketplace "+et, 256, true, "Marketplace alert"),
-		Summary:      sanitizeAlertField(fmt.Sprintf("%s %s (%s)", rk, ri, rs), 1024, true, "Marketplace alert"),
-		ResourceKind: rk,
-		ResourceID:   ri,
-		Reason:       rs,
-	})
+func (h *MarketplaceHandler) emitPolicyDenial(tenant, kind, id, reason string) {
+	emitMarketplacePolicyDenialAlert(h.deps.Alerts, tenant, kind, id, reason, h.now())
 }
 
 func (h *MarketplaceHandler) now() time.Time {

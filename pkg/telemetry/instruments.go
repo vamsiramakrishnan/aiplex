@@ -42,6 +42,7 @@ type Instruments struct {
 	otlpIngest             metric.Int64Counter
 	tagRejected            metric.Int64Counter
 	budgetThresholdCrosses metric.Int64Counter
+	alertDeliveries        metric.Int64Counter
 	auditMutations         metric.Int64Counter
 	iapVerifications       metric.Int64Counter
 	hooks                  hookInstruments
@@ -96,6 +97,7 @@ func newInstruments(m metric.Meter) *Instruments {
 		upstreamErrors:         counter(MetricUpstreamErrors, "{exchange}", "Managed exchanges that ended in an error or incomplete (upstream errors passed through included), by error.type."),
 		otlpIngest:             counter(MetricOTLPIngest, "{record}", "Records, data points and spans received over OTLP from harnesses, by signal, harness and outcome (recorded, duplicate, rejected, dropped, forwarded)."),
 		tagRejected:            counter(MetricTagRejected, "{tag}", "Record tags not stored, by reason (not_allowed, invalid, overflow)."),
+		alertDeliveries:        counter(MetricAlertDeliveries, "{delivery}", "Alert webhook delivery attempts and alerts given up, by event type and outcome."),
 		budgetThresholdCrosses: counter(MetricBudgetThresholdCrosses, "{event}", "QuotaPlex budget threshold crossings and exhaustion events, by bounded threshold label."),
 		auditMutations:         counter(MetricAuditMutations, "{mutation}", "Control-plane API mutations recorded in the audit log, by resource_kind, action, and outcome."),
 		iapVerifications:       counter(MetricIAPVerifications, "{verification}", "Google Cloud IAP assertion verifications, by outcome (verified or rejected)."),
@@ -172,6 +174,15 @@ func (in *Instruments) RecordBudgetThresholdCross(ctx context.Context, threshold
 		threshold = "other"
 	}
 	in.budgetThresholdCrosses.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrBudgetThreshold, threshold)))
+}
+
+// RecordAlertDelivery counts one alert delivery result. The caller passes a
+// registered event type; anything else is counted as "other".
+func (in *Instruments) RecordAlertDelivery(ctx context.Context, event, outcome string) {
+	if in == nil {
+		return
+	}
+	in.alertDeliveries.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrAlertEvent, event), attribute.String(AttrAlertOutcome, outcome)))
 }
 
 // RecordAuditMutation counts one control-plane mutation with bounded labels.

@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 )
 
 func TestWebhookValidationAndDelivery(t *testing.T) {
@@ -534,9 +536,7 @@ func TestAlertValidationDetailsDedupAndDispatcherBehavior(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("fast webhook starved by slow webhook timeout")
 	}
-	if !slowEntered.Load() {
-		t.Fatal("slow webhook was never invoked")
-	}
+	wait.Until(t, 5*time.Second, "the request to the slow webhook", slowEntered.Load)
 	// Repeat delivery to same origin verifies client cache hit.
 	if _, err := disp.Deliver(context.Background(), WebhookSpec{ID: "fast", Enabled: true, Format: FormatGeneric, URL: fastSrv.URL, Events: []string{EventPolicyDenial}}, Event{
 		ID: "alrt_sync_1", Type: EventPolicyDenial, TenantID: "acme", Severity: "warning", Title: "Denied", Summary: "Denied",
@@ -555,10 +555,11 @@ func TestAlertValidationDetailsDedupAndDispatcherBehavior(t *testing.T) {
 		t.Fatalf("expected 2 cached origin clients, got %d", cachedCount)
 	}
 	disp.Close()
-	select {
-	case <-disp.workerDone:
-	default:
-		t.Fatal("Close returned before worker goroutine exited")
+	disp.mu.Lock()
+	left := len(disp.lanes)
+	disp.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("Close returned with %d lanes still working", left)
 	}
 }
 
