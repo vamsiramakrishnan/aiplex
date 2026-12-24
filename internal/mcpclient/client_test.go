@@ -156,9 +156,31 @@ func TestNoRetriesOrDisclosure(t *testing.T) {
 			if err == nil || strings.Contains(err.Error(), "private") || calls.Load() != 1 || r.Calls != 1 || r.Value != nil {
 				t.Fatalf("expected one failed dispatch, got %+v %v", r, err)
 			}
-			if kind == "quota" && !strings.Contains(err.Error(), "QUOTA_BUDGET_EXHAUSTED") {
+			if kind == "quota" && !strings.Contains(err.Error(), "QUOTA_BUDGET_EXHAUSTED: check aiplex me budgets") {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// What a budget's operator wrote for the caller arrives.
+func TestBudgetRefusalText(t *testing.T) {
+	const text = `Ask #ai-budget (budget "Team" (team) is exhausted; remaining 0 USD)`
+	base := gateway(t, func(w http.ResponseWriter, m request) {
+		if m.Method == "tools/list" {
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%q,"result":%s}`, m.ID, listing(read))
+			return
+		}
+		w.Header().Set(errorcode.Header, "QUOTA_BUDGET_EXHAUSTED")
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%q,"error":{"code":-32000,"message":%q}}`, m.ID, text)
+	})
+	v, err := Discover(t.Context(), base, "team", "private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = v.Run(t.Context(), mcpcode.Program{Source: `call("a__read",{})`}, 1)
+	if err == nil || !strings.Contains(err.Error(), "QUOTA_BUDGET_EXHAUSTED: "+text) {
+		t.Fatal(err)
 	}
 }

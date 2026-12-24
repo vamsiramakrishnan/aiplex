@@ -190,7 +190,7 @@ func TestVoiceRefusal(t *testing.T) {
 			t.Fatal("returned raw error")
 		}
 	}
-	msg := voiceProblem(0, &websocket.CloseError{Code: 1013, Text: "QUOTA_BUDGET_EXHAUSTED"})
+	msg := voiceProblem(0, &websocket.CloseError{Code: 1013, Text: "QUOTA_BUDGET_EXHAUSTED: Ask #ai-budget"})
 	if !strings.Contains(msg, "aiplex me budgets") {
 		t.Fatal("no recovery action")
 	}

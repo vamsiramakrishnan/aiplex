@@ -116,9 +116,11 @@ func ServeCode(ctx context.Context, in io.Reader, out io.Writer, version string,
 	return serveIO(ctx, server, in, out)
 }
 
+// codeError reports a failure. A longer message is shortened: its beginning says what
+// happened, such as the text that an operator wrote for a refusal.
 func codeError(msg string) *mcp.CallToolResult {
 	if len(msg) > 2048 {
-		msg = "Code mode request failed."
+		msg = strings.ToValidUTF8(msg[:2048], "")
 	}
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}
 }

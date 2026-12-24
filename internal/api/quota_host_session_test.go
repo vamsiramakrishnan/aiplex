@@ -296,18 +296,19 @@ func TestManagedLiveAllowanceRenewsSettlesAndClosesOnDenial(t *testing.T) {
 		name      string
 		limit     int64
 		wantClose int
+		reason    string
 		consumed  int64
 		held      int64
 		observed  int64 // by the window that stays open
 	}{
 		// Two windows of 1024: the first settles at renewal (600), the second
 		// at clean close (900 - 600 = 300).
-		{"renewed", 4096, websocket.CloseNormalClosure, 900, 0, 0},
+		{"renewed", 4096, websocket.CloseNormalClosure, "", 900, 0, 0},
 		// The first window settles 600 at renewal; the second 1024 hold does
 		// not fit the remaining budget: goAway and a policy close.
-		{"denied", 1500, websocket.ClosePolicyViolation, 600, 0, 0},
+		{"denied", 1500, websocket.ClosePolicyViolation, "QUOTA_BUDGET_EXHAUSTED: ", 600, 0, 0},
 		// The second window keeps its hold and what the last snapshot says.
-		{"interrupted", 4096, websocket.CloseInternalServerErr, 600, 1024, 300},
+		{"interrupted", 4096, websocket.CloseInternalServerErr, "UPSTREAM_RESPONSE_INCOMPLETE", 600, 1024, 300},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f, path := sessionQuotaFixture(t, quotaProfileLiveAllowance, "live.connect", "google", map[string]int64{"total_tokens": 1}, test.limit, true, 1024, func(conn *websocket.Conn) {
@@ -339,7 +340,7 @@ func TestManagedLiveAllowanceRenewsSettlesAndClosesOnDenial(t *testing.T) {
 			conn.Close()
 			<-done
 			var closeErr *websocket.CloseError
-			if !asCloseError(err, &closeErr) || closeErr.Code != test.wantClose || sawGoAway != (test.wantClose == websocket.ClosePolicyViolation) {
+			if !asCloseError(err, &closeErr) || closeErr.Code != test.wantClose || !strings.HasPrefix(closeErr.Text, test.reason) || sawGoAway != (test.wantClose == websocket.ClosePolicyViolation) {
 				t.Fatalf("session end %v goAway=%t", err, sawGoAway)
 			}
 			held, consumed := sessionBudgets(t, f)

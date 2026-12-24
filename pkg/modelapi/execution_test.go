@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
@@ -321,6 +322,54 @@ func TestControlledStreamUncertaintyNeverPublishesFinalTail(t *testing.T) {
 	}
 }
 
+// The close frame of a refused session holds the code and as much of the text for
+// the caller as fits.
+func TestLiveRefusalHasCodeAndText(t *testing.T) {
+	message := strings.Repeat("\u0915", 200) // three bytes each
+	for _, tc := range []struct {
+		status, close int
+		code          string
+		refuse        func(*Options, error)
+	}{
+		{http.StatusTooManyRequests, websocket.CloseTryAgainLater, "QUOTA_BUDGET_EXHAUSTED", func(o *Options, err error) {
+			o.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) { return nil, err })
+		}},
+		{http.StatusForbidden, websocket.ClosePolicyViolation, "ACCESS_POLICY_DENIED", func(o *Options, err error) {
+			o.Authorize = func(_ context.Context, _ contracts.RequestContext, _ Surface, _ Operation, m Metadata) error {
+				if m.RequestBody == nil {
+					return nil // the upgrade; the model is known after the first message
+				}
+				return err
+			}
+		}},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			opts := options(t, "https://models.example", newOwnership())
+			tc.refuse(&opts, &execution.StatusError{Status: tc.status, Code: tc.code, Message: message})
+			g, err := NewGateway(surface(t, "https://models.example", "live.connect"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, _, err := dialGateway(t, g, "/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"setup":{"model":"model-a"}}`)); err != nil {
+				t.Fatal(err)
+			}
+			var closed *websocket.CloseError
+			if err := drain(conn); !errors.As(err, &closed) || closed.Code != tc.close {
+				t.Fatal(err)
+			}
+			text, ok := strings.CutPrefix(closed.Text, tc.code+": ")
+			if !ok || !strings.HasPrefix(message, text) || len(closed.Text) < 120 {
+				t.Fatalf("%q", closed.Text)
+			}
+		})
+	}
+}
+
 // A token-metered lease cannot govern a Live session: it is aborted after the
 // bounded setup and before any credential or upstream dial. A request-count
 // lease admits the session (see the usage-format conformance harness).
@@ -345,7 +394,7 @@ func TestControlledLiveRejectedBeforeCredentialsOrUpgrade(t *testing.T) {
 	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, _, err = ws.ReadMessage()
 	var closeErr *websocket.CloseError
-	if !errors.As(err, &closeErr) || closeErr.Code != websocket.ClosePolicyViolation || closeErr.Text != "UNSUPPORTED_EXECUTION_TRANSPORT" {
+	if !errors.As(err, &closeErr) || closeErr.Code != websocket.ClosePolicyViolation || !strings.HasPrefix(closeErr.Text, "UNSUPPORTED_EXECUTION_TRANSPORT: ") {
 		t.Fatal("token-metered Live session not refused", err)
 	}
 	if credentials.Load() != 0 || lease.aborts != 1 || len(lease.results) != 0 {

@@ -54,7 +54,7 @@ Every managed operation still needs its QuotaPlex binding; budgets do not add co
 | `include_agent_calls` | `cost` or `tokens`, optional, default `false`. When `true` the budget also counts managed `a2aplex` agent invocations (including `google-gemini-enterprise`) per policy rules. Refused on `requests` (already counts agent calls). |
 | `include_skill_calls` | `cost` or `tokens`, optional, default `false`. When `true` the budget also counts managed `skillsplex` skill calls. Refused on `requests` (already counts every plane). |
 | `self_service_topup` | Optional, default `true`. `false` leaves the top-up link out of this budget's refusals and refuses [top-up requests](#self-service-mebudgets-and-receipted-top-up-requests) for it. See [what a refusal reveals](#what-a-refusal-reveals). Only `false` is stored. Releases before 2.2.0 refuse every call of a tenant that has a budget with this field: see [compatibility](compatibility.md#upgrade-from-210). |
-| `refusal_message` | Optional text on one line, up to 512 characters in any script (Unicode code points). Every caller this budget refuses reads it, those who reach it through a child budget included, so write it for all of them. Stored only when it is not empty. Releases before 2.2.0 treat it like `self_service_topup`. |
+| `refusal_message` | Optional text on one line, up to 512 characters in any script (Unicode code points). Callers read it when this budget is exhausted, those who reach it through a child budget included, so write it for all of them. `aiplex voice` and the receipt of `aiplex mcp task` do not show it. A Gemini Live session shows about the first 100 bytes, because a close frame has no room for more. Stored only when it is not empty. Releases before 2.2.0 treat it like `self_service_topup`. |
 | `thresholds` | Up to 8 distinct percentages from 1 to 100. Default 50, 80, 100. See [thresholds](#thresholds-and-status). |
 
 Unknown fields are refused. A cost budget's currency must equal the currency of every cost budget above it: budgets do not roll up across currencies. Saving also checks, when QuotaPlex runs, that the quota policy has a money meter in that currency (for cost) or a meter of that unit, and that the amount is exact at the meter's scale.
@@ -214,11 +214,11 @@ AIPlex checks the maximum reservation before dispatch. If a budget cannot cover 
 the gateway returns HTTP 429 with `QUOTA_BUDGET_EXHAUSTED`, `X-Should-Retry: false`
 and a `Retry-After` delay where available. A refusal does not charge the budget.
 
-* Direct members see the budget name and ID. A positive balance can still be too small. For example, `budget "Model spend" (models) has 5.239054 USD remaining, below this call's maximum reservation of 5.270000 USD`.
+* Direct members see the budget name and ID. A positive balance can still be too small. For example, `budget "Model spend" (models) has 5.239054 USD remaining, below this call's maximum reservation of 5.270000 USD`. If other calls hold a part of the budget, the message goes on with `; 4.130000 USD is reserved for calls that are not settled`. Those calls still run, or they ended [without a usage report](quotaplex-integration.md#calls-without-a-final-usage-report).
 * The model gateway and both tool routes return both amounts in `X-Aiplex-Remaining` and `X-Aiplex-Reservation`. Each value is an exact decimal, one space and the currency or unit. Both come from the admission transaction. If several windows refuse the call, the window with the longest retry delay supplies both values. Older decisions without this snapshot omit the headers on replay.
 * On HTTP 429 the Go, Python and TypeScript SDKs use the local `X-Aiplex-Error-Code: QUOTA_BUDGET_EXHAUSTED` marker to recognize provider-native aliases such as `insufficient_quota`. Error details include `automatic_retry: false` and any available `budget_id`, `remaining`, `reservation` and `self_service_topup_url` (including inside `google.rpc.ErrorInfo.metadata` on Google GenAI, Business AI Code, Cloud Code PA, and Vertex responses). Use the delay to recheck the balance before attempting another call. A provider can also return `insufficient_quota` on its own, so the alias alone cannot identify a local refusal.
 * A caller who reaches a budget only through a child learns the child's name, and reads the parent's `refusal_message` if it has one. AIPlex withholds the parent ID, name and amounts.
-* A `budget.exhausted` alert includes the remaining amount and reservation in its summary when funds remain. Only a fully used or overdrawn allowance reports 100% on that alert.
+* A `budget.exhausted` alert has the same amounts in its summary, unless the whole allowance is spent. Only then does it report 100%.
 * **HTTP `429` self-service top-up deep-links (`self_service_topup_url`) and emergency-block budgets.** When configured via tenant spec `self_service_topup_url` (validated `http://` or `https://` URL up to 512 UTF-8 bytes without userinfo, control characters, whitespace, or backslashes) or `AIPLEX_SELF_SERVICE_TOPUP_URL` (falling back to `<AIPLEX_PUBLIC_URL>/me/budgets`), direct `QUOTA_BUDGET_EXHAUSTED` refusals attach a `?request_topup=1&budget_id=<id>` deep-link in `X-Aiplex-Top-Up-URL`, `Link: <url>; rel="quota-topup"`, `X-Aiplex-Budget-ID`, and protocol-native JSON error payloads (`self_service_topup_url` on OpenAI and Anthropic error objects; `google.rpc.ErrorInfo.metadata.self_service_topup_url` on Google GenAI, Business AI Code, Cloud Code PA, and Vertex responses), across both Access Point Gateway and Envoy `ext_proc` paths. Indirect ancestor refusals keep `X-Aiplex-Top-Up-URL` and `Link` without `budget_id` or `X-Aiplex-Budget-ID` so hidden ancestor budget IDs remain undisclosed. A budget with `self_service_topup: false` (CLI `--self-service-topup=false`) sends no link, on its own refusals and on those of callers who reach it through a child, and refuses `POST /api/v1/me/top-up-requests`. Its `refusal_message` (CLI `--refusal-message`, up to 512 characters) comes first in the error message of both, followed by AIPlex's own explanation in parentheses. Use the two together for an emergency block.
 
 ## Preview
@@ -381,18 +381,12 @@ may create several claims. The receipt counts logical rows and actual chunks.
 * **Results.** The first response holds one result per row. The stored result keeps rows only up to 2,000 rows and 512 KiB, so a replay of a larger request has `"results_truncated": true` and totals only.
 
 `aiplex budgets bulk-adjust` sends a larger file in parts of 1,000 rows, in order, and reports each part on stderr. Part 1 uses your `--idempotency-key`, part 2 the key with `/2`, and so on. It repeats a part without an answer for up to a minute, and stops at the first one that is refused or stays unanswered. When the [rate limit of the API](high-availability.md#per-caller-rate-limits) is reached, it says how long it waits, and then goes on. Run the same command with the same key to go on: finished parts are replayed and nothing is granted twice. If a part was interrupted, the command says from when on a repeat finishes it. A new key starts a new run, which applies every row of the file again.
+
 `--expires-in-seconds` counts from the moment each part is applied. Use `--expires-at` for one common expiry. If top-ups have neither, the command says so before it sends them.
+
 The exit code is `1` if a row failed or, in a dry run, is not valid, also with `-o json`. A file with a second row for a scope is refused with `2` before anything is sent. Row numbers start at 0.
 
-
-
 If you call the API yourself, the row limit is not the only one. The SDKs give up on a request after 30 seconds unless you raise the timeout, while the server goes on. Send about 1,000 rows at a time or raise the timeout, and repeat the request with the same key.
-
-
-
-```
-
-The entry IDs keep this safe even if the first run is still applying rows: a row that is applied twice is granted once. An interrupted `override_limit` run can be sent again under a new key.
 
 ### Self-service `/me/budgets` and receipted top-up requests
 

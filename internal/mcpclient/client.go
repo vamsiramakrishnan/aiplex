@@ -161,6 +161,21 @@ func (v *View) Run(ctx context.Context, program mcpcode.Program, maxCalls int) (
 	return result, nil
 }
 
+// budgetRefusal passes on the message of the refusal, which can hold a text that
+// an operator wrote for the caller.
+func budgetRefusal(body io.Reader) error {
+	var reply struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	message := "check aiplex me budgets"
+	if err := json.NewDecoder(io.LimitReader(body, 64<<10)).Decode(&reply); err == nil && reply.Error.Message != "" {
+		message = reply.Error.Message + ". See aiplex me budgets"
+	}
+	return errors.New("QUOTA_BUDGET_EXHAUSTED: " + message)
+}
+
 // The extra RPC parameter is intentional. Even when a proxy removes custom
 // headers, a pre-v2 gateway rejects this request before dispatch.
 func (v *View) rpc(ctx context.Context, method string, params any, revision string, limit int64) (json.RawMessage, error) {
@@ -202,7 +217,7 @@ func (v *View) rpc(ctx context.Context, method string, params any, revision stri
 		}
 		switch code {
 		case "QUOTA_BUDGET_EXHAUSTED":
-			return nil, errors.New("QUOTA_BUDGET_EXHAUSTED: check aiplex me budgets")
+			return nil, budgetRefusal(resp.Body)
 		case "DELEGATED_OAUTH_REQUIRED":
 			return nil, errors.New("DELEGATED_OAUTH_REQUIRED: a tool connection needs your sign-in; use aiplex identity authorize")
 		case "TOOL_LISTING_UNAVAILABLE", "INVALID_PARAMS", "METHOD_NOT_FOUND":

@@ -453,6 +453,12 @@ See [audit log](authorization.md#audit-log).
   top-up link if it sets `self_service_topup: false`. In 2.2.0 both had no effect on a budget
   that is only used through its children. Read the texts on such budgets before you upgrade.
   The parent's ID, name and amounts stay withheld.
+- A WebSocket session that is refused after its start closes with the message after the error
+  code (`QUOTA_BUDGET_EXHAUSTED: ...`). 2.2.0 sent the code alone, or the message alone when an
+  access policy refused the session or a message in it. A close frame has room for the first
+  123 bytes. A client that compares the whole reason must compare the part before the colon.
+  `aiplex voice` of 2.2.0 is such a client: it says that the connection ended unexpectedly
+  until you upgrade the CLI.
 
 ### Helm chart
 

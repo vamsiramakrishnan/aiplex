@@ -428,8 +428,8 @@ func TestLiveCredentialRefusals(t *testing.T) {
 		reason   string
 		rejected int32
 	}{
-		{"sign-in required", &execution.StatusError{Status: 401, Code: "DELEGATED_OAUTH_REQUIRED", Message: "private"}, websocket.ClosePolicyViolation, "DELEGATED_OAUTH_REQUIRED", 0},
-		{"unavailable for now", &execution.StatusError{Status: 503, Code: "CREDENTIAL_UNAVAILABLE", Message: "private"}, websocket.CloseTryAgainLater, "CREDENTIAL_UNAVAILABLE", 0},
+		{"sign-in required", &execution.StatusError{Status: 401, Code: "DELEGATED_OAUTH_REQUIRED", Message: "sign in"}, websocket.ClosePolicyViolation, "DELEGATED_OAUTH_REQUIRED: sign in", 0},
+		{"unavailable for now", &execution.StatusError{Status: 503, Code: "CREDENTIAL_UNAVAILABLE", Message: "try again"}, websocket.CloseTryAgainLater, "CREDENTIAL_UNAVAILABLE: try again", 0},
 		{"any other error", errors.New("private"), websocket.CloseTryAgainLater, "upstream identity unavailable", 0},
 		{"refused by the provider", nil, websocket.CloseTryAgainLater, "upstream unavailable", 1},
 	} {

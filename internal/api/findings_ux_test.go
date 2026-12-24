@@ -196,7 +196,7 @@ func TestBudgetSelfServiceTopUpSuppressionAndCustomRefusalMessage(t *testing.T) 
 		},
 	}
 	indirectErr := qh.budgetAdmissionError(context.Background(), "t1", denied, bdIndirect).(*execution.StatusError)
-	if want := switchBudget.RefusalMessage + ` (a budget above "Team Child" is exhausted)`; indirectErr.Message != want {
+	if want := switchBudget.RefusalMessage + ` (a budget above "Team Child" cannot cover this request)`; indirectErr.Message != want {
 		t.Fatalf("indirect ancestor refusal = %q, want %q", indirectErr.Message, want)
 	}
 	if indirectErr.Headers["X-Aiplex-Budget-ID"] != "" || indirectErr.Headers["X-Aiplex-Remaining"] != "" {

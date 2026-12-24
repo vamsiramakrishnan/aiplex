@@ -164,6 +164,7 @@ CONTRACTS = {
         "internal/api": (
             "TestErrorContractMatchesControlPlaneFixture",
             "TestBudgetReservationShortfallUsesDenyingWindow",
+            "TestBudgetRefusalNamesWhatIsOnlyReserved",
             "TestBudgetParentExhaustionBlocksChildrenWithoutNamingTheParent",
             "TestMeBudgetBAICTierUsesModelFilters",
             "TestQuotaBudgetExhaustedProtocolNativeNonRetryable429",

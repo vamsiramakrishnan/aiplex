@@ -243,9 +243,10 @@ before the gateway opens a provider connection.
 
 ### `budget.refusal` Tell the developer what prevented admission
 
-The deciding transaction supplies remaining balance, required reservation and
-the limiting window. A caller can have money left and still lack enough for
-the next request. Show direct members the shortfall. Preserve parent privacy.
+The deciding transaction supplies remaining balance, required reservation,
+what other calls hold and the limiting window. A caller can have money left and
+still lack enough for the next request. Do not call money spent that is only
+reserved. Show direct members the shortfall. Preserve parent privacy.
 When a delay is available, recheck the balance then. Never invent a reset or
 automatically retry a final refusal. Preserve the local reason across native
 protocols and SDKs. A provider's own 429 retains its meaning. A successful

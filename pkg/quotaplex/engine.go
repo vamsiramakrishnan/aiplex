@@ -699,7 +699,7 @@ func admitBudgets(tx Tx, plan Plan, now time.Time) (map[string]budgetRecord, []b
 				// window. A later balance read can observe a settlement or reset.
 				worst = admissionDenial{reason: ReasonBudgetExhausted, budgetID: limit.BudgetID, retryAfter: retry}
 				if limit.BudgetID != "" {
-					worst.shortfall = BudgetShortfall{WindowID: limit.WindowID, Available: available, Reservation: limit.Demand}
+					worst.shortfall = BudgetShortfall{WindowID: limit.WindowID, Available: available, Reservation: limit.Demand, Held: state.Held}
 				}
 			}
 			continue

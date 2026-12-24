@@ -192,7 +192,7 @@ func TestParentBudgetRefusalSaysWhatTheOperatorWrote(t *testing.T) {
 		f.host.SetSelfServiceTopUpURL(nil, "https://aiplex.example.com/me/budgets")
 		_, err := f.call(t, "u1", "alpha", "blocked", "")
 		failure := quotaHostTestStatus(t, err, 429)
-		if !strings.HasPrefix(failure.Message, org.RefusalMessage+` (a budget above "Team A" is exhausted)`) {
+		if !strings.HasPrefix(failure.Message, org.RefusalMessage+` (a budget above "Team A" cannot cover this request)`) {
 			t.Fatalf("the caller must read the operator's text: %q", failure.Message)
 		}
 		if strings.Contains(failure.Message, org.ID) || strings.Contains(failure.Message, org.DisplayName) ||
@@ -371,5 +371,30 @@ func TestBudgetReservationShortfallUsesDenyingWindow(t *testing.T) {
 	events := sink.Events()
 	if len(events) != 1 || events[0].Limit != "0.000999" || events[0].Percent != 0 || !strings.Contains(events[0].Summary, "0.001000 USD") {
 		t.Errorf("a declined reservation is not 100%% consumption: %+v", events)
+	}
+}
+
+// Nothing is spent here: calls that are not settled hold the budget.
+func TestBudgetRefusalNamesWhatIsOnlyReserved(t *testing.T) {
+	f := budgetHostNew(t, costBudget("team", "Team", "0.002", budgets.OnUnknownCostDeny, "engineering"))
+	identity := quotaHostTestIdentity(t, f.now, func(c map[string]any) { c["sub"], c["groups"] = "alice", []any{"engineering"} })
+	for _, key := range []string{"first", "second"} {
+		r, in := quotaHostTestInvocation(identity, key, `{}`)
+		if _, err := f.host.Prepare(r.Context(), r, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sink := &meTestAlertSink{}
+	f.host.alertSink = sink
+	r, in := quotaHostTestInvocation(identity, "third", `{}`)
+	_, err := f.host.Prepare(r.Context(), r, in)
+	failure := quotaHostTestStatus(t, err, 429)
+	const why = "has 0.000000 USD remaining, below this call's maximum reservation of 0.001000 USD; 0.002000 USD is reserved for calls that are not settled"
+	if !strings.Contains(failure.Message, why) {
+		t.Errorf("the caller reads %q", failure.Message)
+	}
+	const alert = "Budget team has 0.000000 USD remaining and needs 0.001000 USD for this reservation; 0.002000 USD is reserved for calls that are not settled"
+	if events := sink.Events(); len(events) != 1 || events[0].Summary != alert || events[0].Percent != 0 {
+		t.Errorf("the operator reads %+v", events)
 	}
 }

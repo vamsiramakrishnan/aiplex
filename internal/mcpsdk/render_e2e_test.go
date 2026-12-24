@@ -40,7 +40,7 @@ request = json.load(sys.stdin)
 assert request["catalog"] == "a" * 64
 value = request["input"]["text"]
 if value != "ok":
-    sys.exit(value + ": SECRET")
+    sys.exit(value)
 print(json.dumps({"value": value, "calls": 1, "catalog": request["catalog"]}))
 `)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -77,12 +77,16 @@ except RuntimeError as exc:
 
 echo = team.create_client().local_tools.echo
 assert echo(text="ok") == "ok"
-for cause in ("catalog changed", "QUOTA_BUDGET_EXHAUSTED", "execution failed"):
+for cause, said in (
+    ("catalog changed: SECRET", "MCP catalog changed. Refresh and reload this SDK."),
+    ("execution failed: SECRET", "AIPlex execution failed. Check access and refresh this SDK."),
+    ("Error: stopped: QUOTA_BUDGET_EXHAUSTED: Ask #ai-budget\nSECRET", "QUOTA_BUDGET_EXHAUSTED: Ask #ai-budget"),
+):
     try:
         echo(text=cause)
         raise AssertionError("accepted error response")
     except RuntimeError as exc:
-        assert cause in str(exc) and "SECRET" not in str(exc)
+        assert str(exc) == said, str(exc)
 `)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {

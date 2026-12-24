@@ -660,7 +660,7 @@ func (a *liveWindowGate) server(_ context.Context, payload []byte) ([]byte, erro
 	if err != nil {
 		// Renewal denied: goAway and close. Usage reported after this
 		// snapshot until the close has no hold (the stated overrun bound).
-		return liveGoAway(), fmt.Errorf("%w: allowance renewal denied: %v", errSessionPolicy, err)
+		return liveGoAway(), fmt.Errorf("%w: allowance renewal denied: %w", errSessionPolicy, err)
 	}
 	a.current = next
 	return nil, nil

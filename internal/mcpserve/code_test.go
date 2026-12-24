@@ -146,6 +146,17 @@ func TestCodeRejectsBadArgumentsBeforeUpstream(t *testing.T) {
 	}
 }
 
+// The code of a refusal and the beginning of the operator's text must arrive, however
+// long the text is.
+func TestCodeShortensALongRefusal(t *testing.T) {
+	refusal := "QUOTA_BUDGET_EXHAUSTED: " + strings.Repeat("\U0001F600", 512) // four bytes each
+	session := codeClient(t, func(context.Context) (mcpcode.Catalog, error) { return mcpcode.Catalog{}, errors.New(refusal) }, nil)
+	got := codeCall(t, session, "search", map[string]any{"query": ""}, true)
+	if !strings.HasPrefix(refusal, got) || len(got) < 2040 || len(got) > 2048 {
+		t.Fatalf("%d bytes: %.60q", len(got), got)
+	}
+}
+
 func TestCodeSearchPageUsesWholeSchemas(t *testing.T) {
 	large := mcpcode.Tool{Name: "big__read", Description: strings.Repeat("x", maxSearchBytes/2), InputSchema: json.RawMessage(`{"type":"object"}`)}
 	c := mcpcode.Catalog{Tools: []mcpcode.Tool{large, large, {Name: "small__read"}}}

@@ -485,7 +485,7 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenantID string, d
 		}
 		switch denied.Decision.Reason {
 		case quotaplex.ReasonBudgetExhausted:
-			base.Message = withRefusalMessage(match.Budget, fmt.Sprintf(`a budget above "%s" is exhausted`, child))
+			base.Message = withRefusalMessage(match.Budget, fmt.Sprintf(`a budget above "%s" cannot cover this request`, child))
 			if match.Budget.AllowsSelfServiceTopUp() {
 				h.attachBudgetExhaustedTopUp(ctx, tenantID, false, "", base)
 			}
@@ -505,10 +505,13 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenantID string, d
 			if d.WindowID != "" {
 				name += " (" + d.WindowID + ")"
 			}
-			if sf.Available > 0 {
+			if sf.Available > 0 || sf.Held > 0 {
 				base.Message = fmt.Sprintf("budget %s has %s remaining, below this call's maximum reservation of %s", name, remaining, reservation)
 			} else {
 				base.Message = fmt.Sprintf("budget %s is exhausted; remaining %s", name, remaining)
+			}
+			if sf.Held > 0 {
+				base.Message += fmt.Sprintf("; %s is reserved for calls that are not settled", drawAmountText(d, sf.Held))
 			}
 			if base.Headers == nil {
 				base.Headers = map[string]string{}

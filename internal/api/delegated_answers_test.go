@@ -211,7 +211,7 @@ func TestDelegatedSessionAnswersOnEveryPlane(t *testing.T) {
 			defer time.AfterFunc(5*time.Second, func() { _ = ws.Close() }).Stop()
 			_, _, err = ws.ReadMessage()
 			var closed *websocket.CloseError
-			if !errors.As(err, &closed) || !strings.EqualFold(closed.Text, tc.code) {
+			if !errors.As(err, &closed) || !strings.HasPrefix(strings.ToLower(closed.Text), tc.code) || tc.private != "" && strings.Contains(closed.Text, tc.private) {
 				t.Fatal(err)
 			}
 			// The handler writes the usage record after the close frame.

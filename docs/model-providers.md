@@ -386,7 +386,8 @@ not per session.
   window lease holds `token_allowance` per mapped meter at setup, before the dial. When any
   mapped counter has consumed half of the window, the window settles exactly on the snapshot
   delta, and the next window is admitted. Windows never overlap. A denied renewal sends
-  `{"goAway":{"timeLeft":"0s"}}` and closes both sockets with a policy-violation close. A
+  `{"goAway":{"timeLeft":"0s"}}` and closes both sockets with a policy-violation close
+  whose reason is the error code and the message of the refusal, cut to 123 bytes. A
   clean close whose last message was a snapshot settles the open window. An interruption, or
   model output or input after the last snapshot, retains the open window as unknown, with the
   usage of that snapshot as observed. Resumed sessions are refused in token mode.

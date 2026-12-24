@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -66,7 +67,8 @@ func voiceMessage(c *websocket.Conn, kind, text string) error {
 func voiceProblem(status int, err error) string {
 	var closeErr *websocket.CloseError
 	if errors.As(err, &closeErr) {
-		switch closeErr.Text {
+		reason, _, _ := strings.Cut(closeErr.Text, ":")
+		switch reason {
 		case "QUOTA_BUDGET_EXHAUSTED", "QUOTA_RATE_LIMITED", "session token allowance or admission denied":
 			status = 429
 		case "DELEGATED_OAUTH_REQUIRED":

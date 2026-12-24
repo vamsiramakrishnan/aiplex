@@ -135,20 +135,30 @@ type wsAdapter interface {
 
 var errSessionUsageBound = errors.New("session ended without final usage evidence")
 
+// closeWebSocket cuts the reason at a character to the 123 bytes that a close
+// frame can hold.
 func closeWebSocket(conn *websocket.Conn, code int, reason string) {
+	reason = strings.ToValidUTF8(reason[:min(len(reason), 123)], "")
 	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
 }
 
 func closeWebSocketForExecution(conn *websocket.Conn, err error) {
 	var status *execution.StatusError
-	code, reason := websocket.CloseTryAgainLater, "execution control unavailable"
-	if errors.As(err, &status) {
-		reason = status.Code
-		if status.Status != http.StatusTooManyRequests && status.Status != http.StatusServiceUnavailable {
-			code = websocket.ClosePolicyViolation
-		}
+	code := websocket.CloseTryAgainLater
+	if errors.As(err, &status) && status.Status != http.StatusTooManyRequests && status.Status != http.StatusServiceUnavailable {
+		code = websocket.ClosePolicyViolation
 	}
-	closeWebSocket(conn, code, reason)
+	closeWebSocket(conn, code, refusalReason(err, "execution control unavailable"))
+}
+
+// refusalReason names the code first, for clients that compare it, and then the
+// message, which can hold a text that an operator wrote for the caller.
+func refusalReason(err error, other string) string {
+	var status *execution.StatusError
+	if !errors.As(err, &status) {
+		return other
+	}
+	return strings.TrimSuffix(status.Code+": "+status.Message, ": ")
 }
 
 // prepareSession admits one WebSocket session. Request-count leases are
@@ -308,7 +318,7 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 				if err != nil {
 					code, reason := websocket.CloseInternalServerErr, "session observation failed"
 					if errors.Is(err, errSessionPolicy) {
-						code, reason = websocket.ClosePolicyViolation, "session token allowance or admission denied"
+						code, reason = websocket.ClosePolicyViolation, refusalReason(err, "session token allowance or admission denied")
 					}
 					if reply != nil {
 						_ = writeClient(websocket.TextMessage, reply)
@@ -925,22 +935,12 @@ func upgradeResponseHeader(w http.ResponseWriter) http.Header {
 	return out
 }
 
+// authorizeWSClose is how a session ends when a policy refuses it, or a message in it.
 func authorizeWSClose(err error, fallbackReason string) (int, string) {
+	code := websocket.ClosePolicyViolation
 	var status *execution.StatusError
-	if errors.As(err, &status) && status != nil {
-		code := websocket.ClosePolicyViolation
-		if status.Status >= http.StatusInternalServerError {
-			code = websocket.CloseInternalServerErr
-		}
-		msg := status.Message
-		if msg == "" {
-			msg = fallbackReason
-		}
-		// RFC 6455 close reason payload must stay <= 123 bytes (125 minus 2-byte code).
-		if len(msg) > 120 {
-			msg = strings.ToValidUTF8(msg[:120], "") // drop a character cut in half
-		}
-		return code, msg
+	if errors.As(err, &status) && status.Status >= http.StatusInternalServerError {
+		code = websocket.CloseInternalServerErr
 	}
-	return websocket.ClosePolicyViolation, fallbackReason
+	return code, refusalReason(err, fallbackReason)
 }

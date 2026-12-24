@@ -174,8 +174,11 @@ func emitBudgetExhaustedAlert(sink alerts.EventSink, tenant string, dec quotaple
 			ev.Currency = d.Currency
 		}
 		ev.Limit = budgets.FormatAmount(d.Limit, d.Scale)
-		if dec.Shortfall.Available > 0 {
+		if dec.Shortfall.Available > 0 || dec.Shortfall.Held > 0 {
 			ev.Summary = fmt.Sprintf("Budget %s has %s remaining and needs %s for this reservation", bID, drawAmountText(d, dec.Shortfall.Available), drawAmountText(d, dec.Shortfall.Reservation))
+			if dec.Shortfall.Held > 0 {
+				ev.Summary += fmt.Sprintf("; %s is reserved for calls that are not settled", drawAmountText(d, dec.Shortfall.Held))
+			}
 		} else {
 			ev.Title = "Budget exhausted"
 			ev.Summary = fmt.Sprintf("Budget %s exhausted (%s %s limit)", bID, ev.Limit, ev.Currency)

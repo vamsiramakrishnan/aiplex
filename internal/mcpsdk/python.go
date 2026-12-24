@@ -89,8 +89,9 @@ def _run(request):
     except (OSError, subprocess.TimeoutExpired):
         raise RuntimeError("AIPlex failed to start or timed out. Check your CLI and context.") from None
     if proc.returncode:
-        if b"QUOTA_BUDGET_EXHAUSTED" in proc.stderr:
-            raise RuntimeError("QUOTA_BUDGET_EXHAUSTED. Check aiplex me budgets.")
+        _, code, text = proc.stderr.decode("utf-8", "replace").partition("QUOTA_BUDGET_EXHAUSTED")
+        if code:
+            raise RuntimeError(code + text.partition("\n")[0])
         if b"catalog changed" in proc.stderr.lower():
             raise RuntimeError("MCP catalog changed. Refresh and reload this SDK.")
         raise RuntimeError("AIPlex execution failed. Check access and refresh this SDK.")

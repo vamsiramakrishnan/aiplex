@@ -310,6 +310,9 @@ type BudgetShortfall struct {
 	WindowID    string `json:"window_id,omitempty"`
 	Available   int64  `json:"available"`
 	Reservation int64  `json:"reservation"`
+	// Held is reserved for other calls: those that run, and those that ended
+	// without a final usage report.
+	Held int64 `json:"held,omitempty"`
 }
 
 type Decision struct {
