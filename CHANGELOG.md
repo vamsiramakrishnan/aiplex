@@ -5,6 +5,10 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 ## [Unreleased]
 
 ### Added
+**Budgets and quota**
+
+
+
 
 - Calls of a replica that was killed become `unknown` about a minute later, with the reason `replica_lost`, instead of holding budget out of sight. Calls that a drain cuts off are booked before the replica exits.
 - [Provisional settlement](docs/quotaplex-integration.md#calls-without-a-final-usage-report): when an operator lets calls without a final usage report end by age, they are booked with what the provider reported and an estimate of the text that was sent and received. Budget views show how many requests were booked that way (`estimated_requests`).
@@ -12,21 +16,61 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex_quota_settlement_backlog` and `aiplex_quota_settlement_oldest_age_seconds` show usage reports that wait to be booked. `aiplex doctor` reports `QUOTA_SETTLEMENT_BACKLOG`, and the alert `AIPlexQuotaSettlementBacklog` fires after five minutes. `aiplex quota inventory terminal-pending` and the Console list them with the reason of the last failure.
 - `loadtest quota` measures on your own PostgreSQL database what a shared budget adds to a call.
 - `aiplex access-points simulate`, the API, the SDKs and the Console name the error code a call would get from each blocked backend.
+**Deployment**
+
+
+
+
 - `aiplex export` lists what the bundle holds and what it leaves out, on stderr and in `skipped_sections`. `aiplex import` prints what a bundle does not hold, and its dry run fails with the name of every reference that is neither in the bundle nor in the tenant.
+- `aiplex db migrate --escape-text` copies rows with [text that PostgreSQL cannot store](docs/storage-and-databases.md#text-that-postgresql-cannot-store), such as a path with a zero byte in the audit log of 2.2.0. Without it the command names these rows, and copies nothing. An audit event with escaped text no longer verifies in the copy, and the command says so.
 - `aiplex db migrate --escape-text` copies rows with [text that PostgreSQL cannot store](docs/storage-and-databases.md#text-that-postgresql-cannot-store), such as a path with a zero byte in the audit log of 2.2.0. Without it the command names these rows, and copies nothing.
 - `aiplex doctor` names a saved budget that the API cannot read (`BUDGETS_UNREADABLE`), and the commands that print and replace it. Such a budget can be replaced in place.
+**Calls to models, tools and agents**
+
+
+
+
 - `aiplex budgets get` shows `self_service_topup: false` and the refusal message.
+**Simulation and storage**
+
+
+
+
 - `GET /api/v1/alerts/event-types` has `event_types` with the severities, the meaning and the detail keys of every alert. `aiplex alerts events` and the Console show them, and the Go, Python and TypeScript SDKs return them.
 - Metric `aiplex.alerts.deliveries` and Prometheus rule `AIPlexAlertDeliveryFailed` for alerts that a webhook did not get. `aiplex.budget.threshold_crosses` is now counted.
+**Command line, bulk files and moving data**
+
+
+
+
 - Metric `aiplex.audit.events_lost` and Prometheus rule `AIPlexAuditEventsLost` for events that did not reach the [audit log](docs/authorization.md#audit-log). `aiplex.audit.mutations` now counts only the events that did.
+**Delegated OAuth sessions**
+
+
+
+
 - `values-ha.yaml` marks API pods with `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, so that a node scale-down does not cut streams. [Node scale-down and eviction](docs/high-availability.md#node-scale-down-and-eviction) explains the cost and what it does not stop.
+**Documentation**
+
+
+
 - Access tokens of delegated OAuth sessions in use are [refreshed in the background](docs/identityplex.md#access-tokens) before they expire, so that calls do not wait for the provider.
 - When a delegated OAuth session cannot be used, the answer, the log and the metrics `aiplex_oauth_session_storage_errors_total` and `aiplex_oauth_token_refreshes_total` say why.
 - [Time limits for upstream calls](docs/connected-plexes.md#time-limits-for-upstream-calls): `network.connect_timeout`, `network.response_header_timeout` and `network.request_timeout` in the connections file. Durations in that file can be text, such as `"300s"`. The API logs the limits in force when it starts.
 - The log line [`upstream call failed`](docs/observability.md#failed-upstream-calls) names the model, tool or agent, the phase, whether the request was sent, and the time limit that ended the call.
 - A new replica fetches its first tokens and opens its first connections to upstreams [before its port opens](docs/high-availability.md#first-calls-of-a-new-replica), so that its first calls do not wait for them.
+**Limits, load shedding and the audit log**
+
+
+
+
 - [In-cluster upstreams](docs/high-availability.md#in-cluster-upstreams) explains why a few API replicas can keep a few pods of a model server busy while the others are idle, and what helps.
 - Metric `aiplex.oauth.sessions_not_stored` and Prometheus rule `AIPlexOAuthSessionsNotStored` for refreshed sessions that only the memory of a replica holds. [Do not restart it](docs/identityplex.md#one-refresh-at-a-time) until they are stored.
+**Alerts and monitoring**
+
+
+
+
 - The guides name every environment variable that AIPlex reads, and the [configuration page](docs-site/docs/operations/configuration.md) has a row with the default for every setting in `internal/config/config.go`. Tests compare the settings, defaults, error codes and metric names of the guides, the routes written with their method, the commands in shell blocks and the chart's values with the product, so a wrong one fails CI.
 - [Alert webhooks](docs/alerts.md) describes the request, its signature, retries and limits.
 
@@ -39,6 +83,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A tool call that the tool has answered, but that quota could not record, is refused with JSON and `dispatch: responded` instead of plain text. An A2A answer that quota holds back has the quota's own status and code instead of `502 A2A_UPSTREAM_READ_ERROR`.
 - A complete answer without usage, or whose usage lacks a figure that the quota meters, is delivered under quota once its call is recorded as unknown. The call keeps its hold, and the ledger class is `usage_missing`. Such an answer used to be refused, or a stream lost its last event.
 - A WebSocket session whose provider connection is lost closes with `1011` and the reason `UPSTREAM_RESPONSE_INCOMPLETE` instead of `1001`.
+
 - `429 RATE_LIMITED` says in `Retry-After` how many seconds the caller's window still lasts, instead of always `60`.
 - `AIPLEX_RATE_LIMIT_BACKEND=store` needs PostgreSQL or SQLite. With another storage backend the API refuses to start instead of counting per replica.
 - The per-caller rate limit no longer counts `POST /auth/token-hook`, which Hydra calls for every token, `POST /api/v1/egress/settle`, whose refusal lost the usage of a finished call, and the public documents that a client reads before it signs in.
@@ -50,7 +95,9 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - One caller can hold at most three quarters of the gateway or self-service slots of a replica. Requests above that get `429 RATE_LIMITED` with the reason `caller_share`. Settlements of the egress processor count in a share of their own.
 - `TRUSTED_PROXY_HOPS` also applies to the per-caller limits. When it is set, callers without a valid token are told apart by their address instead of sharing one limit.
 - `aiplex_http_requests_shed_total` has the label `lane`, and refusals are logged once per lane and reason every ten seconds with the caller that holds the most slots.
+
 - `aiplex access-points simulate` runs the checks of a live call instead of a copy of some of them, for the plain and the streaming request. A check with `--expect eligible` can now fail for an alias whose calls already fail.
+
 - `aiplex db migrate` opens the source for reading only and refuses one that is missing, empty or at another schema version. It compares the copy with the source before it commits, checks that the source did not change meanwhile, and creates SQLite files with mode 0600. It accepts `host=... dbname=...` addresses and refuses address forms it does not know. A dry run also asks whether a PostgreSQL target can be written. The command prints a line on stderr before each table, and its report has the new fields `unstorable_rows`, `unstorable` and `escape_text`.
 - `aiplex db migrate --scope config` also copies [what was decided about quotas](docs/storage-and-databases.md#copy-only-the-configuration): the active policies, quarantined bindings and the allocations of the organization. Without them the policies had to be activated again before an API started on the copy, and a tenant that draws from the organization was refused.
 - `aiplex export` leaves out alert webhooks whose URL can hold a credential: those for Slack and PagerDuty, and those with a query string. `skipped_sections` names each one with the command that creates it again.
@@ -58,17 +105,21 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex budgets bulk-adjust` sends 1,000 rows per request. A repeat with the same key continues where the command stopped, also for a file that 2.2.0 sent in one request. The command exits with `1` if a row was not applied or, in a dry run, is not valid. 2.2.0 exited with `0`.
 - `POST /api/v1/budgets/{id}/adjustments:bulk` finishes a request that it accepted even if the caller disconnects. If the server itself stopped, the same request finishes the run once 6 minutes have passed since it began, also a run of 2.2.0. Until then `409 BULK_ADJUSTMENT_PENDING` says in `Retry-After` how long that takes. 2.2.0 refused the key for ever.
 - A second row for the same scope in one `adjustments:bulk` request fails and names the first, unless both are top-ups with an `entry_id` of their own. 2.2.0 credited both top-ups, and of two overrides it kept only the last. `aiplex budgets bulk-adjust` refuses such a file before it sends anything.
+
 - An alert webhook saved without `enabled` is on. It used to be saved switched off without a word. Webhooks that were saved that way stay off until you save them again.
 - `quota.unknown_exposure` goes to each webhook once an hour for all replicas together. Every replica used to send it every 30 seconds.
+
 - Server log lines that packages write through Go's `log/slog`, and those of the standard logger, now have the same format as all others. They used to be plain text between the JSON lines.
 - A budget's `refusal_message` may have 512 characters, as documented, and `display_name` 128, in any script. 2.2.0 counted bytes and stopped at 256 and 128. Read the [upgrade notes](docs/compatibility.md#upgrade-from-220) before you use longer texts with 2.2.0 replicas running.
 - The refusal of a budget and its alert name the amount that is only reserved for calls that are not settled. Both said "exhausted" when such calls held everything and nothing was spent.
 - A refusal by a parent budget shows the parent's `refusal_message` and leaves out the top-up link when the parent sets `self_service_topup: false`. The parent's ID, name and amounts stay withheld.
 - The message of a budget's refusal also reaches users of `aiplex mcp code` and of its Python client, and clients of Gemini Live sessions in the close reason. They saw only the code. `aiplex voice` does not show it.
 - The close reason of a WebSocket session that is refused after its start is the code followed by the message. Quota refusals had the code alone, and refusals by an access policy the message alone.
+
 - A sign-out, a new sign-in or a refused grant of a delegated OAuth session applies to every replica at once. In 2.2.0 other replicas used the old session until their cache expired. Each replica now reads a [record](docs/identityplex.md#session-record) of the session before every use, so the default of `AIPLEX_OAUTH_SESSION_CACHE_TTL` is `5m` instead of `30s`.
 - A sign-out of a delegated OAuth session keeps the grant until the provider has revoked it. `502 OAUTH_REVOKE_FAILED` says which step is missing, and a repeated request [continues there](docs/identityplex.md#finish-a-sign-out). 2.2.0 destroyed the grant also when the revocation had failed.
 - Delegated OAuth sessions are refused in the same way for models, tools, agents and live sessions: `401 DELEGATED_OAUTH_REQUIRED` with the reason and the sign-in path when the user has to sign in, and `503 CREDENTIAL_UNAVAILABLE` with the reason and `Retry-After` when the session cannot be used for now.
+
 - Helm: `api.concurrency.adminMaxQueued` is 64 instead of 32, `adminMaxInFlight: 0` is accepted, `api.drainTimeout` must be whole seconds or minutes, and `api.podAnnotations` values must be strings. The variables of `api.storage.pool` are refused in `api.env`.
 - Budget status leaves out top spenders until an admin asks with `--top-spenders` or `include_top_spenders=true`. They are summed from the usage ledger, which timed out on budgets with many calls. An empty list now means that nobody has spent; if the ledger cannot be read or has no record of what the counters show, the field is missing.
 
@@ -106,6 +157,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A request body that stops arriving no longer holds its slot without a limit. The request is answered `408 REQUEST_BODY_TIMEOUT` (retryable) after `AIPLEX_READ_HEADER_TIMEOUT`; slow uploads that keep 16 KiB per second are not affected.
 - An unfinished request body or an open Console tab no longer uses up the drain budget of a replica that shuts down.
 - The audit event of a mutation is kept when the client disconnects before the response, and when many changes are made at the same time. On PostgreSQL, 2.2.0 lost some of the events when eight or more changes ran in parallel.
+
 - `aiplex access-points simulate` reported `eligible` for a model without a quota binding, although every call to it is refused. The Overview reports such models, tool connections and agents too.
 - Each call read the revision of every saved resource of the tenant to notice configuration changes. It now reads one short table, however much is configured.
 - Writers of different resources no longer fail each other on PostgreSQL. Writers of the same resource wait, and the later one gets a revision conflict.
@@ -129,6 +181,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A budget with a field that the command does not know no longer stops `aiplex export`, `aiplex budgets list` or the MCP tool `list_budgets`. The list shows `unknown` for its values and names the field on stderr. `aiplex budgets get -o json` prints it as it is stored, and `aiplex budgets update -f` shows its limit, windows, parent and members before it replaces the budget.
 - JSON files may hold characters written as a surrogate pair, as Python writes an emoji, and `\/`. The CLI refused both. `aiplex org` still does.
 - `aiplex budgets update --self-service-topup` and `--refusal-message ""` remove the field from the saved budget.
+
 - Alert webhooks: a delivery that fails with a network error, 408, 429 or 5xx is repeated for up to 15 minutes with the same `X-Aiplex-Delivery`. Every result is logged; before, an answer such as 401 left no trace.
 - Alert webhooks: a more severe alert is never suppressed because a similar one was sent less than 30 seconds earlier.
 - Alert webhooks: `quota.provider_limit_expiry` and `quota.binding_exposure_changed` reach each webhook once for all replicas and restarts, and are offered again until the receiver accepts them.
@@ -136,14 +189,19 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Budget threshold alerts are sent once, also when a recovery worker books the usage, and no longer read the budget balances twice on every call.
 - `budget.exhausted` alerts are sent for denied egress evaluations, and approval alerts with a long resource URI are no longer lost.
 - When two replicas create the same resource at the same moment on PostgreSQL, the second gets `REVISION_CONFLICT` instead of an internal error.
+
 - The TypeScript SDK's `listAlertEventTypes()` reads the API's answer instead of throwing.
 - Callers of models, tools and agents read the whole text of a budget refusal. A text over 512 bytes was cut, or replaced by "Too Many Requests".
+
 - A WebSocket close reason is never cut in the middle of a character.
+
 - `LOG_LEVEL=warning` writes warnings and errors, and an empty `LOG_LEVEL` means `info`. Both used to switch the log off.
 - The alert `AIPlexUnknownCostSpike` fires for successful model calls without a cost, no longer for tool calls without a tariff, refused calls and counted tokens. `AIPlexOTLPIngestFailures` no longer fires for telemetry that AIPlex accepts and does not record.
+
 - A replica that shuts down [stores and sends what it still holds](docs/production-qualification.md#graceful-shutdown-and-drain) side by side, and exits at most 10 seconds after the drain. It used to go through usage records, audit events, alerts, modules and forwarded telemetry one after another. A database, webhook or collector that did not answer could hold it up until the pod was killed, and what came later was lost. A change whose request the end of the drain cuts off still gets its audit event.
 - Helm: an upgrade changes a variable that both the chart and `api.env` set, such as `LOG_LEVEL`. The Deployment had it twice, and an upgrade could leave the old value in effect. Read the [upgrade notes](docs/compatibility.md#helm-chart).
 - Helm: a number of 1,000,000 or more in a values file reaches the API as an integer. `usage.otlp.maxBodyBytes: 16777216` was passed as `1.6777216e+07`, and the API did not start.
+
 - Documentation: the control-plane rate limit is 600 a minute, not 1,200; there is no `503 RATE_LIMIT_UNAVAILABLE`, a replica counts for itself while the shared store is down; the lane metric is `aiplex_http_lane_requests_in_flight`; the exposure states are `quarantined` and `using_full_provider_limits`; OTLP bodies may be 8 MiB, 32 MiB decompressed.
 - The [OpenAPI document](schemas/control-plane/openapi.json) declares `amount_decimal` in the costs of the Overview. A client that checks answers against the document refused them.
 - With a session location or key configured, every replica asked Secret Manager for the metadata of every delegated session after a restart, and calls were refused with 503 when the quota for metadata requests was used up. The check now runs once per stored version, and a throttled request is repeated.
@@ -159,6 +217,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A failed Secret Manager read no longer discards a delegated access token that is still valid.
 - An upstream `401` makes the next call refresh the delegated token. In 2.2.0 the next call used the same token again.
 - `aiplex identity reconcile-sessions` counts secrets without a live version as `empty` instead of failing on them.
+
 
 ### Upgrade
 
