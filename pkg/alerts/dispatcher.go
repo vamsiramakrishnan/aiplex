@@ -32,8 +32,6 @@ const (
 	maxDeliveryAttempts = 10
 	maxDeliveryAge      = 15 * time.Minute
 	lookupTimeout       = 5 * time.Second
-	// closeTimeout fits the 15 seconds a pod has left after draining requests.
-	closeTimeout = 5 * time.Second
 )
 
 var deliveryBackoff = retry.Backoff{Base: 2 * time.Second, Max: 5 * time.Minute, Jitter: retry.EqualJitter}
@@ -127,8 +125,8 @@ type Dispatcher struct {
 	workers sync.WaitGroup
 
 	closeOnce sync.Once
-	// open ends when Close begins and cuts the waits between attempts short.
-	// alive ends when Close runs out of time and aborts requests in flight.
+	// open ends when Shutdown begins and cuts the waits between attempts short.
+	// alive ends when Shutdown runs out of time and aborts requests in flight.
 	open, alive context.Context
 	stop, kill  context.CancelFunc
 }
@@ -448,10 +446,13 @@ func (d *Dispatcher) Deliver(ctx context.Context, wh WebhookSpec, ev Event) (Del
 	return got.res, got.err
 }
 
-// Close stops the dispatcher. It cuts waits short, gives every webhook a last
-// chance to take its pending alerts, and returns after closeTimeout at the
-// latest. What is left is logged and counted as dropped.
-func (d *Dispatcher) Close() {
+// Close is Shutdown without a time limit.
+func (d *Dispatcher) Close() { d.Shutdown(context.Background()) }
+
+// Shutdown stops the dispatcher. It cuts waits short and gives every webhook a
+// last chance to take its pending alerts. When ctx ends, it logs and counts what
+// is left as dropped.
+func (d *Dispatcher) Shutdown(ctx context.Context) {
 	if d == nil {
 		return
 	}
@@ -460,9 +461,8 @@ func (d *Dispatcher) Close() {
 		d.closed = true
 		d.mu.Unlock()
 		d.stop()
-		timer := time.AfterFunc(closeTimeout, d.kill)
+		defer context.AfterFunc(ctx, d.kill)()
 		d.workers.Wait()
-		timer.Stop()
 		d.kill()
 		d.clientsMu.Lock()
 		for origin, c := range d.clients {

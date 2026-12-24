@@ -413,7 +413,8 @@ func TestDispatcherCloseSendsWhatIsLeftAndLogsTheRest(t *testing.T) {
 	}
 }
 
-func TestDispatcherCloseIsBounded(t *testing.T) {
+func TestDispatcherShutdownIsBounded(t *testing.T) {
+	const limit = 5 * time.Second
 	logs := captureLogs(t)
 	synctest.Test(t, func(t *testing.T) {
 		block := make(chan struct{})
@@ -424,9 +425,11 @@ func TestDispatcherCloseIsBounded(t *testing.T) {
 		d := network{"stuck": stuck}.dispatcher(fixed(wh))
 		d.Enqueue(alert("alrt_1", SeverityWarning))
 		synctest.Wait()
-		d.Close()
-		if took := bubble.Elapsed(); took != closeTimeout {
-			t.Fatalf("Close took %s, want %s", took, closeTimeout)
+		ctx, cancel := context.WithTimeout(t.Context(), limit)
+		defer cancel()
+		d.Shutdown(ctx)
+		if took := bubble.Elapsed(); took != limit {
+			t.Fatalf("Shutdown took %s, want %s", took, limit)
 		}
 	})
 	if !strings.Contains(logs.String(), "reason=shutdown") {

@@ -702,6 +702,7 @@ CONTRACTS = {
             "TestDrainTimeoutExitsNonZeroAndLogsOpenAttempts",
             "TestExternalModuleStartupAndReadiness",
             "TestQuotaStartupLifecycleOwnsWorkerBeyondStartupDeadline",
+            "TestServerClosesWithinOneDeadline",
         ),
         "internal/models": ("TestRuntimeValidate_TapeRequiresDurable",),
         "pkg/capability": ("TestRoundTripSubresourcesAndVersions",),

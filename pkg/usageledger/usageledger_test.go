@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -457,6 +458,28 @@ func TestRecorderReportsFailuresWithoutPropagating(t *testing.T) {
 	recorder.Flush()
 	if _, err := ok.Get(context.Background(), "t", "kept"); err != nil {
 		t.Fatal("a cancelled request context must not drop its record", err)
+	}
+}
+
+type hangingStore struct{ Store }
+
+func (hangingStore) Append(ctx context.Context, _ Record) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A record that a shutdown gives up is a lost write like any other.
+func TestRecorderShutdownCountsWhatItGivesUp(t *testing.T) {
+	var lost atomic.Int32
+	rec := NewRecorder(hangingStore{}, WithErrorHandler(func(Record, error) { lost.Add(1) }))
+	for range 3 {
+		rec.Submit(t.Context(), func(context.Context) (Record, error) { return record("t", NewID(), base), nil })
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	rec.Shutdown(ctx)
+	if lost.Load() != 3 {
+		t.Fatalf("%d of 3 lost records reported", lost.Load())
 	}
 }
 

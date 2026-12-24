@@ -1,6 +1,7 @@
 package otlpingest
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -18,8 +19,8 @@ type collector func(*http.Request) (*http.Response, error)
 
 func (c collector) RoundTrip(r *http.Request) (*http.Response, error) { return c(r) }
 
-func TestForwarderCloseSendsWhatIsQueuedForThreeSeconds(t *testing.T) {
-	const queued = 10
+func TestForwarderShutdownSendsWhatIsQueued(t *testing.T) {
+	const queued, limit = 10, 3 * time.Second
 	for _, tc := range []struct {
 		name         string
 		answersAfter time.Duration
@@ -28,7 +29,7 @@ func TestForwarderCloseSendsWhatIsQueuedForThreeSeconds(t *testing.T) {
 	}{
 		{"collector in good health", 0, queued, 0},
 		{"slow collector", 500 * time.Millisecond, queued, 2500 * time.Millisecond},
-		{"collector that never answers", time.Hour, 0, 3 * time.Second},
+		{"collector that never answers", time.Hour, 0, limit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -58,7 +59,9 @@ func TestForwarderCloseSendsWhatIsQueuedForThreeSeconds(t *testing.T) {
 						t.Fatal("not queued")
 					}
 				}
-				f.Close()
+				ctx, cancel := context.WithTimeout(t.Context(), limit)
+				defer cancel()
+				f.Shutdown(ctx)
 				if bubble.Elapsed() != tc.closedAfter || results[true] != tc.sent || results[false] != queued-tc.sent {
 					t.Fatalf("closed after %v, %d sent and %d reported as failed", bubble.Elapsed(), results[true], results[false])
 				}

@@ -49,7 +49,7 @@ func (l *declaredProviderLimits) byExpiry(tenant string) []providerLimitEvidence
 // startQuotaAlerts sends the quota states that last until an operator acts.
 // Every replica can read them again, so they are delivered as standing
 // conditions: once per webhook for all replicas together.
-func startQuotaAlerts(m *quotaRuntime, dispatcher *alerts.Dispatcher, store resources.Store, closers *[]func()) {
+func startQuotaAlerts(m *quotaRuntime, dispatcher *alerts.Dispatcher, store resources.Store, s *server) {
 	if m == nil || dispatcher == nil {
 		return
 	}
@@ -70,7 +70,7 @@ func startQuotaAlerts(m *quotaRuntime, dispatcher *alerts.Dispatcher, store reso
 		Read:       m.alertConditions,
 		Changed:    m.conditionChanged,
 	})
-	*closers = append(*closers, conditions.Close)
+	s.finish = append(s.finish, func(context.Context) { conditions.Close() })
 }
 
 // alertConditions returns the tenant's quota states that deserve an alert now.

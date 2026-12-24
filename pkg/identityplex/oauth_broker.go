@@ -1060,14 +1060,13 @@ func NewOAuthBroker(cfg OAuthBrokerConfig) (*OAuthBroker, error) {
 	return b, nil
 }
 
-// closeTimeout covers a normal exchange and its write. A pod has 10 to 15
-// seconds left after draining, and others have to finish in them too.
-const closeTimeout = 5 * time.Second
+// Close is Shutdown without a time limit.
+func (b *OAuthBroker) Close() { b.Shutdown(context.Background()) }
 
-// Close stops refresh ahead of expiry, waits for reads and refreshes that
+// Shutdown stops refresh ahead of expiry, waits for reads and refreshes that
 // already started, tries once more to store what the store did not take, and
-// drops the access tokens.
-func (b *OAuthBroker) Close() {
+// drops the access tokens. It returns when ctx ends at the latest.
+func (b *OAuthBroker) Shutdown(ctx context.Context) {
 	if b == nil {
 		return
 	}
@@ -1075,8 +1074,6 @@ func (b *OAuthBroker) Close() {
 	b.runningMu.Lock()
 	b.closed = true
 	b.runningMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
-	defer cancel()
 	// Nobody else has a new refresh token that is not stored.
 	stored := make(chan struct{})
 	go func() {

@@ -10,14 +10,17 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/apiserver"
 )
 
 func TestDeploymentManifestsConfigureDrainGracePeriodAndPreStop(t *testing.T) {
 	t.Parallel()
 
 	// 1. Helm values: terminationGracePeriodSeconds > drainTimeout + preStopSeconds
-	// for the chart's defaults and for the overlay layered on them, with the
-	// 10 seconds the process may still need after the drain.
+	// for the chart's defaults and for the overlay layered on them, with the time
+	// the process may still need after the drain.
+	const after = int(apiserver.ShutdownTime / time.Second)
 	var values struct {
 		API struct {
 			DrainTimeout                  string `yaml:"drainTimeout"`
@@ -40,9 +43,9 @@ func TestDeploymentManifestsConfigureDrainGracePeriodAndPreStop(t *testing.T) {
 		if values.API.PreStopSeconds <= 0 {
 			t.Fatalf("%s: api.preStopSeconds must be > 0, got %d", file, values.API.PreStopSeconds)
 		}
-		if need := int(drain/time.Second) + values.API.PreStopSeconds + 10; values.API.TerminationGracePeriodSeconds < need {
-			t.Fatalf("%s: terminationGracePeriodSeconds is %d; drainTimeout, preStopSeconds and 10 seconds to flush need %d",
-				file, values.API.TerminationGracePeriodSeconds, need)
+		if need := int(drain/time.Second) + values.API.PreStopSeconds + after; values.API.TerminationGracePeriodSeconds < need {
+			t.Fatalf("%s: terminationGracePeriodSeconds is %d; drainTimeout, preStopSeconds and the %d seconds after the drain need %d",
+				file, values.API.TerminationGracePeriodSeconds, after, need)
 		}
 	}
 
@@ -140,10 +143,9 @@ func TestDeploymentManifestsConfigureDrainGracePeriodAndPreStop(t *testing.T) {
 		if preStopSec <= 0 {
 			t.Fatalf("k8s Deployment preStop sleep seconds must be > 0, got %d", preStopSec)
 		}
-		minGrace := int(k8sDrain/time.Second) + preStopSec
-		if podSpec.TerminationGracePeriodSeconds <= minGrace {
-			t.Fatalf("k8s Deployment terminationGracePeriodSeconds (%d) must exceed drain+preStop (%d)",
-				podSpec.TerminationGracePeriodSeconds, minGrace)
+		if need := int(k8sDrain/time.Second) + preStopSec + after; podSpec.TerminationGracePeriodSeconds < need {
+			t.Fatalf("k8s Deployment terminationGracePeriodSeconds is %d; the drain, the pause before it and the %d seconds after it need %d",
+				podSpec.TerminationGracePeriodSeconds, after, need)
 		}
 	}
 	if !foundDeployment {

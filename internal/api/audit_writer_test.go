@@ -91,7 +91,7 @@ func TestAuditWriterStoresTogetherWhatWaits(t *testing.T) {
 		if waited := bubble.Elapsed(); waited != 20*time.Millisecond {
 			t.Errorf("the change waited %s, want the transaction before it and its own", waited)
 		}
-		w.Close()
+		w.Close(t.Context())
 
 		var got []int
 		for _, batch := range store.batches {
@@ -165,7 +165,7 @@ func TestAuditWriterDropsOnlyTheEventThatIsRejected(t *testing.T) {
 		if waited := bubble.Elapsed(); waited > time.Second {
 			t.Errorf("the caller of a rejected event waited %s", waited)
 		}
-		w.Close()
+		w.Close(t.Context())
 		if got := slices.Concat(store.batches...); !slices.Equal(got, []string{"first", "before", "after"}) {
 			t.Errorf("stored %v", got)
 		}
@@ -208,8 +208,10 @@ func TestAuditWriterCloseGivesUp(t *testing.T) {
 		for _, e := range auditEvents("refused", 300) {
 			w.Record(e)
 		}
-		w.Close()
-		if took := bubble.Elapsed(); took != auditCloseTimeout {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		w.Close(ctx)
+		if took := bubble.Elapsed(); took != 5*time.Second {
 			t.Errorf("Close took %s", took)
 		}
 	})
@@ -253,7 +255,7 @@ func TestAuditLogWaitsForTheEventsOfChangesOnly(t *testing.T) {
 				if waits := bubble.Elapsed() > 0; waits != tc.waits {
 					t.Errorf("waited %s", bubble.Elapsed())
 				}
-				w.Close()
+				w.Close(t.Context())
 				if stored := len(store.batches) == 1; stored != tc.stored {
 					t.Errorf("stored %v", store.batches)
 				}

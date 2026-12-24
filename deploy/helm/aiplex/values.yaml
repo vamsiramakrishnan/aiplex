@@ -122,7 +122,7 @@ api:
   # bounds how long open calls may still run after SIGTERM; a stream that needs
   # longer is cut. terminationGracePeriodSeconds must exceed drainTimeout +
   # preStopSeconds. Leave at least 10 seconds more: after the drain the process
-  # still books the calls it cut off.
+  # still books the calls it cut off and stores what it holds.
   drainTimeout: "25s"
   preStopSeconds: 5
   terminationGracePeriodSeconds: 45

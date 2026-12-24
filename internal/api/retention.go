@@ -74,7 +74,8 @@ func NewRetentionReactor(store registry.RetentionStore, compactor TapeCompactor,
 }
 
 // Start launches the reactor in the background. Stop the reactor by
-// calling Close — graceful shutdown drains the in-flight tick.
+// calling Close — graceful shutdown drains the in-flight tick. If ctx ends, the
+// tick stops before its next run.
 func (r *RetentionReactor) Start(ctx context.Context) {
 	r.wg.Add(1)
 	go func() {
@@ -153,6 +154,9 @@ func (r *RetentionReactor) compactSettledRuns(ctx context.Context) {
 	}
 
 	for _, run := range runs {
+		if ctx.Err() != nil {
+			return
+		}
 		if run.Compacted {
 			continue
 		}
@@ -228,6 +232,9 @@ func (r *RetentionReactor) purgeExpiredEvents(ctx context.Context) {
 	}
 
 	for _, run := range runs {
+		if ctx.Err() != nil {
+			return
+		}
 		if !isTerminal(run.Status) || run.EndedAt == nil {
 			continue
 		}

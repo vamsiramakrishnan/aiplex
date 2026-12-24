@@ -84,13 +84,11 @@ func initServerModules(
 	if err != nil {
 		return serverModules{}, fmt.Errorf("module startup failed: %w", err)
 	}
-	s.closers = append(s.closers, func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := runtime.Stop(stopCtx); err != nil {
+	s.stopModules = func(ctx context.Context) {
+		if err := runtime.Stop(ctx); err != nil {
 			log.Error().Err(err).Msg("module shutdown failed")
 		}
-	})
+	}
 
 	enabledModuleNames := make([]string, 0, len(enabledModules))
 	for _, m := range enabledModules {

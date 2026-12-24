@@ -490,6 +490,7 @@ For programs that import packages of this repository:
 | --- | --- |
 | `pkg/modelapi` | `Options.ObserveStreamReadError` is removed. `Options.OnUpstreamFailure` reports every call without a complete answer, and `Options.AbortResponse` breaks the connection to the caller. Without `AbortResponse` the gateway panics with `http.ErrAbortHandler`, so a middleware that recovers has to pass this value on. |
 | `pkg/execution` | `TraceDispatch` replaces `ConnectionTrace`. |
+| `pkg/alerts` | `Dispatcher.Close` sends what is queued instead of dropping it, and waits until that has ended. `Dispatcher.Shutdown` takes a context that limits the wait. |
 | `pkg/identityplex` | `VersionedSessionSecretStore` and `ErrSessionRefreshUnavailable` are removed. |
 | `pkg/telemetry` | `Instruments.RecordHTTPShed` takes the lane before the reason. |
 | `sdk/aiplex` | `AlertEventCatalog` is now an alias of `alerts.Catalog`. |
@@ -515,7 +516,7 @@ above. One with the chart of this release works, in two runs again.
 
 They run `aiplex identity revoke PROFILE` again, or an administrator revokes the grant at the
 
-| `pkg/identityplex` | `SharedSessionStore` replaces `VersionedSessionSecretStore` and `ErrSessionRefreshUnavailable`. A store that has only the old methods is used as a plain `SessionSecretStore`: it is read for every call, stores every refresh, and its replicas do not take turns with a refresh token. While a grant waits for its revocation, it holds the value `signed-out:` followed by the sealed session. |
+| `pkg/identityplex` | `OAuthBroker.Close` waits for running refreshes and stores what the store has not taken yet. `OAuthBroker.Shutdown` takes a context that limits the wait. `SharedSessionStore` replaces `VersionedSessionSecretStore` and `ErrSessionRefreshUnavailable`. A store that has only the old methods is used as a plain `SessionSecretStore`: it is read for every call, stores every refresh, and its replicas do not take turns with a refresh token. While a grant waits for its revocation, it holds the value `signed-out:` followed by the sealed session. |
 **Return to this release.** A user who had signed out on this release and then signed in on
 after the last stored change of the moved session. The provider is not asked to revoke the
 left no trace: repeat it. While a replica cannot read the first secret, calls get `503` with

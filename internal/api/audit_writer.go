@@ -25,8 +25,6 @@ const (
 	auditBatch = 200
 	// auditBacklog is how many events that nobody waits for may wait themselves.
 	auditBacklog = 10_000
-	// auditCloseTimeout is how long a shutdown waits for the events left.
-	auditCloseTimeout = 5 * time.Second
 )
 
 var auditRetry = retry.Backoff{Base: 50 * time.Millisecond, Max: 5 * time.Second}
@@ -190,11 +188,11 @@ func (w *AuditWriter) waiting() int {
 	return len(w.changes) + len(w.others)
 }
 
-// Close stores the events that are left, for at most auditCloseTimeout.
-func (w *AuditWriter) Close() {
+// Close stores the events that are left. What the store has not taken when ctx
+// ends is logged and counted as lost.
+func (w *AuditWriter) Close(ctx context.Context) {
 	defer w.stop()
-	timer := time.AfterFunc(auditCloseTimeout, w.stop)
-	defer timer.Stop()
+	defer context.AfterFunc(ctx, w.stop)()
 	w.mu.Lock()
 	writing := w.writing
 	w.mu.Unlock()

@@ -420,21 +420,27 @@ draining state rather than immediately aborting in-flight work:
 3. Already-admitted in-flight metered attempts continue to completion up to
    `AIPLEX_DRAIN_TIMEOUT` (default `25s`). Once in-flight attempts finish, the
    HTTP server shuts down cleanly and exits `0`.
-4. If the drain budget expires with attempts still open, the server logs the
-   remaining `open_attempts` count and closes their connections. It waits up to
-   5 seconds until these calls have booked what they know. A call that was cut off
-   ends like one whose client left, as
+4. If the drain budget expires with requests still open, the server logs the
+   remaining `open_attempts` count and closes the connections. A request that is cut
+   off gets up to 5 seconds to book its usage and to store its audit event. A call
+   that is cut off ends like one whose client left, as
    [partial usage](quotaplex-core.md#partial-usage-and-provisional-settlement) with the
-   reason `client_disconnected`, not as an open attempt without an owner. Then the
-   server exits non-zero.
-5. A second `SIGTERM` or `SIGINT` during drain does the same at once.
+   reason `client_disconnected`, not as an open attempt without an owner. The server
+   then exits non-zero. A second `SIGTERM` or `SIGINT` during the drain does the same at
+   once.
+5. Before it exits, the server stores and sends what it still holds: usage records,
+   audit events, bookings, refreshed OAuth sessions, alerts and forwarded telemetry. All
+   of this runs side by side, and ends with step 4 at most 8 seconds after the drain. Only
+   the alerts wait for the last bookings, which can raise one. A receiver that does not
+   answer therefore cannot use up the time of the others. What is lost is logged. The last
+   metrics and traces have 2 more seconds.
 
 The Helm chart (`deploy/helm/aiplex/templates/api.yaml` and `values.yaml`) and
 raw Kubernetes manifest (`deploy/k8s/aiplex-api.yaml`) configure
 `AIPLEX_DRAIN_TIMEOUT=25s`, a 5-second native `lifecycle.preStop.sleep` pause
 (Kubernetes 1.30 or later, requiring no shell in the distroless image), and
 `terminationGracePeriodSeconds: 45`. Of these 45 seconds, 15 remain after the pause and
-the drain, for the calls that are cut off and for closing the modules.
+the drain. The server needs 10 of them at most.
 
 A stream that takes longer than the drain budget is cut off by every rollout. Set
 `AIPLEX_DRAIN_TIMEOUT` above your longest stream, and the termination grace period above
@@ -442,8 +448,9 @@ the sum of pause, drain budget and 10 seconds. If a pod is killed before it coul
 its calls, another replica [marks them unknown](quotaplex-core.md#open-attempts-and-lost-replicas)
 about a minute later.
 
-Evidence: hermetic (`internal/apiserver/drain_test.go` and
-`tests/deploy_drain_test.go`). Not done: a live Kubernetes rolling update.
+Evidence: hermetic (`internal/apiserver/drain_test.go`,
+`internal/apiserver/server_test.go` and `tests/deploy_drain_test.go`). Not done: a live
+Kubernetes rolling update.
 
 ## Sources
 

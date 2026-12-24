@@ -43,9 +43,6 @@ const (
 	DefaultForwardDrainBytes = 1 << 16
 )
 
-// forwardCloseTimeout is how long Close waits for the collector.
-const forwardCloseTimeout = 3 * time.Second
-
 // ForwarderConfig configures an OTLP http/protobuf Forwarder directly from
 // structured config without requiring environment variables.
 type ForwarderConfig struct {
@@ -316,9 +313,12 @@ func (f *Forwarder) send(job forwardJob) bool {
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
-// Close stops accepting data and sends what is queued. What the collector has
-// not taken after three seconds is given up and reported as failed.
-func (f *Forwarder) Close() {
+// Close is Shutdown without a time limit.
+func (f *Forwarder) Close() { f.Shutdown(context.Background()) }
+
+// Shutdown stops accepting data and sends what is queued. What the collector has
+// not taken when ctx ends is given up and reported as failed.
+func (f *Forwarder) Shutdown(ctx context.Context) {
 	if f == nil {
 		return
 	}
@@ -331,7 +331,7 @@ func (f *Forwarder) Close() {
 	close(f.queue)
 	f.mu.Unlock()
 	defer f.giveUp()
-	defer time.AfterFunc(forwardCloseTimeout, f.giveUp).Stop()
+	defer context.AfterFunc(ctx, f.giveUp)()
 	f.wg.Wait()
 }
 

@@ -4,17 +4,65 @@ import (
 	"context"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/bubble"
 	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 )
 
 func TestServerCloseNil(t *testing.T) {
 	var s *server
 	s.close()
+}
+
+// Requests that were cut off, what the parts of the server still hold and the
+// connections under them share one deadline. A receiver that does not answer holds
+// back neither the others nor the alerts.
+func TestServerClosesWithinOneDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := api.NewDrainGate()
+		if _, _, ok := gate.Acquire(t.Context()); !ok { // a request that never ends
+			t.Fatal("refused")
+		}
+		var stored, alerted time.Duration
+		var released []string
+		s := &server{
+			requests: gate,
+			finish: []func(context.Context){
+				func(ctx context.Context) { <-ctx.Done() }, // its receiver does not answer
+				func(context.Context) {
+					bubble.Pass(time.Second)
+					stored = bubble.Elapsed()
+				},
+			},
+			stopModules: func(context.Context) { bubble.Pass(2 * time.Second) },
+			sendAlerts:  func(context.Context) { alerted = bubble.Elapsed() },
+			closers: []func(){
+				func() { released = append(released, "database") },
+				func() { released = append(released, "cache") },
+			},
+		}
+		s.close()
+		if stored != cutOffGrace+time.Second {
+			t.Errorf("stored after %s, want one second after the requests had their time", stored)
+		}
+		if want := cutOffGrace + 2*time.Second; alerted != want {
+			t.Errorf("alerts were sent after %s, want %s, when the modules have stopped", alerted, want)
+		}
+		if took := bubble.Elapsed(); took != closeTimeout {
+			t.Errorf("closed after %s, want %s", took, closeTimeout)
+		}
+		if !slices.Equal(released, []string{"cache", "database"}) {
+			t.Errorf("released %v", released)
+		}
+	})
 }
 
 func TestNewServerErrorClosesEarlierResourcesWithoutPanic(t *testing.T) {

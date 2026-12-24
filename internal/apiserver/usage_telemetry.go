@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -28,7 +28,7 @@ import (
 //	AIPLEX_TRACE_URL_TEMPLATE                        trace viewer link ({trace_id})
 //	AIPLEX_OTLP_FORWARD=true                         forward unrecorded OTLP data
 //	AIPLEX_OTLP_*                                    receiver bounds (see api.NewOTLPHandler)
-func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *api.UsageHandler, connected *api.ConnectedHandler, closers *[]func()) (*api.OTLPHandler, error) {
+func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *api.UsageHandler, connected *api.ConnectedHandler, s *server) (*api.OTLPHandler, error) {
 	tags, err := api.TagPolicyFromEnv(os.Getenv)
 	if err != nil {
 		return nil, err
@@ -67,8 +67,10 @@ func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *ap
 	if os.Getenv("AIPLEX_USAGE_RETENTION") == "" && cfg != nil && cfg.UsageRetention > 0 {
 		otlp.Retention = cfg.UsageRetention
 	}
+	var failed atomic.Int64
 	forwarder, err := otlpingest.NewForwarder(os.Getenv, nil, func(signal otlpingest.Signal, ok bool) {
 		if !ok {
+			failed.Add(1)
 			telemetry.Metrics().RecordOTLP(context.Background(), string(signal), otlpingest.HarnessUnknown, telemetry.OTLPForwardFailed, 1)
 		}
 	})
@@ -77,8 +79,13 @@ func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *ap
 	}
 	if forwarder != nil {
 		otlp.Forwarder = forwarder
-		// The first in the list closes last: records and alerts do not wait for the collector.
-		*closers = slices.Insert(*closers, 0, forwarder.Close)
+		s.finish = append(s.finish, func(ctx context.Context) {
+			before := failed.Load()
+			forwarder.Shutdown(ctx)
+			if lost := failed.Load() - before; lost > 0 {
+				log.Error().Int64("batches", lost).Msg("telemetry was not forwarded before the shutdown")
+			}
+		})
 		log.Info().Str("logs", forwarder.Endpoint(otlpingest.SignalLogs)).Msg("forwarding unrecorded OTLP telemetry (AIPLEX_OTLP_FORWARD)")
 	}
 	return otlp, nil

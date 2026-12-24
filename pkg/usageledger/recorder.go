@@ -19,6 +19,8 @@ type Recorder struct {
 	sem       chan struct{}
 	mu        sync.RWMutex
 	wg        sync.WaitGroup
+	writing   context.Context // ends with abort
+	abort     context.CancelFunc
 }
 
 type RecorderOption func(*Recorder)
@@ -77,6 +79,7 @@ func NewRecorder(store Store, opts ...RecorderOption) *Recorder {
 		sem:       make(chan struct{}, 64),
 		onError:   func(Record, error) {},
 	}
+	r.writing, r.abort = context.WithCancel(context.Background())
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -137,6 +140,7 @@ func (r *Recorder) write(ctx context.Context, build func(context.Context) (Recor
 	}()
 	bounded, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
+	defer context.AfterFunc(r.writing, cancel)()
 	var err error
 	record, err = build(bounded)
 	if err != nil {
@@ -154,11 +158,16 @@ func (r *Recorder) write(ctx context.Context, build func(context.Context) (Recor
 	}
 }
 
-// Flush waits for submitted records to be written (tests and shutdown).
-func (r *Recorder) Flush() {
+// Flush waits for submitted records to be written.
+func (r *Recorder) Flush() { r.Shutdown(context.Background()) }
+
+// Shutdown is Flush with a time limit. When ctx ends, the writes that still run
+// are aborted and count as failed.
+func (r *Recorder) Shutdown(ctx context.Context) {
 	if r == nil {
 		return
 	}
+	defer context.AfterFunc(ctx, r.abort)()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.wg.Wait()

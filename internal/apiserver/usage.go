@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
@@ -14,7 +15,7 @@ import (
 // configureUsageLedger selects the ledger store matching the registry store
 // (SQLite, PostgreSQL, or Firestore when configured, memory otherwise) and
 // attaches the recorder to the managed handlers and legacy LLM usage reports.
-func configureUsageLedger(ctx context.Context, store registry.Store, cfg *config.Config, connected *api.ConnectedHandler, llm *api.LLMHandler, closers *[]func()) (*api.UsageHandler, error) {
+func configureUsageLedger(ctx context.Context, store registry.Store, cfg *config.Config, connected *api.ConnectedHandler, llm *api.LLMHandler, s *server) (*api.UsageHandler, error) {
 	var ledger usageledger.Store
 	if durable, ok := store.(interface {
 		UsageLedger(time.Duration) usageledger.Store
@@ -23,9 +24,12 @@ func configureUsageLedger(ctx context.Context, store registry.Store, cfg *config
 	} else {
 		ledger = newMemoryUsageLedger(cfg)
 	}
-	var err error
-	if ledger, err = wrapUsageLedgerBigQuery(ctx, ledger, cfg, closers); err != nil {
+	sink, err := newBigQuerySink(ctx, cfg)
+	if err != nil {
 		return nil, err
+	}
+	if sink != nil {
+		ledger = usageledger.NewBigQueryTeeStore(ledger, sink)
 	}
 	writeLoss := usageledger.NewWriteLossTracker()
 	recorder := usageledger.NewRecorder(
@@ -33,7 +37,18 @@ func configureUsageLedger(ctx context.Context, store registry.Store, cfg *config
 		usageledger.WithWriteLossTracker(writeLoss),
 		usageledger.WithErrorHandler(api.LogAndCountUsageWriteFailure),
 	)
-	registerRecorderFlushCloser(recorder, closers)
+	s.finish = append(s.finish, func(ctx context.Context) {
+		before := sink.Metrics()
+		recorder.Shutdown(ctx)
+		// Closed last, because it gets its rows from the recorder.
+		err := sink.Close(ctx)
+		now := sink.Metrics()
+		// What was lost earlier is only in the metrics, as before the shutdown.
+		undelivered := now.Queued - now.Exported + now.Dropped
+		if lost := undelivered - before.Failed - before.Dropped; lost > 0 {
+			log.Error().Err(err).Int64("rows", lost).Msg("usage records were not copied to BigQuery before the shutdown")
+		}
+	})
 	connected.Ledger = recorder
 	connected.ConfigureSharingAndTrust(ledger, nil)
 	llm.WithUsageLedger(recorder, connected.Tenant, connected.ModelPrices)

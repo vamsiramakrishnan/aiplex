@@ -279,7 +279,7 @@ The verified identity is added as resource attributes (`aiplex.principal.id`,
 `aiplex.tenant.id`, `aiplex.caller.kind`, `aiplex.client.id`); any `aiplex.*` attribute the
 sender supplied is removed first. The sender's `Authorization` header is never forwarded.
 Forwarding is best effort (a bounded queue, a 5 second timeout) and never fails the sender's
-export. A replica that shuts down gives the collector 3 seconds to take what is queued. Default off; a misconfiguration (no endpoint, `grpc`) stops startup. Do not point it
+export. A replica that shuts down sends what is queued, as long as it has [time](production-qualification.md#graceful-shutdown-and-drain). Default off; a misconfiguration (no endpoint, `grpc`) stops startup. Do not point it
 at AIPlex's own `/otlp`.
 
 Counters: `aiplex.otlp.ingest` by signal, harness (`claude-code`, `codex`, `gemini-cli`,
@@ -334,7 +334,7 @@ trace ID is ever a metric attribute**, and exemplars are off.
 | `aiplex.access_policy.decisions` | counter | `{decision}` | One per [access policy](access-policies.md) evaluation, by `aiplex.access_policy.plane` (`model`, `tool`, `skill`, `agent`), `aiplex.access_policy.mode` (`enforce`, `audit`) and `aiplex.access_policy.decision` (`allow`, `deny`, `error`). |
 | `aiplex.iap.verifications` | counter | `{verification}` | Google Cloud IAP assertions checked, by `aiplex.iap.outcome` (`verified`, `rejected`). |
 | `aiplex.audit.mutations` | counter | `{mutation}` | Events stored in the [audit log](authorization.md#audit-log), by `aiplex.audit.resource_kind`, `aiplex.audit.action` and `aiplex.audit.outcome` (`ok`, `denied`, `error`). |
-| `aiplex.audit.events_lost` | counter | `{event}` | Events that did not reach the audit log, by `aiplex.audit.reason`: `backlog_full` (more than 10,000 were waiting), `rejected` (the store does not accept the event) and `shutdown` (still waiting when the replica had to exit). The bundled rule `AIPlexAuditEventsLost` fires on any of them. |
+| `aiplex.audit.events_lost` | counter | `{event}` | Events that did not reach the audit log, by `aiplex.audit.reason`: `backlog_full` (more than 10,000 were waiting), `rejected` (the store does not accept the event) and `shutdown` (still waiting when the replica had to exit). The bundled rule `AIPlexAuditEventsLost` fires on any of them. A scrape misses the count of a replica that has exited, so for `shutdown` the log line `audit events lost` is the signal. |
 | `aiplex.http.requests_in_flight` | up-down counter (Prometheus gauge `aiplex_http_requests_in_flight`) | `{request}` | Requests executing under the process-wide [concurrency limit](high-availability.md#load-shedding). Streams count while they run. Operator probes (`/healthz`, `/readyz`, `/metrics`) are not counted. No attributes. |
 | `aiplex.http.lane.requests_in_flight` | up-down counter (`aiplex_http_lane_requests_in_flight`) | `{request}` | Requests executing per load-shedding `lane` (`gateway`, `admin`, `self_service`). |
 | `aiplex.http.requests_queued` | up-down counter (`aiplex_http_requests_queued`) | `{request}` | Requests waiting for an in-flight slot. |

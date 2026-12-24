@@ -629,7 +629,9 @@ An unavailable required dependency makes its consumers unready. Isolate slow
 modules from healthy independent ones. A startup deadline cannot stop the
 worker it started. If cleanup fails, keep the dependencies needed for retry.
 During shutdown, close admission before draining in-flight work. Surface
-a timeout and report unresolved attempts.
+a timeout and report unresolved attempts. Then store and send everything that is
+still held side by side and within one time limit, so that a destination that does
+not answer costs the others nothing.
 
 ### `deployment.apply` Show what actually happened to infrastructure
 

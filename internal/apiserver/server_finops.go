@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
-	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
@@ -26,9 +24,10 @@ func bigQuerySinkEnabled(cfg *config.Config) bool {
 		strings.TrimSpace(cfg.BigQueryEndpoint) != ""
 }
 
-func wrapUsageLedgerBigQuery(ctx context.Context, ledger usageledger.Store, cfg *config.Config, closers *[]func()) (usageledger.Store, error) {
+// newBigQuerySink returns nil when no table is configured.
+func newBigQuerySink(ctx context.Context, cfg *config.Config) (*usageledger.BigQuerySink, error) {
 	if !bigQuerySinkEnabled(cfg) {
-		return ledger, nil
+		return nil, nil
 	}
 	sink, err := usageledger.NewBigQuerySink(ctx, usageledger.BigQuerySinkConfig{
 		Enabled:          true,
@@ -44,26 +43,7 @@ func wrapUsageLedgerBigQuery(ctx context.Context, ledger usageledger.Store, cfg 
 	if err != nil {
 		return nil, fmt.Errorf("bigquery usage sink configuration failed: %w", err)
 	}
-	if closers != nil && sink != nil {
-		// Appended BEFORE recorder.Flush so LIFO runs recorder.Flush first and then drains sink.
-		*closers = append(*closers, func() {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if err := sink.Close(stopCtx); err != nil {
-				log.Error().Err(err).Msg("bigquery usage sink shutdown flush failed")
-			}
-		})
-	}
-	return usageledger.NewBigQueryTeeStore(ledger, sink), nil
-}
-
-func registerRecorderFlushCloser(recorder *usageledger.Recorder, closers *[]func()) {
-	if recorder == nil || closers == nil {
-		return
-	}
-	*closers = append(*closers, func() {
-		recorder.Flush()
-	})
+	return sink, nil
 }
 
 func effectiveSelfServiceTopUpURL(cfg *config.Config) string {

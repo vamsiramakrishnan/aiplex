@@ -146,7 +146,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 		return fmt.Errorf("telemetry configuration failed: %w", err)
 	}
 	defer func() {
-		flush, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		flush, cancel := context.WithTimeout(context.Background(), telemetryFlush)
 		defer cancel()
 		_ = tel.Shutdown(flush)
 	}()
@@ -246,11 +246,6 @@ func serveAndDrain(ctx context.Context, cfg *config.Config, app *server, opts Ru
 	return drainAndShutdown(srv, app.drain, drainBudget, opts.ForceClose, cutOff)
 }
 
-// cutOffGrace is the time that calls have to book what they know after they were
-// cut off. Drain time, this grace and the shutdown of the modules have to fit into
-// the termination grace period of a pod.
-const cutOffGrace = 5 * time.Second
-
 func drainAndShutdown(srv *http.Server, drain *api.DrainGate, budget time.Duration, forceClose <-chan struct{}, cutOff func()) error {
 	start := time.Now()
 	drain.StartDraining()
@@ -267,11 +262,6 @@ func drainAndShutdown(srv *http.Server, drain *api.DrainGate, budget time.Durati
 			Dur("drain_timeout", budget).
 			Msg("drain did not complete cleanly; forcing server close")
 		cutOff()
-		// If the process ended now, the budget of these calls would stay held until
-		// another replica finds them.
-		if unfinished, err := drain.Wait(cutOffGrace, nil); err != nil {
-			log.Error().Int("open_attempts", unfinished).Dur("waited", cutOffGrace).Msg("metered attempts did not end after the server was closed; their usage is not booked")
-		}
 		return fmt.Errorf("%w: %d metered attempt(s) still open", drainErr, open)
 	}
 

@@ -135,8 +135,8 @@ happened once.
   each of them sends the alert.
 - These alerts wait in memory, up to 256 for one webhook and 4096 for one
   replica. When there is no room, the least severe ones go first. A replica that
-  shuts down has five seconds to send what is waiting. A replica that crashes
-  loses it. What was refused, blocked or used up stays in the usage ledger, the
+  shuts down [tries once more](production-qualification.md#graceful-shutdown-and-drain)
+  to send what is waiting. A replica that crashes loses it. What was refused, blocked or used up stays in the usage ledger, the
   budget's status and the API log.
 
 ### Alerts about a standing condition

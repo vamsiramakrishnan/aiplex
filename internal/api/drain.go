@@ -33,7 +33,8 @@ var (
 type drainAttemptKey struct{}
 
 // DrainGate tracks in-flight metered execution attempts and gates new
-// admissions once shutdown draining begins. All methods are nil-safe.
+// admissions once shutdown draining begins. The server has a second one that
+// counts all requests (see Track). All methods are nil-safe.
 type DrainGate struct {
 	mu       sync.Mutex
 	draining bool
@@ -112,6 +113,20 @@ func (g *DrainGate) Acquire(ctx context.Context) (context.Context, func(), bool)
 		})
 	}
 	return context.WithValue(ctx, drainAttemptKey{}, g), release, true
+}
+
+// Track counts every request to next until its handler has returned, and with it
+// what the handler does last, such as storing its audit event.
+func (g *DrainGate) Track(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, returned, ok := g.Acquire(r.Context())
+		if !ok {
+			writeDrainError(w, r)
+			return
+		}
+		defer returned()
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Wait marks the gate as draining and waits for all in-flight attempts to

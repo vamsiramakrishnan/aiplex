@@ -260,7 +260,7 @@ func TestAbortKeepsLedgerAndBreaker(t *testing.T) {
 		if record := onlyRecord(t, page.Records); record.Status != usageledger.StatusUnknown || record.ErrorClass != "stream_aborted" {
 			t.Fatalf("ledger: %s %q", record.Status, record.ErrorClass)
 		}
-		writer.Close() // stores what it has been given
+		writer.Close(t.Context()) // stores what it has been given
 		logged, err := entries.List(t.Context(), "tenant-a", audit.Filter{})
 		if err != nil || len(logged.Events) != 1 || logged.Events[0].StatusCode != 200 {
 			t.Fatalf("audit %+v %v", logged, err)

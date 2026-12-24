@@ -26,7 +26,9 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/internal/registry/sqlstore"
 	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
+	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
 
@@ -156,7 +158,9 @@ func startDrainHarness(t *testing.T, drainTimeout time.Duration) *drainHarness {
 		})
 	}()
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	// Every call has a connection of its own. One that was dialed as a spare and never
+	// used would hold up the shutdown for five seconds.
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 
 	// Wait until /readyz responds 200.
 	wait.Until(t, 5*time.Second, "/readyz returns 200", func() bool {
@@ -425,21 +429,24 @@ func TestDrainTimeoutExitsNonZeroAndLogsOpenAttempts(t *testing.T) {
 	<-heldDone
 }
 
-// A call that is cut off still has to book what it knows. The server waits for that,
-// also for a WebSocket session, whose connection it no longer controls.
-func TestCutOffCallsFinishTheirBooking(t *testing.T) {
-	for _, session := range []string{"stream", "websocket"} {
-		t.Run(session, func(t *testing.T) {
-			gate := api.NewDrainGate()
+// A request that is cut off still has to store what it knows: a call its usage, a
+// change its audit event. The server waits for that, also for a WebSocket session,
+// whose connection it no longer controls.
+func TestCutOffRequestsFinishTheirWork(t *testing.T) {
+	for kind, want := range map[string]error{"stream": api.ErrDrainTimeout, "websocket": api.ErrDrainTimeout, "change": context.DeadlineExceeded} {
+		t.Run(kind, func(t *testing.T) {
+			app := &server{drain: api.NewDrainGate(), requests: api.NewDrainGate()}
 			started, cut, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			app := &server{drain: gate, handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, end, ok := gate.Acquire(r.Context())
-				if !ok {
-					t.Error("refused")
-					return
+			app.handler = app.requests.Track(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if kind != "change" { // the drain counts calls only
+					_, end, ok := app.drain.Acquire(r.Context())
+					if !ok {
+						t.Error("refused")
+						return
+					}
+					defer end()
 				}
-				defer end()
-				if session == "websocket" {
+				if kind == "websocket" {
 					conn, _, err := http.NewResponseController(w).Hijack()
 					if err != nil {
 						t.Error(err)
@@ -450,8 +457,8 @@ func TestCutOffCallsFinishTheirBooking(t *testing.T) {
 				close(started)
 				<-r.Context().Done()
 				close(cut)
-				<-release // the call is booked, and the database is slow
-			})}
+				<-release // it is stored, and the database is slow
+			}))
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -459,7 +466,9 @@ func TestCutOffCallsFinishTheirBooking(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 			go func() {
-				done <- serveAndDrain(ctx, &config.Config{}, app, RunOptions{Listener: ln, DrainTimeout: 20 * time.Millisecond})
+				err := serveAndDrain(ctx, &config.Config{}, app, RunOptions{Listener: ln, DrainTimeout: 20 * time.Millisecond})
+				app.close()
+				done <- err
 			}()
 			go func() {
 				if resp, err := http.Get("http://" + ln.Addr().String()); err == nil {
@@ -471,14 +480,71 @@ func TestCutOffCallsFinishTheirBooking(t *testing.T) {
 			<-cut
 			select {
 			case err := <-done:
-				t.Fatal("the server has ended before the call was booked", err)
+				t.Fatal("the server has ended before the request", err)
 			case <-time.After(50 * time.Millisecond):
 			}
 			close(release)
-			if err := <-done; !errors.Is(err, api.ErrDrainTimeout) {
+			if err := <-done; !errors.Is(err, want) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// A change that is cut off may have had its effect, so it has to be in the audit log.
+func TestAChangeThatIsCutOffIsAudited(t *testing.T) {
+	entered := make(chan struct{})
+	receiver := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // the server notices a closed connection only afterwards
+		close(entered)
+		<-r.Context().Done()
+	}))
+	defer receiver.Close()
+	cfg := &config.Config{Host: "127.0.0.1", DevelopmentMode: true, TenantID: "default", StorageBackend: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "aiplex.db")}
+	app, err := newServer(t.Context(), cfg, serverOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + ln.Addr().String() + "/api/v1/alerts/webhooks/ops"
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		err := serveAndDrain(ctx, cfg, app, RunOptions{Listener: ln, DrainTimeout: 20 * time.Millisecond})
+		app.close()
+		done <- err
+	}()
+	webhook := `{"id":"ops","display_name":"Ops","format":"generic","url":"` + receiver.URL + `","events":["quota.provider_limit_expiry"]}`
+	saved := httptest.NewRecorder()
+	app.handler.ServeHTTP(saved, httptest.NewRequest(http.MethodPut, url, strings.NewReader(webhook)))
+	if saved.Code != http.StatusOK {
+		t.Fatal(saved.Code, saved.Body)
+	}
+	go func() {
+		if resp, err := http.Post(url+"/test", "application/json", nil); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-entered
+	stop()
+	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+
+	store, err := sqlstore.Open(t.Context(), sqlstore.DialectSQLite, cfg.SQLitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	page, err := store.AuditStore().List(t.Context(), cfg.TenantID, audit.Filter{ResourceKind: "alert_webhook", ResourceID: "ops", Action: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Events) != 1 {
+		t.Fatalf("%d events about the test", len(page.Events))
 	}
 }
 

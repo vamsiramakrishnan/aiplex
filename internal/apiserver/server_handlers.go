@@ -166,7 +166,7 @@ func buildAlerting(resourceStore resources.Store, tenant api.TenantResolver, sm 
 	}
 	alertsDispatcher := alerts.NewDispatcher(alertsH.ListTenantWebhooks, alertSecretResolver, development)
 	alertsH.Dispatcher = alertsDispatcher
-	s.closers = append(s.closers, alertsDispatcher.Close)
+	s.sendAlerts = alertsDispatcher.Shutdown
 	return alertsH, alerts.NewDeduplicatingSink(alertsDispatcher, 30*time.Second)
 }
 
@@ -309,9 +309,8 @@ func initServerHandlersAndModules(
 	if err != nil {
 		return serverHandlers{}, serverModules{}, err
 	}
-	// Runs before the resource store and Secret Manager close: a refresh in
-	// progress may still have to store a rotated grant.
-	s.closers = append(s.closers, identityH.Broker.Close)
+	// A refresh in progress may still have to store a rotated grant.
+	s.finish = append(s.finish, identityH.Broker.Shutdown)
 
 	agentHydra := infra.hydraClient
 	if cfg.DevelopmentMode && os.Getenv("HYDRA_ADMIN_URL") == "" {
@@ -319,11 +318,11 @@ func initServerHandlersAndModules(
 		log.Info().Msg("development mode without HYDRA_ADMIN_URL: agent registrations are local only")
 	}
 	llmH := api.NewLLMHandler(st.store, infra.k8sClient, cfg.GatewayName, infra.sm).WithGatewayNamespace(cfg.GatewayNamespace)
-	usageH, err := configureUsageLedger(ctx, st.store, cfg, connectedH, llmH, &s.closers)
+	usageH, err := configureUsageLedger(ctx, st.store, cfg, connectedH, llmH, s)
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("usage ledger configuration failed: %w", err)
 	}
-	otlpH, err := configureUsageTelemetry(st.store, cfg, usageH, connectedH, &s.closers)
+	otlpH, err := configureUsageTelemetry(st.store, cfg, usageH, connectedH, s)
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("usage telemetry configuration failed: %w", err)
 	}
@@ -335,7 +334,7 @@ func initServerHandlersAndModules(
 		return serverHandlers{}, serverModules{}, fmt.Errorf("quota module configuration failed: %w", err)
 	}
 	attachQuotaFinOpsConfig(cfg, st, connectedH, usageH)
-	startQuotaAlerts(quotaRuntime, alertsH.Dispatcher, st.resources, &s.closers)
+	startQuotaAlerts(quotaRuntime, alertsH.Dispatcher, st.resources, s)
 	connectedH.AttachBudgetAdjustments()
 	attStore, err := buildAttestationStore(cfg, st.resources)
 	if err != nil {
@@ -457,8 +456,12 @@ func configureRunsHandler(store registry.Store, opts serverOptions, s *server) *
 	if os.Getenv("AIPLEX_RETENTION_ENABLED") == "1" {
 		interval := parseDurationEnv("TAPE_RETENTION_INTERVAL", 15*time.Minute)
 		retention := api.NewRetentionReactor(store, tapeAdmin, interval)
-		retention.Start(context.Background())
-		s.closers = append(s.closers, func() { retention.Close() })
+		ctx, stop := context.WithCancel(context.Background())
+		retention.Start(ctx)
+		s.finish = append(s.finish, func(context.Context) {
+			stop()
+			retention.Close()
+		})
 		log.Info().Dur("interval", interval).Msg("retention reactor started")
 	}
 	return runsH

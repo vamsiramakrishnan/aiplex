@@ -424,10 +424,13 @@ is away, a replica keeps up to 10,000 events and tries again.
 comes at most once a minute, without their number. `aiplex_audit_events_lost_total` counts the loss by reason,
 and the alert `AIPlexAuditEventsLost` fires. A Prometheus server that scrapes the replicas does not see the last
 count of a replica that shuts down, so alert on the log line too. Every event is also a line in the server log
-10,000 of them wait, or when a replica that shuts down cannot store them within five seconds. The database can
-also reject an event. `aiplex_audit_events_lost_total` counts the loss by reason, except for a killed replica,
-and the alert `AIPlexAuditEventsLost` fires. Every event is also a line in the server log (`audit event`, at
-level `info`), so collect that log if you must keep refusals through a crash.
+10,000 of them wait, or when a replica that shuts down cannot store them
+[in time](production-qualification.md#graceful-shutdown-and-drain). The database can also reject an event.
+Except for a killed replica, the log line `audit events lost` gives the reason and the number.
+`aiplex_audit_events_lost_total` counts the loss by reason, and the alert `AIPlexAuditEventsLost` fires. A
+Prometheus server that scrapes the replicas does not see the last count of a replica that shuts down, so alert
+on the log line too. Every event is also a line in the server log (`audit event`, at level `info`), so collect
+that log if you must keep refusals through a crash.
 
 ## Browser access and response headers
 

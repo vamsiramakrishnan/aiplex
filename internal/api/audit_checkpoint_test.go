@@ -123,7 +123,7 @@ func changeRoute(*http.Request) (RouteRule, bool) { return RouteRule{}, true }
 func auditWriterFixture(t *testing.T, store audit.Store) *AuditWriter {
 	t.Helper()
 	w := NewAuditWriter(store)
-	t.Cleanup(w.Close)
+	t.Cleanup(func() { w.Close(context.Background()) })
 	return w
 }
 
@@ -146,7 +146,7 @@ func TestAuditRecordsAMutationWhoseCallerLeft(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/budgets/seat/adjustments:bulk", nil))
-	writer.Close()
+	writer.Close(t.Context())
 	page, err := store.List(t.Context(), "acme", audit.Filter{})
 	if err != nil || len(page.Events) != 1 {
 		t.Fatalf("%+v %v", page.Events, err)

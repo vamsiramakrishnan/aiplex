@@ -247,6 +247,33 @@ func TestCloseStoresWhatIsLeft(t *testing.T) {
 	}
 }
 
+// A pod has a few seconds to stop. A provider that does not answer must not cost
+// it the sessions that only it has.
+func TestShutdownStoresKeptSessionsBeforeItWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, provider := newRefusingStore(1), newStrictProvider()
+		store.noClaims.Store(true) // Nothing is stored before Shutdown.
+		a := renewalBroker(t, store, provider)
+		signIn(t, store, "alice", 0)
+		accessToken(t, a, "alice")
+		provider.delay = time.Hour
+		signIn(t, store, "bob", 0)
+		go func() { _, _ = a.AccessToken(t.Context(), "acme", "bob", renewalProfile()) }()
+		bubble.Pass(time.Second)
+		start := bubble.Now()
+		limit, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		a.Shutdown(limit)
+		if took := time.Since(start); took > 3*time.Second {
+			t.Fatalf("Shutdown took %s", took)
+		}
+		if sealed, err := store.Get(t.Context(), "acme", aliceKey); err != nil || !strings.Contains(string(sealed), "refresh-1") {
+			t.Fatalf("the new refresh token is lost: %v", err)
+		}
+		bubble.Pass(time.Minute)
+	})
+}
+
 // The log says that a replica must not stop yet, and what was lost if it did.
 func TestKeptSessionsAreLogged(t *testing.T) {
 	event := regexp.MustCompile(`"event":"(\w+)","sessions":(\d+)`)

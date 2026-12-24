@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog/log"
@@ -46,26 +49,66 @@ type serverOptions struct {
 	drain *api.DrainGate
 }
 
-// server is the fully wired HTTP API. close releases resources acquired while
-// building it, in reverse order.
+// server is the fully wired HTTP API. close ends it.
 type server struct {
 	handler http.Handler
 	store   registry.Store
 	drain   *api.DrainGate
+	// requests counts the requests whose handler has not returned.
+	requests *api.DrainGate
 	// warm prepares the first upstream calls. It is nil in development mode, which
 	// starts with mocks on this machine.
-	warm    func(context.Context)
+	warm func(context.Context)
+	// finish writes or hands over what the parts of the server still hold. The
+	// functions run side by side, so that a receiver that does not answer costs the
+	// others nothing. Each ends with its context, and says itself what is lost.
+	finish []func(context.Context)
+	// stopModules runs beside finish, and sendAlerts after it: a module books the last
+	// usage when it stops, which can raise an alert about a budget.
+	stopModules, sendAlerts func(context.Context)
+	// closers release the connections that finish needs, the last one first.
 	closers []func()
 }
 
+// ShutdownTime is how long the process runs on at most after the drain. The
+// termination grace period of a pod has to exceed pause and drain by it.
+const ShutdownTime = closeTimeout + telemetryFlush
+
+const (
+	closeTimeout   = 8 * time.Second
+	cutOffGrace    = 5 * time.Second // of closeTimeout
+	telemetryFlush = 2 * time.Second
+)
+
+// close ends the server within closeTimeout.
 func (s *server) close() {
 	if s == nil {
 		return
 	}
-	for i := len(s.closers) - 1; i >= 0; i-- {
-		s.closers[i]()
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	// Requests that were cut off book what they know and store their audit event. If
+	// the process ended now, a budget would stay held until another replica finds the
+	// call.
+	if open, err := s.requests.Wait(cutOffGrace, nil); err != nil {
+		log.Error().Int("open_requests", open).Int("open_attempts", s.drain.InFlight()).Dur("waited", cutOffGrace).Msg("requests did not end after the server was closed; their usage and audit events may be missing")
 	}
-	s.closers = nil
+	var finishing sync.WaitGroup
+	for _, finish := range s.finish {
+		finishing.Go(func() { finish(ctx) })
+	}
+	finishing.Go(func() {
+		for _, step := range []func(context.Context){s.stopModules, s.sendAlerts} {
+			if step != nil {
+				step(ctx)
+			}
+		}
+	})
+	finishing.Wait()
+	for _, release := range slices.Backward(s.closers) {
+		release()
+	}
+	s.finish, s.stopModules, s.sendAlerts, s.closers = nil, nil, nil, nil
 }
 
 // Development is an explicit mode, not an inference from where the API runs.
@@ -88,7 +131,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	if drain == nil {
 		drain = api.NewDrainGate()
 	}
-	s := &server{drain: drain, closers: append([]func(){}, opts.closers...)}
+	s := &server{drain: drain, requests: api.NewDrainGate(), closers: append([]func(){}, opts.closers...)}
 	defer func() {
 		if err != nil {
 			s.close()
@@ -127,9 +170,10 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	h.iamH.PlatformPosture = platformPosture
 
 	auditLog := api.NewAuditWriter(st.audit)
-	s.closers = append(s.closers, auditLog.Close)
+	s.finish = append(s.finish, auditLog.Close)
 
 	r := chi.NewRouter()
+	r.Use(s.requests.Track)
 	mountServerMiddleware(r, cfg, h.connectedH, h.otlpH, infra.wifValidator, auditLog, st.callers)
 	mountHealthAndMetrics(r, cfg, opts, s, st.store, mods.runtime, h.identityH, subsystemProbes)
 	mountAPIv1Routes(r, cfg, h, mods)
