@@ -3,16 +3,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 if (( $# == 0 )); then
-    for release in v1.6.0 v1.5.0; do
+    for release in v2.2.0 v1.6.0 v1.5.0; do
         bash tools/qualification/version-skew.sh "$release"
     done
     exit 0
 fi
 case $1 in
+    v2.2.0) baseline=c0d75d2b25007aea42df79472b9d9f07c92558e7 ;;
     v1.6.0) baseline=bd74d1d587b2e1e94cd29d5454a4f11b3e9d34e5 ;;
     v1.5.0) baseline=2865e7e0892e9d378a42bb5de3b24282cb3415c6 ;;
     v0.9.0) baseline=8bda9049e5dbf530cbaa654378b303397f46d8fb ;;
-    *) echo 'usage: version-skew.sh [v1.6.0|v1.5.0|v0.9.0]' >&2; exit 2 ;;
+    *) echo 'usage: version-skew.sh [v2.2.0|v1.6.0|v1.5.0|v0.9.0]' >&2; exit 2 ;;
 esac
 previous=$(mktemp -d)
 trap 'rm -rf "$previous"' EXIT
@@ -43,7 +44,7 @@ suite = (
     "TestRoutingQuotaDenialIsFinalByDefault",
     "TestAnvilThroughAccessPoint",
 )
-if version in ("v1.5.0", "v1.6.0"):
+if version != "v0.9.0":
     suite += (
         "TestConnectWriteCodex",
         "TestResilienceProviderRecovery",

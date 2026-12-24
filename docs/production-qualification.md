@@ -10,7 +10,7 @@ Run `make behavior` to verify the [behavior contracts](behavior-contracts.md)
 across runtime packages on Linux. Run `make mutate` to check that deliberate
 regressions fail the designated assertions. Use
 `bash tools/qualification/version-skew.sh` for persistent upgrade and rollback
-journeys from both v1.6.0 and v1.5.0. Its mixed-version checks use the original feature set.
+journeys from v2.2.0, v1.6.0 and v1.5.0. Its mixed-version checks use the original feature set.
 
 ## Measure gateway work
 

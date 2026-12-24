@@ -558,7 +558,7 @@ Repeat the identity, route and ledger checks. If data restoration is necessary, 
 
 ## Reproduce the release checks
 
-Use Go, Bash, Python 3 and a full checkout. The compatibility test verifies the SHA-256 of the [v0.9.0 OpenAPI artifact](https://github.com/vamsiramakrishnan/aiplex/commit/8bda9049e5dbf530cbaa654378b303397f46d8fb) before comparing contracts. The mixed-version suite builds [v1.6.0](https://github.com/vamsiramakrishnan/aiplex/commit/bd74d1d587b2e1e94cd29d5454a4f11b3e9d34e5), the [v1.5.0 release](https://github.com/vamsiramakrishnan/aiplex/commit/2865e7e0892e9d378a42bb5de3b24282cb3415c6) and the working tree. It resolves Go dependencies first, then runs offline with loopback providers. A missing, duplicate or skipped test fails the run.
+Use Go, Bash, Python 3 and a full checkout. The compatibility test verifies the SHA-256 of the [v0.9.0 OpenAPI artifact](https://github.com/vamsiramakrishnan/aiplex/commit/8bda9049e5dbf530cbaa654378b303397f46d8fb) before comparing contracts. The mixed-version suite builds [v2.2.0](https://github.com/vamsiramakrishnan/aiplex/commit/c0d75d2b25007aea42df79472b9d9f07c92558e7), [v1.6.0](https://github.com/vamsiramakrishnan/aiplex/commit/bd74d1d587b2e1e94cd29d5454a4f11b3e9d34e5), the [v1.5.0 release](https://github.com/vamsiramakrishnan/aiplex/commit/2865e7e0892e9d378a42bb5de3b24282cb3415c6) and the working tree. It resolves Go dependencies first, then runs offline with loopback providers. A missing, duplicate or skipped test fails the run.
 
 ```bash
 go test -tags=v1compat -count=1 ./tools/v1compat
@@ -568,7 +568,7 @@ make resilience
 
 Both mixed pairs exercise identity and client setup, streaming on four wires, Anvil discovery, shared model/tool/agent spend, provider failure and recovery, group isolation and restart. Run `bash tools/qualification/version-skew.sh v0.9.0` separately for the original four mixed-version checks.
 
-Each v1.x journey starts with a saved Codex configuration and a three-request budget. It upgrades either the CLI or API first, then both, rolls back both and upgrades again. Each run keeps one issuer, CLI home, endpoint and SQLite database. The first three streams must settle once each. Rollback and re-upgrade must refuse the next requests without provider calls. The original request must remain verifiable and the current CLI must undo the original setup. This covers settled work under shared features. It does not certify concurrent API versions writing the same database, in-flight migrations or downgrade after enabling features absent from the older release.
+Each v2.2.0 and v1.x journey starts with a saved Codex configuration and a three-request budget. It upgrades either the CLI or API first, then both, rolls back both and upgrades again. Each run keeps one issuer, CLI home, endpoint and SQLite database. The first three streams must settle once each. Rollback and re-upgrade must refuse the next requests without provider calls. The original request must remain verifiable and the current CLI must undo the original setup. This covers settled work under shared features. It does not certify concurrent API versions writing the same database, in-flight migrations or downgrade after enabling features absent from the older release.
 
 For the following checks use Go, Helm 3, Python with PyYAML and a disposable Linux runner. The two cluster scripts also need Docker, kind, kubectl and access to their public dependencies. The mesh check uses OpenSSL and curl. Each script creates and removes its own cluster with an isolated kubeconfig.
 

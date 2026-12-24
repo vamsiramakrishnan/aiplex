@@ -687,10 +687,10 @@ deployment. Never promote a planned check to a passing result.
 
 Run `make certify BINARY="$PWD/bin/aiplex"` to exercise the release binary
 with loopback issuers, providers, client files, mixed workloads and restarts.
-With the v1.6.0 and v1.5.0 commits available locally, run
-`bash tools/qualification/version-skew.sh` for both baselines. To select one
-release, pass its tag as the argument. Check both upgrade orders and rollback
-on the original database. Read [compatibility](compatibility.md) before activating new fields.
+With the v2.2.0, v1.6.0 and v1.5.0 commits available locally, run
+`bash tools/qualification/version-skew.sh` for all three baselines. To select
+one release, pass its tag as the argument. Check both upgrade orders and
+rollback on the original database. Read [compatibility](compatibility.md) before activating new fields.
 
 CI separately checks Console workflows, SDK wire fixtures, the Rust
 authorization service, SQL adapters and deployment manifests. For actual
