@@ -12,7 +12,7 @@ import (
 
 // quotaUsagePolicy adapts provider-native semantics. Durable admission, dispatch,
 // terminal acknowledgement and uncertain recovery belong to pkg/accounting.
-func quotaUsagePolicy(binding QuotaBinding, proof *QuotaBoundsProof) accounting.UsagePolicy {
+func quotaUsagePolicy(binding QuotaBinding, proof *QuotaBoundsProof, request []byte) accounting.UsagePolicy {
 	binding = quotaCloneBinding(binding)
 	if proof != nil {
 		copy := *proof
@@ -43,6 +43,12 @@ func quotaUsagePolicy(binding QuotaBinding, proof *QuotaBoundsProof) accounting.
 		policy.Mode = accounting.AsyncBatch
 	case quotaProfileVoiceSeconds:
 		policy.NormalizeTerminal = quotaVoiceSecondsNative
+		policy.Partial = func(interim map[string]int64, _ int64) (observed, estimated map[string]int64) {
+			return quotaVoiceSecondsNative(interim), nil
+		}
+	}
+	if quotaTextProfile(binding.Profile) {
+		policy.Partial = quotaPartialUsage(binding, request)
 	}
 	if binding.Provider == modelapi.ProviderBusinessAICode {
 		policy.FallbackModelVersion = binding.ModelVersion

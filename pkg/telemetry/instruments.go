@@ -91,8 +91,8 @@ func newInstruments(m metric.Meter) *Instruments {
 		quotaDenials:           counter(MetricQuotaDenials, "{exchange}", "Managed exchanges refused by quota admission."),
 		quotaLeaseFinishFailed: counter(MetricQuotaLeaseFinishFailed, "{lease}", "Quota lease settlements that failed to finish, by bounded plane label."),
 		quotaBindingExposure:   counter(MetricQuotaBindingExposureChanges, "{change}", "Quota binding exposure state transitions (quarantined or using_full_provider_limits), by state and reason."),
-		quotaUnavailableErrors: counter(MetricQuotaUnavailableErrors, "{error}", "Quota admission or claim store failures surfaced as 503 QUOTA_UNAVAILABLE, by bounded error category."),
-		quotaAutoReconciled:    counter(MetricQuotaAutoReconciled, "{attempt}", "Unknown quota attempts automatically reconciled after their configured grace window, by reason."),
+		quotaUnavailableErrors: counter(MetricQuotaUnavailableErrors, "{error}", "Calls refused before dispatch because the quota store failed (503 QUOTA_UNAVAILABLE) or was busy (503 QUOTA_BUSY), by bounded error category."),
+		quotaAutoReconciled:    counter(MetricQuotaAutoReconciled, "{attempt}", "Unknown quota attempts settled by age, by reason."),
 		upstreamErrors:         counter(MetricUpstreamErrors, "{exchange}", "Managed exchanges that ended in an error or incomplete (upstream errors passed through included), by error.type."),
 		otlpIngest:             counter(MetricOTLPIngest, "{record}", "Records, data points and spans received over OTLP from harnesses, by signal, harness and outcome (recorded, duplicate, rejected, dropped, forwarded)."),
 		tagRejected:            counter(MetricTagRejected, "{tag}", "Record tags not stored, by reason (not_allowed, invalid, overflow)."),
@@ -258,11 +258,21 @@ type quotaInstruments struct {
 }
 
 // QuotaHealth is the operational health of QuotaPlex evidence and recovery
-// workers as of the latest pass.
+// workers as of their last complete scans.
 type QuotaHealth struct {
 	ExpiredProviderLimits   int64
 	ExpiringProviderLimits  int64
 	PendingRecoveryFailures int64
+	// Backlog is nil while it is unknown. That is not zero.
+	Backlog *QuotaBacklog
+}
+
+// QuotaBacklog is the reported usage of finished calls that is not booked yet.
+type QuotaBacklog struct {
+	Events int64
+	// OldestAge is meaningful only when OldestAgeKnown is true.
+	OldestAge      time.Duration
+	OldestAgeKnown bool
 }
 
 // RecordQuotaBindingExposureChange counts one quota binding exposure state
@@ -280,7 +290,7 @@ func (in *Instruments) RecordQuotaBindingExposureChange(ctx context.Context, sta
 }
 
 // RecordQuotaUnavailableError counts one quota admission/claim failure surfaced
-// as 503 QUOTA_UNAVAILABLE under a strictly bounded error category.
+// as 503 QUOTA_UNAVAILABLE or QUOTA_BUSY under a strictly bounded error category.
 func (in *Instruments) RecordQuotaUnavailableError(ctx context.Context, reason string) {
 	if in == nil {
 		return
@@ -408,8 +418,8 @@ func (in *Instruments) ObserveQuotaUnknown(snapshot func() (QuotaUnknown, bool))
 	})
 }
 
-// ObserveQuotaHealth sets the source of the provider_limits expiry and recovery
-// failure gauges and registers them once per instrument set.
+// ObserveQuotaHealth sets the source of the provider_limits expiry, recovery
+// failure and settlement backlog gauges and registers them once per instrument set.
 func (in *Instruments) ObserveQuotaHealth(snapshot func() (QuotaHealth, bool)) {
 	if in == nil || in.quota == nil || in.quota.meter == nil || snapshot == nil {
 		return
@@ -420,8 +430,10 @@ func (in *Instruments) ObserveQuotaHealth(snapshot func() (QuotaHealth, bool)) {
 		m := q.meter
 		expired, err1 := m.Int64ObservableGauge(MetricQuotaProviderLimitExpired, metric.WithUnit("{binding}"), metric.WithDescription("Configured provider_limits attestations that have expired."))
 		expiring, err2 := m.Int64ObservableGauge(MetricQuotaProviderLimitExpiring, metric.WithUnit("{binding}"), metric.WithDescription("Configured provider_limits attestations expiring within 7 days."))
-		failures, err3 := m.Int64ObservableGauge(MetricQuotaRecoveryPendingFailures, metric.WithUnit("{failure}"), metric.WithDescription("Pending quota recovery failures observed during the latest recovery pass."))
-		for _, err := range []error{err1, err2, err3} {
+		failures, err3 := m.Int64ObservableGauge(MetricQuotaRecoveryPendingFailures, metric.WithUnit("{failure}"), metric.WithDescription("Quota recovery work that has failed and is tried again, at the last complete recovery scan."))
+		backlog, err4 := m.Int64ObservableGauge(MetricQuotaSettlementBacklog, metric.WithUnit("{event}"), metric.WithDescription("Usage reports of finished calls that wait to be booked, at the last complete recovery scan. The calls still hold their budget and permits. Not reported before the first complete scan."))
+		backlogAge, err5 := m.Float64ObservableGauge(MetricQuotaSettlementOldestAge, metric.WithUnit("s"), metric.WithDescription("How long the oldest of them has waited. Not reported when none waits or when it is unknown."))
+		for _, err := range []error{err1, err2, err3, err4, err5} {
 			if err != nil {
 				return
 			}
@@ -438,8 +450,14 @@ func (in *Instruments) ObserveQuotaHealth(snapshot func() (QuotaHealth, bool)) {
 			o.ObserveInt64(expired, s.ExpiredProviderLimits)
 			o.ObserveInt64(expiring, s.ExpiringProviderLimits)
 			o.ObserveInt64(failures, s.PendingRecoveryFailures)
+			if s.Backlog != nil {
+				o.ObserveInt64(backlog, s.Backlog.Events)
+				if s.Backlog.Events > 0 && s.Backlog.OldestAgeKnown {
+					o.ObserveFloat64(backlogAge, s.Backlog.OldestAge.Seconds())
+				}
+			}
 			return nil
-		}, expired, expiring, failures)
+		}, expired, expiring, failures, backlog, backlogAge)
 	})
 }
 

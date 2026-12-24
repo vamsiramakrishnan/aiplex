@@ -36,9 +36,10 @@ scoped by provider/pool/target and expiry; native minimum throughput must be pro
 separately.
 
 Trusted accounting time is sampled after consistent transaction reads. Waiting
-behind another transaction cannot backdate a new rate decision or dispatch claim;
-actual clock rewind still fails closed. This does not eliminate cross-host clock
-skew or replace production clock monitoring.
+behind another transaction cannot backdate a new rate decision or dispatch claim.
+A replica whose clock is up to one second behind the last use of a rate decides
+without a refill, and the rate's time does not go back. A larger rewind still fails
+closed. This does not replace production clock monitoring.
 
 ## Operational invariants
 

@@ -2,11 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/registry/sqlstore"
 )
 
 func TestCommittedThresholdsParse(t *testing.T) {
@@ -117,5 +121,30 @@ func TestUnknownUsage(t *testing.T) {
 	priced.Cost.Basis = "price_table"
 	if unknownUsage(priced) == nil {
 		t.Error("a priced failed exchange passed")
+	}
+}
+
+// The quota command counts every call and compares the budget with those that ran.
+func TestQuotaLoadBalancesTheTenantBudget(t *testing.T) {
+	load := quotaLoad{rate: 200, duration: 50 * time.Millisecond, call: time.Millisecond, replicas: 2, users: 3}
+	for _, load.scheduler = range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "load.db")
+		open := func() (*sqlstore.Store, error) { return sqlstore.Open(t.Context(), sqlstore.DialectSQLite, path) }
+		var out strings.Builder
+		if err := load.run(t.Context(), open, &out); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), "ran               10 (100.0%)") {
+			t.Errorf("scheduler %v:\n%s", load.scheduler, out.String())
+		}
+	}
+}
+
+func TestQuotaLoadNeedsADatabase(t *testing.T) {
+	for _, database := range []string{"", "host=db password=hunter2"} {
+		t.Setenv(quotaDatabase, database)
+		if err := quota(nil, io.Discard); err == nil || !strings.Contains(err.Error(), quotaDatabase) || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%q: %v", database, err)
+		}
 	}
 }

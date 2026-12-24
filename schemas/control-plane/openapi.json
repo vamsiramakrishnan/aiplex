@@ -9607,6 +9607,13 @@
             ],
             "format": "int64"
           },
+          "estimated_requests": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
           "on_unknown_cost": {
             "type": "string"
           },
@@ -16302,6 +16309,10 @@
                 "unknown_attempts": {
                   "type": "integer"
                 },
+                "estimated_requests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
                 "remaining": {
                   "type": [
                     "null",
@@ -16363,6 +16374,10 @@
                       },
                       "unknown_attempts": {
                         "type": "integer"
+                      },
+                      "estimated_requests": {
+                        "type": "integer",
+                        "format": "int64"
                       },
                       "remaining": {
                         "type": [
@@ -16546,6 +16561,9 @@
           },
           "top_up_url": {
             "type": "string"
+          },
+          "unknown_incomplete": {
+            "type": "boolean"
           }
         },
         "title": "MeBudgetsResponse",

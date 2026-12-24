@@ -63,7 +63,11 @@ type Result struct {
 	// (an exact earlier answer): no provider ran. It counts as one request
 	// with zero provider consumption.
 	Cached bool
-	Err    error
+	// OutputText is the size in bytes of the generated text that arrived before
+	// an incomplete response ended. It is no usage report. It allows a receipt to
+	// estimate the consumption of a call that will not get one.
+	OutputText int64
+	Err        error
 }
 
 // Lease is prepared after authorization and payload validation. BeforeDispatch

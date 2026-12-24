@@ -543,7 +543,7 @@ func TestCompletionOfCallersQuotaAndUsageIDs(t *testing.T) {
 		{[]string{"agents", "user-scopes", "set", ""}, []string{principal}, "GET /api/v1/overview/subjects"},
 		{[]string{"quota", "loan", ""}, []string{"rec-loans"}, "GET /api/v1/quota/inventory"},
 		{[]string{"quota", "evidence", ""}, []string{"rec-terminal-work"}, "GET /api/v1/quota/inventory"},
-		{[]string{"quota", "inventory", ""}, []string{"loans", "terminal-work"}, ""},
+		{[]string{"quota", "inventory", ""}, []string{"loans", "terminal-work", "terminal-pending"}, ""},
 		{[]string{"usage", "get", ""}, []string{"ul_0123"}, "GET /api/v1/usage/records"},
 		{[]string{"native", "governance", "plan", ""}, []string{"bind-1"}, "GET /api/v1/iam/native/bindings/"},
 		{[]string{"llm", "providers", ""}, []string{"bedrock"}, ""},

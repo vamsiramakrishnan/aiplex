@@ -35,7 +35,7 @@ type Store struct {
 	db            *sql.DB
 	dialect       Dialect
 	nonceAttempts atomic.Uint64
-	admissions    quotaAdmissions
+	quotaLanes    quotaLanes
 }
 
 var (
@@ -188,8 +188,14 @@ func (s *Store) Close() error {
 // ModuleResources returns the SQL-backed resources.Store adapter.
 func (s *Store) ModuleResources() resources.Store { return &resourceAdapter{s: s} }
 
-// QuotaStore returns the SQL-backed ACID quotaplex.Store adapter.
-func (s *Store) QuotaStore() quotaplex.Store { return &quotaAdapter{s: s} }
+// QuotaStore returns the SQL-backed ACID quotaplex.Store. Every adapter of one
+// Store shares its transition lanes.
+func (s *Store) QuotaStore() quotaplex.Store {
+	if s.dialect == DialectPostgres {
+		return postgresQuota{db: s.db, lanes: &s.quotaLanes}
+	}
+	return sqliteQuota{db: s.db}
+}
 
 // UsageLedger returns the SQL-backed usageledger.Store (+ CostBackfiller).
 func (s *Store) UsageLedger(retention time.Duration) usageledger.Store {
@@ -244,10 +250,7 @@ func RebindForDialect(dialect Dialect, query string) string {
 }
 
 func (s *Store) withWriteTx(ctx context.Context, serializable bool, fn func(*sql.Tx) error) error {
-	return s.writeTxAttempts(ctx, serializable, 5, nil, fn)
-}
-
-func (s *Store) writeTxAttempts(ctx context.Context, serializable bool, maxAttempts int, wait func(context.Context, int) error, fn func(*sql.Tx) error) error {
+	const maxAttempts = 5
 	opts := &sql.TxOptions{}
 	if serializable && s.dialect == DialectPostgres {
 		opts.Isolation = sql.LevelSerializable
@@ -260,11 +263,6 @@ func (s *Store) writeTxAttempts(ctx context.Context, serializable bool, maxAttem
 		err = runWriteTx(tx, fn)
 		if attempt == maxAttempts || s.dialect != DialectPostgres || !isRetryablePGError(err) {
 			return err
-		}
-		if wait != nil {
-			if err := wait(ctx, attempt); err != nil {
-				return err
-			}
 		}
 	}
 }

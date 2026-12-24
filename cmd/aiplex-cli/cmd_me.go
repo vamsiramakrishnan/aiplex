@@ -375,6 +375,14 @@ func renderMeBudgets(out io.Writer, resp *aiplex.MeBudgetsResponse) {
 		}
 		spTable(out, []string{"ID", "CATEGORY", "UNIT", "LIMIT", "SPENT", "HELD", "REMAINING", "TOP-UPS", "REQUESTABLE"}, rows)
 	}
+	for _, b := range resp.Budgets {
+		if b.EstimatedRequests > 0 {
+			_, _ = fmt.Fprintf(out, "%s: %d request(s) ended without a usage report; spent includes an estimate for them.\n", b.ID, b.EstimatedRequests)
+		}
+	}
+	if resp.UnknownIncomplete {
+		_, _ = fmt.Fprintln(out, "Not every open request could be read: the unknown amounts are lower bounds.")
+	}
 	if resp.TopUpURL != "" {
 		_, _ = fmt.Fprintf(out, "Top-up URL: %s\n", resp.TopUpURL)
 	}

@@ -127,7 +127,8 @@ func (r *Run) Abort() error {
 }
 
 // Close is deferred by a transport. The supplied result may retain a known
-// status/error, but cannot assert completion: a normal completion uses Finish.
+// status, error and size of the received text, but cannot assert completion: a
+// normal completion uses Finish.
 func (r *Run) Close(incomplete Result) error {
 	if r == nil {
 		return nil
@@ -148,7 +149,7 @@ func (r *Run) Close(incomplete Result) error {
 	}
 	// Cleanup cannot manufacture finality or change the disposition of work
 	// whose transport never reached Finish.
-	result := Result{StatusCode: incomplete.StatusCode, Err: incomplete.Err,
+	result := Result{StatusCode: incomplete.StatusCode, Err: incomplete.Err, OutputText: incomplete.OutputText,
 		Evidence: ResultEvidence{Dispatch: DispatchPossible, Protocol: ProtocolIncomplete}}
 	return r.lease.Finish(ctx, result)
 }

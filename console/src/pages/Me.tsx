@@ -487,10 +487,15 @@ export default function Me() {
               ) : budgets.length === 0 ? (
                 <EmptyState>No personal or team budgets currently apply to your principal.</EmptyState>
               ) : (
-                <div className="grid gap-4 lg:grid-cols-2">
-                  {budgets.map((b) => (
-                    <BudgetMeterCard key={b.id} budget={b} onRequestTopUp={() => openTopUpForBudget(b)} />
-                  ))}
+                <div className="space-y-4">
+                  {budgetsQuery.data.unknown_incomplete && (
+                    <Notice tone="unknown">Not every unresolved request could be read. More may be held by unresolved requests than shown here.</Notice>
+                  )}
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    {budgets.map((b) => (
+                      <BudgetMeterCard key={b.id} budget={b} onRequestTopUp={() => openTopUpForBudget(b)} />
+                    ))}
+                  </div>
                 </div>
               )}
             </Section>
@@ -720,7 +725,14 @@ function BudgetMeterCard({ budget: b, onRequestTopUp }: { budget: MeBudget; onRe
         </div>
         <div>
           <dt className="text-muted">Spent</dt>
-          <dd className="font-mono text-fg">{formatBudgetAmount(b.spent, b.unit, b.currency)}</dd>
+          <dd className="font-mono text-fg">
+            {formatBudgetAmount(b.spent, b.unit, b.currency)}
+            {(b.estimated_requests ?? 0) > 0 && (
+              <span className="block text-xs text-muted" title="These requests ended without a usage report, for example because they were cancelled.">
+                {b.estimated_requests} estimated {b.estimated_requests === 1 ? 'request' : 'requests'}
+              </span>
+            )}
+          </dd>
         </div>
         <div>
           <dt className="text-muted">Held</dt>

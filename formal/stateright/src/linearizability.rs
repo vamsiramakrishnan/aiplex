@@ -982,7 +982,7 @@ mod tests {
     }
 
     #[test]
-    fn verify_checked_in_memory_and_sqlite_linearizability_histories() {
+    fn verify_checked_in_linearizability_histories() {
         let mem_jsonl = include_str!("../traces/linearizability_memory.jsonl");
         let mem_report = verify_linearizability_jsonl(mem_jsonl)
             .expect("memoryStore linearizability history must be linearizable");
@@ -992,5 +992,10 @@ mod tests {
         let sqlite_report = verify_linearizability_jsonl(sqlite_jsonl)
             .expect("sqlstore SQLite linearizability history must be linearizable");
         assert!(sqlite_report.total_operations >= 10);
+
+        let postgres_jsonl = include_str!("../traces/linearizability_postgres.jsonl");
+        let postgres_report = verify_linearizability_jsonl(postgres_jsonl)
+            .expect("sqlstore PostgreSQL linearizability history must be linearizable");
+        assert!(postgres_report.total_operations >= 10);
     }
 }

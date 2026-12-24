@@ -38,8 +38,8 @@ The API reads its configuration from environment variables when it starts (`inte
 | `AIPLEX_IDENTITY_PROVIDERS_FILE` | empty | Mounted identity provider configuration |
 | `AIPLEX_CONNECTIONS_FILE` | empty | Connected module providers and connections |
 | `AIPLEX_QUOTA_FILE` | empty | Operator quota configuration |
-| `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` | `0` (disabled) | Optional grace period (`1m`..`720h`) after which `client_disconnected` unknown quota attempts auto-settle from observed lower-bound usage during recovery sweeps. |
-| `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` | `0` (disabled) | Optional grace period (`1m`..`720h`) after which aged unknown quota attempts auto-reconcile (excluding `batch_results_pending`, `model_version_mismatch`, `model_version_changed`, and pending terminal work). |
+| `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` | `0` (disabled) | `1m` to `720h`. Calls whose client disconnected before the final usage report are settled after this time, with what the provider reported or an estimate. The settlement is final, so use more than the longest call takes. See [calls without a final usage report](/docs/library/quotaplex-integration#calls-without-a-final-usage-report). |
+| `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` | `0` (disabled) | `1m` to `720h`. The same for every call whose outcome is unknown, also after a client disconnected if this time is the shorter one. Batches that wait for results and calls answered by another model than the admitted one are not settled by age. |
 
 ## Identity
 

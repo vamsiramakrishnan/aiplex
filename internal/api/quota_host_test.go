@@ -6,10 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
@@ -540,6 +542,37 @@ func TestQuotaHostOwnsAdmittedBodyAcrossExposureReproof(t *testing.T) {
 	if err != nil || info.Decision.State != "settled" || info.Demand.Bounds["output_tokens"] != 3 {
 		t.Fatal("mutation changed admitted accounting", info, err)
 	}
+}
+
+// A dispatched call can wait minutes for its provider. What the host keeps for it, such
+// as the way to quarantine its binding, must not hold the plan with the request's body.
+func TestDispatchedCallLetsGoOfItsPlan(t *testing.T) {
+	now := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	host, err := NewQuotaHost(t.Context(), quotaHostTestConfig(now), quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var planned weak.Pointer[[1 << 16]byte]
+	lease, err := func() (execution.Lease, error) {
+		r, in := quotaHostTestInvocation(quotaHostTestIdentity(t, now, nil), "plan", `{"contents":[]}`)
+		held := new([1 << 16]byte)
+		planned = weak.Make(held)
+		in.Reauthorize = func(context.Context) error { held[0]++; return nil }
+		return host.Prepare(r.Context(), r, in)
+	}()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GC(); planned.Value() == nil {
+		t.Fatal("the checks before the dispatch have lost their plan")
+	}
+	if err := lease.BeforeDispatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GC(); planned.Value() != nil {
+		t.Error("a dispatched call still holds its plan")
+	}
+	runtime.KeepAlive(lease)
 }
 
 func TestQuotaHostRejectsBindingLimitsAsExposureAuthority(t *testing.T) {

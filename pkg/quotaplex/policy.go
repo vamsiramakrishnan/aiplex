@@ -277,8 +277,8 @@ func decodeAndValidateAccounts(input Policy) (Policy, map[string]Account, error)
 	if input.Version != Version || policyText(input.TenantID, false) != nil || policyText(input.ID, false) != nil || input.Revision == 0 || input.EffectiveAt.IsZero() || (!input.ExpiresAt.IsZero() && !input.ExpiresAt.After(input.EffectiveAt)) {
 		return Policy{}, nil, fmt.Errorf("versioned tenant policy and valid effective interval required")
 	}
-	if input.TenantID == organizationNamespace {
-		return Policy{}, nil, fmt.Errorf("reserved organization allocation namespace")
+	if reservedNamespace(input.TenantID) {
+		return Policy{}, nil, fmt.Errorf("tenant ID is reserved for records that belong to no tenant")
 	}
 	if p := input.Organization; p != nil {
 		if err := p.validate(); err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -108,10 +109,14 @@ type AdministrationPage struct {
 	NextAfterID string    `json:"next_after_id,omitempty"`
 	Done        bool      `json:"done"`
 	AsOf        time.Time `json:"as_of"`
-	// OlderThan and Unknown are set only by InventoryUnknown. Unknown
-	// summarizes the records of this page, not the whole tenant.
+	// The other fields are set only by InventoryOpen. Unknown summarizes the
+	// records of this page, not the whole tenant.
+	State     string           `json:"state,omitempty"`
 	OlderThan string           `json:"older_than,omitempty"`
 	Unknown   *UnknownExposure `json:"unknown,omitempty"`
+	// Unaudited is set until the first audit after an upgrade has looked for open
+	// attempts of the earlier release. Some may be missing here until then.
+	Unaudited bool `json:"unaudited,omitempty"`
 }
 
 // Inventory exposes only explicitly selected administration kinds. Its caller
@@ -120,7 +125,11 @@ func (e *Engine) Inventory(ctx context.Context, tenant, kind, after string, limi
 	if err := e.checkTenant(tenant); err != nil {
 		return AdministrationPage{}, err
 	}
-	kinds := map[string]string{"budgets": budgetKind, "loans": loanKind, "attempts": attemptKind, "reconciliations": reconciliationPlanKind, "audit": administrationKind, "terminal-work": terminalWorkKind, "schedulers": schedulerHeadKind, "scheduled-jobs": schedulerJobKind}
+	kinds := map[string]string{
+		"budgets": budgetKind, "loans": loanKind, "attempts": attemptKind, "reconciliations": reconciliationPlanKind, "audit": administrationKind,
+		"terminal-work": terminalWorkKind, "terminal-pending": terminalPendingKind, // every settlement, and those that still wait
+		"schedulers": schedulerHeadKind, "scheduled-jobs": schedulerJobKind,
+	}
 	storageKind, ok := kinds[kind]
 	if !ok || limit < 1 || limit > 64 {
 		return AdministrationPage{}, fmt.Errorf("supported inventory and limit in [1,64] required")
@@ -141,84 +150,108 @@ func (e *Engine) Inventory(ctx context.Context, tenant, kind, after string, limi
 	return out, err
 }
 
-// InventoryUnknown pages through attempts and returns those in the unknown
-// state that were dispatched at least olderThan before now (0 selects all of
-// them), with a summary of their count, oldest dispatch time and exposure.
-// An unknown attempt without a valid dispatch time is always included, since
-// its age cannot be shown to be younger. A record that cannot be decoded is
-// returned and counted as unreadable rather than skipped. Paging is over
-// scanned records, so a page may hold no matches and still not be done.
+// InventoryUnknown is InventoryOpen for the attempts in the unknown state.
 func (e *Engine) InventoryUnknown(ctx context.Context, tenant string, olderThan time.Duration, after string, limit int) (AdministrationPage, error) {
+	return e.InventoryOpen(ctx, tenant, "unknown", olderThan, after, limit)
+}
+
+// openStates are the states in which an attempt holds budget and permits.
+var openStates = []string{"admitted", "dispatching", "unknown"}
+
+// InventoryOpen pages through the attempts that still hold budget or permits and
+// returns those in the given state that entered it, or for unknown ones were
+// dispatched, at least olderThan before now (0 selects all of them). An attempt
+// without a valid time is always included, since its age cannot be shown to be
+// younger, and so is one that cannot be decoded. For the unknown state the page
+// comes with a summary of count, oldest dispatch time and exposure. Paging is over
+// scanned records, so a page may hold no matches and still not be done.
+func (e *Engine) InventoryOpen(ctx context.Context, tenant, state string, olderThan time.Duration, after string, limit int) (AdministrationPage, error) {
 	if err := e.checkTenant(tenant); err != nil {
 		return AdministrationPage{}, err
 	}
-	if olderThan < 0 || limit < 1 || limit > 64 {
-		return AdministrationPage{}, fmt.Errorf("nonnegative older_than and limit in [1,64] required")
+	if !slices.Contains(openStates, state) || olderThan < 0 || limit < 1 || limit > 64 {
+		return AdministrationPage{}, fmt.Errorf("one of the states %v, nonnegative older_than and limit in [1,64] required", openStates)
 	}
 	now := e.clock().UTC()
 	if !validAccountingTime(now) {
 		return AdministrationPage{}, fmt.Errorf("valid quota clock required")
 	}
+	page, err := e.openAttempts(ctx, tenant, after, limit)
+	if err != nil {
+		return AdministrationPage{}, err
+	}
+	out := AdministrationPage{Kind: "attempts", AsOf: now, State: state, OlderThan: olderThan.String(), Records: []Record{}, Done: page.done, Unaudited: !page.audited}
+	if len(page.attempts) > 0 {
+		out.NextAfterID = page.next
+	}
+	if state == "unknown" {
+		out.Unknown = newUnknownExposure(now)
+		out.Unknown.Unaudited = !page.audited
+	}
 	cutoff := now.Add(-olderThan)
-	out := AdministrationPage{Kind: "attempts", AsOf: now, Records: []Record{}, OlderThan: olderThan.String()}
-	err := e.store.View(ctx, tenant, func(tx Tx) error {
-		out.Records, out.Unknown = []Record{}, newUnknownExposure(now)
-		records, err := tx.Scan(attemptKind, after, limit)
-		if err != nil {
-			return err
+	for i := range page.attempts {
+		attempt := &page.attempts[i]
+		record := Record{Kind: attemptKind, ID: attempt.id, Value: attempt.raw}
+		if attempt.stale() {
+			continue
 		}
-		out.Done = len(records) < limit
-		out.NextAfterID = ""
-		if len(records) > 0 {
-			out.NextAfterID = records[len(records)-1].ID
-		}
-		for _, record := range records {
-			var attempt attemptRecord
-			if err := DecodeStoreValue(record.Value, &attempt); err != nil || attempt.Demand.AttemptID != record.ID || attempt.Decision.TenantID != tenant {
+		if attempt.err != nil {
+			if out.Unknown != nil {
 				out.Unknown.Unreadable++
-				out.Records = append(out.Records, record)
-				continue
 			}
-			if attempt.Decision.State != "unknown" {
-				continue
-			}
-			if validAccountingTime(attempt.DispatchAt) && attempt.DispatchAt.After(cutoff) {
-				continue
-			}
-			out.Unknown.addAttempt(attempt)
 			out.Records = append(out.Records, record)
+			continue
 		}
-		return nil
-	})
-	return out, err
+		since := attempt.DispatchAt
+		if state == "admitted" {
+			since = attempt.AdmittedAt
+		}
+		if attempt.Decision.State != state || (validAccountingTime(since) && since.After(cutoff)) {
+			continue
+		}
+		if out.Unknown != nil {
+			out.Unknown.addAttempt(attempt.attemptRecord)
+		}
+		out.Records = append(out.Records, record)
+	}
+	return out, nil
 }
 
 var errAdministrationReplay = errors.New("administration operation replay")
 
+// administrationStore adds the checks and the audit record of an administrator's
+// operation to the transition that carries it out, so that they commit together.
 type administrationStore struct {
-	base   Store
-	before func(Tx) error
-	after  func(Tx) error
+	base          Store
+	records       []Key // what before and after use
+	before, after func(Tx) error
+}
+
+var _ KeyedStore = administrationStore{}
+
+func (s administrationStore) audited(fn func(Tx) error) func(Tx) error {
+	return func(tx Tx) error {
+		if err := s.before(tx); err != nil {
+			return err
+		}
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return s.after(tx)
+	}
 }
 
 func (s administrationStore) View(ctx context.Context, tenant string, fn func(Tx) error) error {
 	return s.base.View(ctx, tenant, fn)
 }
+
 func (s administrationStore) Update(ctx context.Context, tenant string, fn func(Tx) error) error {
-	return s.base.Update(ctx, tenant, func(tx Tx) error {
-		if s.before != nil {
-			if err := s.before(tx); err != nil {
-				return err
-			}
-		}
-		if err := fn(tx); err != nil {
-			return err
-		}
-		if s.after != nil {
-			return s.after(tx)
-		}
-		return nil
-	})
+	return s.base.Update(ctx, tenant, s.audited(fn))
+}
+
+func (s administrationStore) UpdateKeys(ctx context.Context, tenant string, footprint Footprint, fn func(Tx) error) error {
+	footprint.Own = slices.Concat(footprint.Own, s.records)
+	return updateKeys(ctx, s.base, tenant, footprint, s.audited(fn))
 }
 
 func (e *Engine) auditedLoan(ctx context.Context, tenant, action, id string, input any, admin Administrator) (LoanInfo, error) {
@@ -237,7 +270,8 @@ func (e *Engine) auditedLoan(ctx context.Context, tenant, action, id string, inp
 	var result LoanInfo
 	copy := *e
 	copy.clock = func() time.Time { return now }
-	copy.store = administrationStore{base: e.store, before: func(tx Tx) error {
+	records := []Key{{Kind: administrationKind, ID: operationID}, {Kind: loanKind, ID: id}}
+	copy.store = administrationStore{base: e.store, records: records, before: func(tx Tx) error {
 		var previous AdministrationRecord
 		if err := tx.Get(administrationKind, operationID, &previous); err == nil {
 			if previous.InputDigest != digest || previous.Action != action || previous.ResourceID != id {

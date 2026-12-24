@@ -164,6 +164,8 @@ func serveAndDrain(ctx context.Context, cfg *config.Config, app *server, opts Ru
 		addr = ln.Addr().String()
 	}
 
+	requests, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	srv := &http.Server{
 		TLSConfig:         tlsConfig,
 		Addr:              addr,
@@ -171,6 +173,13 @@ func serveAndDrain(ctx context.Context, cfg *config.Config, app *server, opts Ru
 		ReadHeaderTimeout: cfg.EffectiveReadHeaderTimeout(),
 		IdleTimeout:       cfg.EffectiveIdleTimeout(),
 		MaxHeaderBytes:    cfg.EffectiveMaxHeaderBytes(),
+		BaseContext:       func(net.Listener) context.Context { return requests },
+	}
+	// Close does not know about WebSocket connections. Their handlers end with the
+	// context of the request.
+	cutOff := func() {
+		cancelRequests()
+		_ = srv.Close()
 	}
 
 	errCh := make(chan error, 1)
@@ -199,10 +208,15 @@ func serveAndDrain(ctx context.Context, cfg *config.Config, app *server, opts Ru
 	if opts.DrainTimeout > 0 {
 		drainBudget = opts.DrainTimeout
 	}
-	return drainAndShutdown(srv, app.drain, drainBudget, opts.ForceClose)
+	return drainAndShutdown(srv, app.drain, drainBudget, opts.ForceClose, cutOff)
 }
 
-func drainAndShutdown(srv *http.Server, drain *api.DrainGate, budget time.Duration, forceClose <-chan struct{}) error {
+// cutOffGrace is the time that calls have to book what they know after they were
+// cut off. Drain time, this grace and the shutdown of the modules have to fit into
+// the termination grace period of a pod.
+const cutOffGrace = 5 * time.Second
+
+func drainAndShutdown(srv *http.Server, drain *api.DrainGate, budget time.Duration, forceClose <-chan struct{}, cutOff func()) error {
 	start := time.Now()
 	drain.StartDraining()
 	log.Info().
@@ -217,7 +231,12 @@ func drainAndShutdown(srv *http.Server, drain *api.DrainGate, budget time.Durati
 			Int("open_attempts", open).
 			Dur("drain_timeout", budget).
 			Msg("drain did not complete cleanly; forcing server close")
-		_ = srv.Close()
+		cutOff()
+		// If the process ended now, the budget of these calls would stay held until
+		// another replica finds them.
+		if unfinished, err := drain.Wait(cutOffGrace, nil); err != nil {
+			log.Error().Int("open_attempts", unfinished).Dur("waited", cutOffGrace).Msg("metered attempts did not end after the server was closed; their usage is not booked")
+		}
 		return fmt.Errorf("%w: %d metered attempt(s) still open", drainErr, open)
 	}
 
@@ -235,7 +254,7 @@ func drainAndShutdown(srv *http.Server, drain *api.DrainGate, budget time.Durati
 			select {
 			case <-forceClose:
 				forced.Store(true)
-				_ = srv.Close()
+				cutOff()
 			case <-shutdownDone:
 			}
 		}()
@@ -256,7 +275,7 @@ func drainAndShutdown(srv *http.Server, drain *api.DrainGate, budget time.Durati
 			Int("open_attempts", rem).
 			Dur("drain_timeout", budget).
 			Msg("http shutdown did not complete cleanly; forcing server close")
-		_ = srv.Close()
+		cutOff()
 		return fmt.Errorf("http shutdown failed with %d metered attempt(s) still open: %w", rem, err)
 	}
 	log.Info().

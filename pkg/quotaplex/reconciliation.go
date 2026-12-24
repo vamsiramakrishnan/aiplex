@@ -200,9 +200,11 @@ func (e *Engine) ApplyReconciliation(ctx context.Context, tenant, id, digest str
 		return ReconciliationReceipt{}, fmt.Errorf("valid reconciliation clock required")
 	}
 	var receipt ReconciliationReceipt
+	auditID := quotaHash("reconciliation-apply", id)
+	records := []Key{{Kind: reconciliationPlanKind, ID: id}, {Kind: reconciliationReceiptKind, ID: id}, {Kind: administrationKind, ID: auditID}}
 	copy := *e
 	copy.clock = func() time.Time { return now }
-	copy.store = administrationStore{base: e.store, before: func(tx Tx) error {
+	copy.store = administrationStore{base: e.store, records: records, before: func(tx Tx) error {
 		var stored ReconciliationPlan
 		if err := tx.Get(reconciliationPlanKind, id, &stored); err != nil {
 			return err
@@ -245,7 +247,6 @@ func (e *Engine) ApplyReconciliation(ctx context.Context, tenant, id, digest str
 		if err != nil {
 			return err
 		}
-		auditID := quotaHash("reconciliation-apply", id)
 		if err = tx.Create(administrationKind, auditID, AdministrationRecord{ID: auditID, Action: "reconciliation-apply", ResourceID: plan.AttemptID, Administrator: approver, At: now, InputDigest: digest, Result: raw}); err != nil {
 			return err
 		}
@@ -255,34 +256,16 @@ func (e *Engine) ApplyReconciliation(ctx context.Context, tenant, id, digest str
 		} else if err != nil {
 			return err
 		}
-		var original terminalEvidenceRecord
-		var work terminalWorkRecord
-		if err = tx.Get(terminalEvidenceKind, canonical.EventID, &original); err != nil {
+		job, err := readTerminalJob(tx, canonical.EventID)
+		if err != nil {
 			return err
 		}
-		if err = tx.Get(terminalWorkKind, canonical.EventID, &work); err != nil {
-			return err
-		}
-		if err = validateTerminalRecords(canonical.EventID, original, work); err != nil {
-			return err
-		}
-		if original.Digest != plan.OriginalEvidenceDigest {
+		if job.evidence.Digest != plan.OriginalEvidenceDigest {
 			return ErrConflict
 		}
-		work.Ack.Status = UsageSettled
-		work.Ack.ResolutionID = id
-		work.Ack.SettledAt = now
-		work.Ack.NextAttemptAt = time.Time{}
-		work.Ack.LastErrorCode = ""
-		work.Ack.Decision = &settled.Decision
-		work.LeaseOwner = ""
-		work.LeaseUntil = time.Time{}
-		if err = tx.Put(terminalWorkKind, canonical.EventID, work); err != nil {
-			return err
-		}
-		return tx.Delete(terminalPendingKind, canonical.EventID)
+		return job.resolve(tx, settled.Decision, id, now)
 	}}
-	_, err = copy.settle(ctx, plan.Settlement, plan.OriginalEvidenceDigest)
+	_, err = copy.settle(ctx, plan.Settlement, settlementTerms{reviewedDigest: plan.OriginalEvidenceDigest})
 	if errors.Is(err, errAdministrationReplay) {
 		return receipt, nil
 	}

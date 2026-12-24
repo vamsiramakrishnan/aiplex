@@ -249,6 +249,8 @@ const (
 	MetricQuotaProviderLimitExpired    = "aiplex.quota.provider_limit.expired"
 	MetricQuotaProviderLimitExpiring   = "aiplex.quota.provider_limit.expiring_soon"
 	MetricQuotaRecoveryPendingFailures = "aiplex.quota.recovery.pending_failures"
+	MetricQuotaSettlementBacklog       = "aiplex.quota.settlement.backlog"
+	MetricQuotaSettlementOldestAge     = "aiplex.quota.settlement.oldest_age"
 	MetricQuotaUnavailableErrors       = "aiplex.quota.unavailable_errors"
 	MetricQuotaAutoReconciled          = "aiplex.quota.auto_reconciled"
 )

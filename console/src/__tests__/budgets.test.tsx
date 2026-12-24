@@ -133,11 +133,13 @@ describe('Budgets tab', () => {
 
   it('says beside the used amount when requests of unknown cost are in the window, and that none is 0', async () => {
     vi.mocked(api.listBudgets).mockResolvedValue([team, { ...team, id: 'b', spec: { ...team.spec, id: 'b' } }])
-    vi.mocked(api.getBudgetStatus).mockImplementation(async (id) => status({ id, unknown_cost_requests: id === 'b' ? 0 : 3 }))
+    vi.mocked(api.getBudgetStatus).mockImplementation(async (id) => status({ id, unknown_cost_requests: id === 'b' ? 0 : 3, estimated_requests: id === 'b' ? 0 : 2 }))
     show()
     await screen.findAllByText('USD 12.50')
     expect(await within(row('team-a')).findByText(/3 requests of unknown cost in this window; their cost is not in this amount/)).toBeInTheDocument()
     expect(await within(row('b')).findByText('0 requests of unknown cost.')).toBeInTheDocument()
+    expect(within(row('team-a')).getByText(/2 requests ended without a usage report; this amount includes an estimate for them/)).toBeInTheDocument()
+    expect(within(row('b')).queryByText(/ended without a usage report/)).not.toBeInTheDocument()
   })
 
   it('treats null lists like missing ones and an empty list as none', async () => {

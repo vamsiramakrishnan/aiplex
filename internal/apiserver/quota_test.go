@@ -3,7 +3,6 @@ package apiserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -18,32 +17,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
-
-type partialQuotaRecovery struct{ after []string }
-
-func (p *partialQuotaRecovery) RunOnce(_ context.Context, page quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error) {
-	p.after = append(p.after, page.AfterID)
-	return quotaplex.RecoveryReport{Scanned: 1, NextAfterID: "progress"}, context.DeadlineExceeded
-}
-func (*partialQuotaRecovery) RecoverAttempts(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error) {
-	return quotaplex.RecoveryReport{Done: true}, nil
-}
-func (*partialQuotaRecovery) ReconcileLoans(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error) {
-	return quotaplex.RecoveryReport{}, errors.New("no scan progress")
-}
-
-func TestQuotaWorkerRetainsPartialProgressWithoutStarvingLaterRecords(t *testing.T) {
-	fake := &partialQuotaRecovery{}
-	m := &quotaRuntime{workers: []quotaWorker{{tenant: "tenant", recovery: fake, cursors: [4]string{"start", "previous-attempt", "previous-loan"}}}}
-	m.pass(context.Background())
-	m.pass(context.Background())
-	if len(fake.after) != 2 || fake.after[0] != "start" || fake.after[1] != "progress" {
-		t.Fatal("bounded failure discarded recovery checkpoint", fake.after)
-	}
-	if m.workers[0].cursors[1] != "" || m.workers[0].cursors[2] != "previous-loan" {
-		t.Fatal("independent cursors were lost", m.workers[0].cursors)
-	}
-}
 
 func TestQuotaWorkerReportsVersionFailuresWithoutProviderOrIdentityData(t *testing.T) {
 	ctx := t.Context()
@@ -83,13 +56,22 @@ func TestQuotaWorkerReportsVersionFailuresWithoutProviderOrIdentityData(t *testi
 	line := buf.String()
 	if strings.Contains(line, "private-") || strings.Contains(line, "human") ||
 		!strings.Contains(line, `"model_version_mismatch":1`) || !strings.Contains(line, `"model_version_missing":1`) ||
-		!strings.Contains(line, "aiplex quota inventory terminal-work") || !strings.Contains(line, "do not replay") {
+		!strings.Contains(line, "aiplex quota inventory terminal-pending") || !strings.Contains(line, "do not replay") {
 		t.Fatalf("unsafe or incomplete recovery warning: %s", line)
 	}
 	for _, id := range []string{"private-first", "private-second"} {
 		if ack, err := engine.GetUsageAcknowledgement(ctx, "tenant", id+"-event"); err != nil || ack.Status != quotaplex.UsagePending {
 			t.Fatalf("pending evidence changed: %+v %v", ack, err)
 		}
+	}
+	// The next pass is too early to try the events again. They have still failed.
+	buf.Reset()
+	m.pass(ctx)
+	if health, _ := m.healthMetrics(); health.PendingRecoveryFailures != 2 || health.Backlog == nil || health.Backlog.Events != 2 {
+		t.Fatalf("failures disappear between two attempts: %+v", health)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("an unchanged failure was logged again: %s", buf)
 	}
 }
 
@@ -316,8 +298,4 @@ func TestCanonicalFirestoreEnvironmentIsUsedByQuotaStorage(t *testing.T) {
 	if project, db = firestoreConfiguration(&config.Config{GCPProject: "canonical-project", FirestoreDB: "(default)"}); project != "canonical-project" || db != "(default)" {
 		t.Fatal("canonical default was overridden", project, db)
 	}
-}
-
-func (*partialQuotaRecovery) ReconcileOrganizationAllocations(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error) {
-	return quotaplex.RecoveryReport{Done: true}, nil
 }

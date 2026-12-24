@@ -114,13 +114,19 @@ function membersDetail(m: BudgetSpec['members']) {
   return rows.length ? <ul className="space-y-0.5">{rows}</ul> : <span>none</span>
 }
 
-function usedLine(s: BudgetStatus, unit: string | undefined) {
+function unpricedLine(s: BudgetStatus, unit: string | undefined) {
   // Only a cost budget has a count of requests it could not price. Absent on a cost budget is unknown, not 0.
   if (unit !== 'cost') return null
   const n = s.unknown_cost_requests
   if (typeof n !== 'number') return <span className="block text-xs text-muted">Requests of unknown cost: unknown. The amount used may be understated.</span>
   if (n === 0) return <span className="block text-xs text-muted">0 requests of unknown cost.</span>
   return <span className="block text-xs font-medium">{n} request{n === 1 ? '' : 's'} of unknown cost in this window; their cost is not in this amount.</span>
+}
+
+function estimatedLine(s: BudgetStatus) {
+  const n = s.estimated_requests
+  if (typeof n !== 'number' || n === 0) return null
+  return <span className="block text-xs text-muted">{n} request{n === 1 ? '' : 's'} ended without a usage report; this amount includes an estimate for {n === 1 ? 'it' : 'them'}.</span>
 }
 
 /**
@@ -301,7 +307,8 @@ function StatusCells({ record }: { record: BudgetRecord }) {
     <Td numeric>
       <span>{amountText(s.spent, unit, currency)}</span>
       {s.over_limit === true && <span className="mt-1 block"><StatusBadge status="over the limit" tone="denied" /></span>}
-      {usedLine(s, unit)}
+      {unpricedLine(s, unit)}
+      {estimatedLine(s)}
       {record.spec.include_tool_calls === true && <span className="block text-xs text-muted">includes tool calls</span>}
       {q.isError && <Notice tone="denied" role="alert" className="mt-1 text-left text-xs">The latest refresh of this status failed ({msg(q.error)}). Shown from the last successful refresh at {formatTime(new Date(q.dataUpdatedAt).toISOString())}.</Notice>}
     </Td>

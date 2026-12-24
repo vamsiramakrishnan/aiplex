@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -151,6 +152,7 @@ func TestRecoveryReportsUncomputableExposureAsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	auditOpenAttempts(t, worker)
 	report, err := worker.RecoverAttempts(ctx, RecoveryPage{TenantID: "tenant", Limit: 16})
 	if err != nil {
 		t.Fatal(err)
@@ -258,10 +260,30 @@ func TestInventoryOlderThanFiltersUnknownAttempts(t *testing.T) {
 	if err != nil || len(none.Records) != 0 || none.Unknown.Attempts != 0 || none.Unknown.OldestDispatchAt != nil {
 		t.Fatal(len(none.Records), err)
 	}
-	// Paging continues after the last scanned record, matched or not.
-	first, err := engine.InventoryUnknown(ctx, "tenant", time.Hour, "", 1)
-	if err != nil || first.Done || first.NextAfterID != "admitted" || len(first.Records) != 0 {
-		t.Fatal(first.Done, first.NextAfterID, len(first.Records), err)
+	admitted, err := engine.InventoryOpen(ctx, "tenant", "admitted", 0, "", 20)
+	if err != nil || len(admitted.Records) != 1 || admitted.Records[0].ID != "admitted" || admitted.Unknown != nil || admitted.State != "admitted" {
+		t.Fatalf("%+v %v", admitted, err)
+	}
+	for _, state := range []string{"", "settled", "aborted"} {
+		if _, err := engine.InventoryOpen(ctx, "tenant", state, 0, "", 20); err == nil {
+			t.Fatalf("attempts in state %q hold nothing and are not listed", state)
+		}
+	}
+	// Paging continues after the last scanned entry, matched or not.
+	var matched []string
+	pages, after := 0, ""
+	for done := false; !done; pages++ {
+		page, err := engine.InventoryUnknown(ctx, "tenant", time.Hour, after, 1)
+		if err != nil || pages > 4 {
+			t.Fatal(pages, err)
+		}
+		for _, record := range page.Records {
+			matched = append(matched, record.ID)
+		}
+		done, after = page.Done, page.NextAfterID
+	}
+	if pages != 4 || !slices.Equal(matched, []string{"old"}) {
+		t.Fatal(pages, matched)
 	}
 	for _, bad := range []time.Duration{-time.Second} {
 		if _, err := engine.InventoryUnknown(ctx, "tenant", bad, "", 20); err == nil {

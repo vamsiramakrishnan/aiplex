@@ -2,7 +2,7 @@
 title: Quota Administration API
 ---
 
-The quota administration API operates the tenant's QuotaPlex engine. It reads the active policy, simulates a policy or an admission without changing state, reads budget balances and terminal evidence, grants and returns loans, and runs the two-step reconciliation of a settled attempt. Every route is tenant-scoped, and the tenant comes from the verified binding. Each route needs a specific action grant, `aiplex:quota:{action}`, on the caller's token. Mutations need an `Idempotency-Key` header. The attempt route at `/api/v1/quota/attempts/{id}` is the one exception: it has no action grant and is limited to the attempt's own caller.
+The quota administration API operates the tenant's QuotaPlex engine. It reads the active policy, simulates a policy or an admission without changing state, reads budget balances and terminal evidence, grants and returns loans, and runs the two-step reconciliation of an attempt that was sent and is not settled. Every route is tenant-scoped, and the tenant comes from the verified binding. Each route needs a specific action grant, `aiplex:quota:{action}`, on the caller's token. Mutations need an `Idempotency-Key` header. The attempt route at `/api/v1/quota/attempts/{id}` is the one exception: it has no action grant and is limited to the attempt's own caller.
 
 ## Routes
 
@@ -17,7 +17,7 @@ The quota administration API operates the tenant's QuotaPlex engine. It reads th
 | GET | `/api/v1/quota/loans/{id}` | `read` | Read one loan |
 | POST | `/api/v1/quota/loans/{id}/return` | `loans` | Return the unused part of a loan |
 | GET | `/api/v1/quota/evidence/{id}` | `read` | Terminal evidence and its usage acknowledgement for one event |
-| POST | `/api/v1/quota/reconciliations` | `reconcile:plan` | Plan a reconciliation of a settled attempt |
+| POST | `/api/v1/quota/reconciliations` | `reconcile:plan` | Plan the reconciliation of an attempt that was sent and is not settled |
 | GET | `/api/v1/quota/reconciliations/{id}` | `read` | Read one reconciliation plan and, once applied, its receipt |
 | POST | `/api/v1/quota/reconciliations/{id}/apply` | `reconcile:approve` | Approve and apply a reconciliation plan |
 | GET | `/api/v1/quota/attempts/{id}` | None. Admin, or the attempt's own principal and actor. | Read one quota attempt |
@@ -58,6 +58,7 @@ Domain errors from the engine are mapped as follows:
 | 404 | `QUOTA_NOT_FOUND` | The referenced record does not exist |
 | 409 | `QUOTA_STATE_CONFLICT` | The record is in a conflicting state, or the operation is an invalid transition |
 | 413 | `QUOTA_OPERATION_BOUND_EXCEEDED` | The operation exceeds a transaction bound |
+| 503 | `QUOTA_BUSY` | Other calls kept changing the same records. Nothing was changed; repeat the request with the same `Idempotency-Key` after `Retry-After` seconds. |
 
 ## GET `/api/v1/quota/policy`
 
@@ -162,9 +163,11 @@ Pages through the administration records of one kind.
 
 | Name | Type | Required | Meaning |
 |---|---|---|---|
-| `kind` | string | No | The record kind to list |
+| `kind` | string | Yes | The record kind to list: `budgets`, `loans`, `attempts`, `reconciliations`, `audit`, `terminal-work` (every settlement) or `terminal-pending` (settlements that wait to be booked) |
 | `after` | string | No | Continue after this record identifier |
-| `limit` | integer | No | Page size. Default 20. A value that is not an integer returns `400 QUOTA_INVALID_REQUEST`. The engine enforces its own bounds. |
+| `limit` | integer | No | Page size, 1 to 64. Default 20. |
+| `state` | string | No | Only with `kind=attempts`: list the open attempts in the state `admitted`, `dispatching` or `unknown` |
+| `older_than` | duration | No | Only with `kind=attempts`: list the open attempts that are at least this old, those in the state `unknown` unless `state` says otherwise. For example `1h`; `0s` lists all of them. |
 
 ### Response
 
@@ -175,19 +178,24 @@ Pages through the administration records of one kind.
 | `next_after_id` | string | Omitted on the last page. Pass it as `after`. |
 | `done` | boolean | `true` when no further records exist |
 | `as_of` | RFC 3339 timestamp | Time of the read |
+| `state`, `older_than` | string | The filter, when one was given |
+| `unknown` | object | For the `unknown` state: count, oldest dispatch time and held exposure of the attempts on this page. See [attempts in the unknown state](/docs/library/quotaplex-administration#attempts-in-the-unknown-state). |
+| `unaudited` | boolean | `true` until the first audit after an upgrade has finished; attempts of the earlier release may be missing |
+
+With a filter the pages are over all open attempts, so a page can hold no match and still not be `done`.
 
 ### Status codes and errors
 
 | Status | Code | When |
 |---|---|---|
 | 200 | none | Page returned |
-| 400 | `QUOTA_INVALID_REQUEST` | `limit` is not an integer, or the engine rejects the query |
+| 400 | `QUOTA_INVALID_REQUEST` | `kind` is missing or unknown, `limit` is not an integer from 1 to 64, or a filter is malformed or given for another kind |
 | 403 | `ROLE_REQUIRED` | The caller is signed in but lacks `admin` or `deployer` role |
 
 ### Example
 
 ```bash
-curl -sS "$AIPLEX_URL/api/v1/quota/inventory?kind=loan&limit=10" -H "Authorization: Bearer $AIPLEX_TOKEN"
+curl -sS "$AIPLEX_URL/api/v1/quota/inventory?kind=loans&limit=10" -H "Authorization: Bearer $AIPLEX_TOKEN"
 ```
 
 ## GET `/api/v1/quota/balances/{id}`
@@ -332,7 +340,7 @@ curl -sS "$AIPLEX_URL/api/v1/quota/evidence/event-example" -H "Authorization: Be
 
 ## POST `/api/v1/quota/reconciliations`
 
-Plans the reconciliation of a settled attempt: a correction to the recorded usage, with evidence. The plan is stored and is approved by a second administrator through the apply route. Requires the `reconcile:plan` grant and an `Idempotency-Key`.
+Plans the reconciliation of an attempt in the state `unknown` or `dispatching`: the usage to book for it, with evidence. An attempt in another state returns `409 QUOTA_STATE_CONFLICT`. The plan is stored and is approved by a second administrator through the apply route. Requires the `reconcile:plan` grant and an `Idempotency-Key`.
 
 ### Request body
 
@@ -340,10 +348,10 @@ Plans the reconciliation of a settled attempt: a correction to the recorded usag
 |---|---|---|---|
 | `id` | string | Yes | Plan identifier |
 | `attempt_id` | string | Yes | The attempt to reconcile |
-| `reason` | string | Yes | Why the usage is corrected |
-| `evidence_ref` | string | Yes | Reference to the evidence supporting the correction |
-| `usage` | object | Yes | The corrected usage: a map of counter names to integers |
-| `model_version` | string | No | Model version the usage belongs to |
+| `reason` | string | Yes | Why this usage is booked |
+| `evidence_ref` | string | Yes | Reference to the evidence for the usage |
+| `usage` | object | Yes | The usage to book: a map of counter names to integers |
+| `model_version` | string | No | The model version that the call was admitted for, also if another one answered |
 | `provider_resource_id` | string | No | Provider resource the usage belongs to |
 | `expires_at` | RFC 3339 timestamp | Yes | When the plan stops being approvable |
 
@@ -359,7 +367,7 @@ The plan:
 | `independent_approval` | boolean | `true` when the approver must differ from the requester |
 | `expected_attempt_digest` | string | Digest of the attempt the plan was built on |
 | `original_evidence_digest` | string | Omitted when empty |
-| `settlement` | object | The corrected settlement |
+| `settlement` | object | The settlement that the plan books |
 | `created_at` | RFC 3339 timestamp | Creation time |
 | `expires_at` | RFC 3339 timestamp | Expiry |
 | `digest` | string | Digest of the plan. Passed to the apply route. |

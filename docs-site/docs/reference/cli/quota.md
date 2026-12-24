@@ -23,7 +23,7 @@ Available Commands:
   policy          Inspect the active and configured quota policy
   policy-validate Validate a policy export without activating it
   preview         Simulate admission without reserving or dispatching
-  inventory       Read a bounded quota administration page (kinds: budgets, loans, attempts, reconciliations, audit, terminal-work)
+  inventory       Read a bounded quota administration page (kinds: budgets, loans, attempts, reconciliations, audit, terminal-work, terminal-pending)
   unknown         Summarize attempts in the unknown state: count, oldest age and the exposure they hold
   balance         Read one budget counter of your tenant by its key (not a saved budget by ID)
   loan            Inspect a quota allocation loan
@@ -301,7 +301,7 @@ Exit codes:
 ### `aiplex quota inventory`
 
 ```text
-Read a bounded quota administration page (kinds: budgets, loans, attempts, reconciliations, audit, terminal-work)
+Read a bounded quota administration page (kinds: budgets, loans, attempts, reconciliations, audit, terminal-work, terminal-pending)
 
 Usage:
   aiplex quota inventory <kind> [flags]

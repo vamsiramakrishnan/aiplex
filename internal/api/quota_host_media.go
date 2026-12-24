@@ -317,21 +317,18 @@ func (h *QuotaHost) SettleBatch(ctx context.Context, tenant, attemptID, batchID 
 	}
 	eventID, _ := quotaDigest([]string{tenant, attemptID, "native-batch", "terminal"})
 	evidence := quotaplex.TerminalEvidence{Version: quotaplex.Version, ProducerID: "native-batch", ConfigurationDigest: info.Demand.Target.ConfigurationDigest, Settlement: quotaplex.Settlement{TenantID: tenant, AttemptID: attemptID, EventID: eventID, Claim: info.Claim, Usage: usage, ProviderResourceID: batchID}}
-	ack, err := value.engine.EnqueueTerminal(bounded, evidence)
+	ack, err := value.engine.CompleteTerminal(bounded, evidence)
+	if errors.Is(err, quotaplex.ErrConflict) {
+		return quotaStatus(409, "QUOTA_BATCH_SETTLEMENT_CONFLICT", "batch already settled with different usage")
+	}
 	if err != nil {
-		if errors.Is(err, quotaplex.ErrConflict) {
-			return quotaStatus(409, "QUOTA_BATCH_SETTLEMENT_CONFLICT", "batch already settled with different usage")
-		}
 		return quotaStatus(503, "QUOTA_USAGE_UNACKNOWLEDGED", "batch usage could not be durably acknowledged")
 	}
-	// Enqueue acknowledges immutable evidence, not necessarily settlement.
-	// Keep the batch open and its last line withheld until the outbox confirms
-	// settlement. Workers and repeated fetches reuse the same event.
+	// Accepted usage is not necessarily settled. Keep the batch open and its
+	// last line withheld until it is. Workers and repeated fetches reuse the
+	// same event.
 	if ack.Status != quotaplex.UsageSettled {
-		processed, err := value.engine.ProcessTerminal(bounded, ack.TenantID, ack.EventID)
-		if err != nil || processed.Status != quotaplex.UsageSettled {
-			return quotaStatus(503, "QUOTA_BATCH_SETTLEMENT_PENDING", "batch usage recorded, settlement awaiting confirmation")
-		}
+		return quotaStatus(503, "QUOTA_BATCH_SETTLEMENT_PENDING", "batch usage recorded, settlement awaiting confirmation")
 	}
 	return nil
 }

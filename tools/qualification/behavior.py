@@ -521,7 +521,7 @@ CONTRACTS = {
     "quota.capacity": {
         "internal/api": ("TestQuotaHostAdmissionSnapshotIsolation",),
         "internal/apiserver": ("TestQuotaScheduledFlowPrecedenceAndOverlap",),
-        "internal/registry/sqlstore": ("TestSQLQuotaAdmissionIsolation", "TestSQLQuotaAlternatingContentionYieldsToDatabase"),
+        "internal/registry/sqlstore": ("TestQuotaLaneKeepsOrderAndBoundsBatches", "TestQuotaLanesDoNotWaitForAnotherTenant"),
         "pkg/budgets": (
             "TestScopeKeyUsesVerifiedModel", "TestCounterScopeValidationDrawsAndTreeConsistency",
         ),
@@ -543,7 +543,10 @@ CONTRACTS = {
             "TestRecoveryResolverTakeoverFencesStaleEvidence",
             "TestRecoveryAttemptRequiresMatchingTerminalIndex",
             "TestUnpricedWorkerRestartAcrossUpgrade",
-            "TestRecoveryLeasesStartAfterStorageWait",
+            "TestRecoveryTimesStartAfterStorageWait",
+            "TestCompleteTerminalKeepsEvidenceWhenItCannotSettle",
+            "TestTerminalSettlementSurvivesALostCommitReply",
+            "TestCallsOfALostReplicaBecomeUnknown",
         ),
         "pkg/accounting": (
             "TestAccountingLostDispatchAcknowledgementRetainsExposure",

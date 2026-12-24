@@ -4,6 +4,31 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+### Added
+
+- Calls of a replica that was killed become `unknown` about a minute later, with the reason `replica_lost`, instead of holding budget out of sight. Calls that a drain cuts off are booked before the replica exits.
+- [Provisional settlement](docs/quotaplex-integration.md#calls-without-a-final-usage-report): when an operator lets calls without a final usage report end by age, they are booked with what the provider reported and an estimate of the text that was sent and received. Budget views show how many requests were booked that way (`estimated_requests`).
+- `aiplex quota inventory attempts --state admitted|dispatching|unknown --older-than 1h`, the same filters in the API, the SDKs and the Console.
+- `aiplex_quota_settlement_backlog` and `aiplex_quota_settlement_oldest_age_seconds` show usage reports that wait to be booked. `aiplex doctor` reports `QUOTA_SETTLEMENT_BACKLOG`, and the alert `AIPlexQuotaSettlementBacklog` fires after five minutes. `aiplex quota inventory terminal-pending` and the Console list them with the reason of the last failure.
+- `loadtest quota` measures on your own PostgreSQL database what a shared budget adds to a call.
+
+### Changed
+
+- On PostgreSQL, calls that share a budget wait for each other for the length of one commit. In 2.2.0 they failed each other's serialization checks and started over. With one tenant-wide budget, four replicas and 33 calls a second, 2.2.0 refused a quarter of the calls and added 3.6 s to the median of the others. Now all of them run and the median is 17 ms ([measurement](docs/production-qualification.md#calls-that-share-one-budget)).
+- A call that still waits too long is refused with `503 QUOTA_BUSY` and `Retry-After: 1`. In 2.2.0 this was `503 QUOTA_UNAVAILABLE`, which now means that the quota store failed.
+
+### Fixed
+
+- A usage report could be lost when the database was busy at the end of a call, and its budget stayed held. The report is now accepted and booked in one transaction, and kept for a later try if that cannot commit.
+- A model call under quota holds its request body twice in memory while it waits for the provider, like a call without quota. It was four times.
+- `aiplex quota unknown`, the metrics and automatic release read a list of open attempts instead of every attempt ever recorded. On a tenant with many recorded calls, 2.2.0 released calls long after the configured time.
+- The unknown amounts in `GET /api/v1/me/budgets` covered only the first 2,000 recorded calls of a caller.
+- A threshold alert is raised only after the call that crossed the threshold is committed.
+
+### Upgrade
+
+Read [Upgrade from 2.2.0](docs/compatibility.md#upgrade-from-220).
+
 ## [2.2.0] - 2026-12-21
 
 ### Added

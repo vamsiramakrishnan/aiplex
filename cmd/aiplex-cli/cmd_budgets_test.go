@@ -8,7 +8,7 @@ import (
 
 const budgetRecord = `{"tenant_id":"t","kind":"budget","id":"platform","revision":2,"spec":{"id":"platform","display_name":"Platform team","limit":{"unit":"cost","currency":"USD","amount":"250.00"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"},"members":{"groups":[{"source":"source-x","id":"platform-eng"}]}}}`
 
-const budgetStatusJSON = `{"id":"platform","display_name":"Platform team","unit":"cost","currency":"USD","limit":"250.000000","spent":"12.500000","reserved":"1.000000","remaining":"236.500000","window":{"start":"2026-11-01T00:00:00Z","end":"2026-12-01T00:00:00Z"},"unknown_cost_requests":3,"on_unknown_cost":"allow_and_flag","threshold_events":[{"percent":50,"at":"2026-11-05T10:00:00Z","consumed":"125.000000"}],"children":[{"id":"chat","limit":"10","spent":"1","reserved":"0","remaining":"9","unit":"cost"}]}`
+const budgetStatusJSON = `{"id":"platform","display_name":"Platform team","unit":"cost","currency":"USD","limit":"250.000000","spent":"12.500000","reserved":"1.000000","remaining":"236.500000","window":{"start":"2026-11-01T00:00:00Z","end":"2026-12-01T00:00:00Z"},"unknown_cost_requests":3,"estimated_requests":2,"on_unknown_cost":"allow_and_flag","threshold_events":[{"percent":50,"at":"2026-11-05T10:00:00Z","consumed":"125.000000"}],"children":[{"id":"chat","limit":"10","spent":"1","reserved":"0","remaining":"9","unit":"cost"}]}`
 
 func TestBudgetsListGetStatusAndDelete(t *testing.T) {
 	var calls []spCall
@@ -33,7 +33,7 @@ func TestBudgetsListGetStatusAndDelete(t *testing.T) {
 	if err == nil && strings.Contains(out, "Counts:") {
 		t.Fatalf("status of a budget that does not count tool calls prints no Counts line:\n%s", out)
 	}
-	if err != nil || !strings.Contains(out, "Unknown cost: 3 request(s) (on_unknown_cost allow_and_flag)") || !strings.Contains(out, "THRESHOLD") || !strings.Contains(out, "Child budgets") {
+	if err != nil || !strings.Contains(out, "Unknown cost: 3 request(s) (on_unknown_cost allow_and_flag)") || !strings.Contains(out, "Estimated: 2 request(s)") || !strings.Contains(out, "THRESHOLD") || !strings.Contains(out, "Child budgets") {
 		t.Fatalf("status: %v\n%s", err, out)
 	}
 	output = "json"

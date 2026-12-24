@@ -309,7 +309,7 @@ new call. A tool can finish upstream and return HTTP 503 to its caller if the
 gateway cannot acknowledge accounting, so a `tools/call` 503 says the tool may
 already have completed. The exceptions are the 503s the API sends only before
 dispatch (`TOOL_CONFIGURATION_UNAVAILABLE`, `TOOL_EXECUTION_UNAVAILABLE`,
-`HOOK_POLICY_UNAVAILABLE`, `QUOTA_UNAVAILABLE`): they authorize no dispatch, but
+`HOOK_POLICY_UNAVAILABLE`, `QUOTA_UNAVAILABLE`, `QUOTA_BUSY`): they authorize no dispatch, but
 do not show whether an earlier attempt ran. Tenant and current-access outages are
 explained as in [tenant authority refusals](#tenant-authority-refusals), and a
 credential failure as described below. Empty usage search results leave the

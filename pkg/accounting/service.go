@@ -15,6 +15,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/rs/zerolog/log"
@@ -52,6 +53,32 @@ type UsagePolicy struct {
 	// this proof an overrun always disables the binding generation.
 	WithinFallback    func(map[string]int64) bool
 	NormalizeTerminal func(map[string]int64) map[string]int64
+	// Partial says what a call consumed that gets no final usage report. It is
+	// given the counters that the provider reported so far and the bytes of
+	// generated text that arrived; both are empty before the dispatch. It returns
+	// the metered counters that the provider's figures prove, and an estimate of
+	// the consumption for the counters where they prove less. Without it the
+	// reported counters stand as they are and nothing is estimated.
+	Partial func(interim map[string]int64, text int64) (observed, estimated map[string]int64)
+}
+
+func (p UsagePolicy) partialUsage(interim map[string]int64, text int64) quotaplex.PartialUsage {
+	observed, estimated := interim, map[string]int64(nil)
+	if p.Partial != nil {
+		observed, estimated = p.Partial(interim, text)
+	}
+	return quotaplex.PartialUsage{Observed: p.metered(observed), Estimated: p.metered(estimated)}
+}
+
+// metered returns the known counters that have a meter, by meter.
+func (p UsagePolicy) metered(counters map[string]int64) quotaplex.Vector {
+	usage := quotaplex.Vector{}
+	for counter, meter := range p.Meters {
+		if value, known := counters[counter]; known && value >= 0 {
+			usage[meter] = value
+		}
+	}
+	return usage
 }
 
 type Config struct {
@@ -97,6 +124,7 @@ func Admit(ctx context.Context, cfg Config) (*Lease, error) {
 	if err != nil {
 		return nil, err
 	}
+	bound.Estimate(cfg.Policy.partialUsage(nil, 0).Estimated)
 	pipeline, err := enforcement.New([]string{"quota"}, map[string]enforcement.Provider{"quota": bound})
 	if err != nil {
 		return nil, err
@@ -139,6 +167,9 @@ func ClassifyQuotaUnavailableError(err error) string {
 	if err == nil {
 		return "store_error"
 	}
+	if errors.Is(err, quotaplex.ErrContention) {
+		return "serialization_conflict"
+	}
 	if errors.Is(err, context.Canceled) {
 		return "context_canceled"
 	}
@@ -158,6 +189,10 @@ func ClassifyQuotaUnavailableError(err error) string {
 	}
 }
 
+// busyRetryAfter is when a call that found the quota records busy should be sent
+// again. The store has already waited and tried again itself.
+const busyRetryAfter = time.Second
+
 // AdmissionError preserves transport-neutral decision facts in the shared
 // execution error contract. Hosts may enrich a budget denial with safe details.
 func AdmissionError(err error) error {
@@ -165,10 +200,13 @@ func AdmissionError(err error) error {
 	if errors.As(err, &denied) {
 		if info, ok := denied.ReasonInfo(); ok {
 			status := &execution.StatusError{Status: info.HTTPStatus, Code: info.WireCode, Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
-			if info.Reason == quotaplex.ReasonBudgetExhausted {
+			switch info.Reason {
+			case quotaplex.ReasonBudgetExhausted:
 				// A window boundary is informative. It cannot guarantee that the
 				// same request will fit or that funds will still be available.
 				status.Headers = map[string]string{"X-Should-Retry": "false"}
+			case quotaplex.ReasonConcurrencyExhausted:
+				status.Message = "the limit on open calls is reached; a call without a usage report counts until it is settled"
 			}
 			return status
 		}
@@ -180,6 +218,9 @@ func AdmissionError(err error) error {
 	category := ClassifyQuotaUnavailableError(err)
 	log.Warn().Err(err).Str("category", category).Msg("quota admission unavailable")
 	telemetry.Metrics().RecordQuotaUnavailableError(context.Background(), category)
+	if errors.Is(err, quotaplex.ErrContention) {
+		return &execution.StatusError{Status: 503, Code: "QUOTA_BUSY", Message: "quota records are busy; the call was not sent and can be tried again", RetryAfter: busyRetryAfter}
+	}
 	return statusError(503, "QUOTA_UNAVAILABLE", "quota admission unavailable")
 }
 

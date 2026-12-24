@@ -312,9 +312,11 @@ trace ID is ever a metric attribute**, and exemplars are off.
 | `aiplex.quota.binding_exposure_changes` | counter | `{event}` | Binding quarantine and fallback transitions, by `aiplex.quota.exposure_state` (`quarantined`, `fallback`) and bounded `aiplex.quota.reason` (also emitted as `quota.binding_exposure_changed` alert webhooks). |
 | `aiplex.quota.provider_limit.expired` | gauge | `{limit}` | Active provider limits past their `expires_at` timestamp across served tenants (also emitted as `quota.provider_limit_expiry` alert webhooks and surfaced by `aiplex doctor`). |
 | `aiplex.quota.provider_limit.expiring_soon` | gauge | `{limit}` | Active provider limits approaching expiry within the configured warning window. |
-| `aiplex.quota.recovery.pending_failures` | gauge | `{attempt}` | Attempts with pending terminal recovery failures. |
-| `aiplex.quota.unavailable_errors` | counter | `{error}` | Quota admission/dispatch `503 QUOTA_UNAVAILABLE` store failures by bounded `aiplex.quota.reason` (`serialization_conflict`, `pool_timeout`, `context_canceled`, `deadline_exceeded`, `not_ready`, `store_error`). |
-| `aiplex.quota.auto_reconciled` | counter | `{attempt}` | Unknown quota attempts automatically settled after grace period (`AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` or `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER`), by `aiplex.quota.reason`. |
+| `aiplex.quota.recovery.pending_failures` | gauge | `{failure}` | Quota recovery work that has failed and is tried again, at the last complete recovery scan. |
+| `aiplex.quota.settlement.backlog` | gauge | `{event}` | Usage reports of finished calls that wait to be booked, at the last complete recovery scan. The calls still hold their budget and permits. Not reported before the first complete scan. |
+| `aiplex.quota.settlement.oldest_age` | gauge | s | How long the oldest of them has waited. Not reported when none waits or when it is unknown. |
+| `aiplex.quota.unavailable_errors` | counter | `{error}` | Calls refused before dispatch because the quota store failed, by bounded `aiplex.quota.reason`: `serialization_conflict` (`503 QUOTA_BUSY`: calls that share a budget waited too long for each other), and `pool_timeout`, `context_canceled`, `deadline_exceeded`, `not_ready` or `store_error` (`503 QUOTA_UNAVAILABLE`). |
+| `aiplex.quota.auto_reconciled` | counter | `{attempt}` | Unknown quota attempts settled by age ([calls without a final usage report](quotaplex-integration.md#calls-without-a-final-usage-report)), by `aiplex.quota.reason` (`client_disconnected`, `unknown_expired`). |
 | `aiplex.upstream.errors` | counter | `{exchange}` | Exchanges that ended in `error` or `unknown`, by `error.type`. This includes upstream errors passed through to the caller. |
 | `aiplex.hooks.decisions` | counter | `{decision}` | One per [request-hook](request-hooks.md) run, by `aiplex.hook.type` (`redact`, `size_limit`, `http`, `policy`), `aiplex.hook.phase` (`request`, `response`) and `aiplex.hook.decision` (`allow`, `deny`, `transform`, `error`, `skipped`). No policy, hook or rule identifier is a label. |
 | `aiplex.hooks.duration` | histogram | s | Duration of one hook run, with the same three attributes. |
@@ -580,9 +582,10 @@ is not added as 0. A meter on which no attempt has a known amount has no
 report the same figures: take one replica's value, or the maximum, and do not
 sum across replicas.
 
-A full scan takes about (attempt records ÷ 32) recovery intervals, so the
-gauges lag by that much. The API also logs one warning per tenant and per
-completed scan when the oldest unknown attempt is older than
+A scan reads the open attempts, not all recorded ones, so the gauges are usually
+one recovery interval old. A process that serves more than 1,000 open attempts of a
+tenant needs several passes for one scan. The API also logs a warning per tenant
+when the oldest unknown attempt is older than
 `unknown_warn_after` (default `1h`); see the
 [administration guide](quotaplex-administration.md#attempts-in-the-unknown-state).
 
@@ -591,11 +594,12 @@ keep failing, the gauges retain the previous complete scan's figures while
 `aiplex_quota_unknown_scan_age_seconds` keeps climbing; before the first complete
 scan (or if reporting stops), the gauge family is omitted altogether rather than
 emitting `0`. The bundled Prometheus rules in `deploy/observability/prometheus-rules.yaml`
-include three alerts for this family:
+include three alerts for this family, and one for the settlement backlog:
 
 - `AIPlexQuotaUnknownExposureAging`: fires when `aiplex_quota_unknown_oldest_age_seconds > 900` for `5m`.
 - `AIPlexQuotaUnknownScanStale`: fires when `aiplex_quota_unknown_scan_age_seconds > 300` (5 minutes, against the 5-second default `recovery_interval`) for `5m`.
 - `AIPlexQuotaUnknownMetricsAbsent`: fires when `aiplex_quota_unknown_scan_age_seconds` or `aiplex_quota_unknown_attempts` is `absent()` for `10m` while `aiplex-api` is `up` (disable this rule if QuotaPlex is intentionally off).
+- `AIPlexQuotaSettlementBacklog`: fires when the usage of a finished call has waited for more than a minute to be booked, or a backlog has an unknown age, for `5m`. See [evidence that waits for its settlement](quotaplex-integration.md#evidence-that-waits-for-its-settlement).
 
 These gauges and rules have not been run against a live Prometheus server or
 checked with `promtool test rules`; the rules YAML structure is checked by

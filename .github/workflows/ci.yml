@@ -752,6 +752,21 @@ jobs:
     name: Formal verification (Stateright)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: aiplex_test
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: aiplex_test
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=1g
+          --health-cmd "pg_isready -U aiplex_test -d aiplex_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: formal/stateright
@@ -771,8 +786,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Verify new concurrent memory and SQLite histories without changing fixtures
+      - name: Verify new concurrent histories of every store without changing fixtures
         working-directory: .
+        env:
+          AIPLEX_TEST_POSTGRES_DSN: postgres://aiplex_test:local-test-only@127.0.0.1:5432/aiplex_test?sslmode=disable
         run: make verify-histories
 
   contracts:

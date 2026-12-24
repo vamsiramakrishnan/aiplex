@@ -1,13 +1,10 @@
 package sqlstore
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -106,113 +103,4 @@ func TestPostgresQuotaSharedBudget(t *testing.T) {
 	if admitted != limit {
 		t.Errorf("admitted %d, want %d", admitted, limit)
 	}
-}
-
-func TestSQLQuotaAdmissionIsolation(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var q quotaAdmissions
-		take := func(tenant, key string) func() {
-			release, err := q.acquire(t.Context(), tenant, []string{key})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return release
-		}
-		release := take("tenant", "shared")
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() {
-			unlock, err := q.acquire(ctx, "tenant", []string{"personal", "shared"})
-			if unlock != nil {
-				unlock()
-			}
-			done <- err
-		}()
-		synctest.Wait()
-		select {
-		case err := <-done:
-			t.Fatalf("overlapping admission did not wait: %v", err)
-		default:
-		}
-		// No tenant-wide lock, cross-tenant lock, or partial lock held by a waiter.
-		take("other", "shared")()
-		take("tenant", "personal")()
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
-		// Reversed lock sets must make progress without retaining a key per waiter.
-		const waiters = 64
-		for i := range waiters {
-			keys := []string{"personal", "shared", "shared"}
-			if i%2 == 0 {
-				keys[0], keys[1] = keys[1], keys[0]
-			}
-			go func() {
-				unlock, err := q.acquire(t.Context(), "tenant", keys)
-				if unlock != nil {
-					unlock()
-				}
-				done <- err
-			}()
-		}
-		synctest.Wait()
-		if len(q.busy) != 2 || q.busy[budgetCoordinate{"tenant", "shared"}].refs != waiters+1 {
-			t.Fatalf("blocked requests retained %d coordinates", len(q.busy))
-		}
-		release()
-		for range waiters {
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-		}
-		for i := range 1000 {
-			take("tenant", fmt.Sprint(i))()
-		}
-		if len(q.busy) != 0 {
-			t.Fatal("retained an idle budget coordinate")
-		}
-		if err := waitQuotaRetry(ctx, 1); !errors.Is(err, context.Canceled) {
-			t.Fatalf("canceled backoff: %v", err)
-		}
-	})
-}
-
-func TestSQLQuotaAlternatingContentionYieldsToDatabase(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var q quotaAdmissions
-		take := func(key string) func() {
-			release, err := q.acquire(t.Context(), "tenant", []string{key})
-			if err != nil || release == nil {
-				t.Fatalf("single budget: %v", err)
-			}
-			return release
-		}
-		keys := []string{"a", "b"}
-		held := []func(){take("a"), take("b")}
-		done := make(chan bool, 1)
-		go func() {
-			release, err := q.acquire(t.Context(), "tenant", []string{"a", "b"})
-			if release != nil {
-				release()
-			}
-			done <- err == nil && release == nil
-		}()
-		synctest.Wait()
-		for n := range maxBudgetWakeups {
-			i := n % 2
-			held[i]()
-			synctest.Wait()
-			held[i] = take(keys[i])
-		}
-		if !<-done {
-			t.Fatal("alternating contention did not yield to the database")
-		}
-		held[0]()
-		held[1]()
-		if len(q.busy) != 0 {
-			t.Fatal("fallback retained a budget slot")
-		}
-	})
 }

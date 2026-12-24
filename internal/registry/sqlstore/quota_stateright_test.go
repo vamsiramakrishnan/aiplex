@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -464,131 +466,189 @@ func sqliteBudgetKeys(t *testing.T, compiled *quotaplex.CompiledPolicy, now time
 }
 
 func TestSQLiteQuotaPlexLinearizability(t *testing.T) {
+	checkQuotaHistory(t, "sqlite", func() []*Store {
+		return openReplicas(t, DialectSQLite, filepath.Join(t.TempDir(), "quota.db"), 1)
+	})
+}
+
+// Two replicas share the records, so that transitions meet in the database and
+// not only in one replica's lane.
+func TestPostgresQuotaPlexLinearizability(t *testing.T) {
+	checkQuotaHistory(t, "postgres", func() []*Store {
+		return openReplicas(t, DialectPostgres, postgresTestDSN(t), 2)
+	})
+}
+
+// checkOpenList compares the list of open attempts with the attempts themselves:
+// each one that has not ended is on it once, and nothing else is.
+func checkOpenList(t testing.TB, store quotaplex.Store) {
+	t.Helper()
+	open, listed := map[string]int{}, map[string]int{}
+	if err := store.View(t.Context(), "tenant", func(tx quotaplex.Tx) error {
+		attempts, err := tx.List("attempt")
+		if err != nil {
+			return err
+		}
+		for _, stored := range attempts {
+			var attempt struct{ Decision struct{ State string } }
+			if err := json.Unmarshal(stored.Value, &attempt); err != nil {
+				return err
+			}
+			if !slices.Contains([]string{"settled", "aborted", "denied"}, attempt.Decision.State) {
+				open[stored.ID] = 1
+			}
+		}
+		entries, err := tx.List("attempt-open")
+		for _, stored := range entries {
+			var entry struct {
+				Attempt string `json:"attempt_id"`
+			}
+			if err := json.Unmarshal(stored.Value, &entry); err != nil {
+				return err
+			}
+			listed[entry.Attempt]++
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(open, listed) {
+		t.Fatalf("open attempts %v, listed %v", open, listed)
+	}
+}
+
+// checkQuotaHistory runs concurrent operations against fresh replicas and
+// records when each began and ended. The formal model then searches for an order
+// of single operations that explains every result.
+func checkQuotaHistory(t *testing.T, name string, open func() []*Store) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	rec := newSQLiteLinHistoryRecorder()
 
-	newEngine := func(dbName string) (*Store, *quotaplex.Engine, string, string) {
-		st, err := Open(ctx, DialectSQLite, filepath.Join(t.TempDir(), dbName))
-		if err != nil {
-			t.Fatalf("open sqlite: %v", err)
-		}
+	// Every client of the history uses one of the replicas.
+	var records quotaplex.Store
+	newReplicas := func() (at func(client uint64) *quotaplex.Engine, lenderKey, borrowerKey string) {
 		compiled, err := quotaplex.Compile(sqliteLinPolicy(now))
 		if err != nil {
 			t.Fatal(err)
 		}
-		engine, err := quotaplex.NewEngine(compiled, st.QuotaStore(), func() time.Time { return now })
-		if err != nil {
+		var engines []*quotaplex.Engine
+		for _, store := range open() {
+			records = store.QuotaStore()
+			engine, err := quotaplex.NewEngine(compiled, records, func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			engines = append(engines, engine)
+		}
+		if err := engines[0].Activate(ctx, ""); err != nil {
 			t.Fatal(err)
 		}
-		if err := engine.Activate(ctx, ""); err != nil {
-			t.Fatal(err)
-		}
-		lk, bk := sqliteBudgetKeys(t, compiled, now)
-		return st, engine, lk, bk
+		lenderKey, borrowerKey = sqliteBudgetKeys(t, compiled, now)
+		return func(client uint64) *quotaplex.Engine { return engines[client%uint64(len(engines))] }, lenderKey, borrowerKey
 	}
 
 	// Scenario 1: Concurrent GrantLoan, Admit, ClaimDispatch race, Settle race, Abort race, ReturnUnusedLoan, BudgetBalance.
 	{
-		st, engine, lenderKey, borrowerKey := newEngine("quota_lin_1.db")
-		defer st.Close()
-		rec.writeConfig("sqlite_loans_and_lifecycle", 10, 2, 2, 6)
+		at, lenderKey, borrowerKey := newReplicas()
+		rec.writeConfig(name+"_loans_and_lifecycle", 10, 2, 2, 6)
 
 		runSQLiteConcurrentPhase(
-			func() { _, _ = rec.callGrantLoan(ctx, engine, 1, "loan-1", 4, now.Add(30*time.Minute)) },
-			func() { _, _ = rec.callAdmit(ctx, engine, 2, now, "l-att-1", "lender", 4) },
-			func() { _, _ = rec.callAdmit(ctx, engine, 3, now, "b-att-1", "borrower", 4) },
-			func() { _, _ = rec.callBudgetBalance(ctx, engine, 4, "borrower", borrowerKey) },
+			func() { _, _ = rec.callGrantLoan(ctx, at(1), 1, "loan-1", 4, now.Add(30*time.Minute)) },
+			func() { _, _ = rec.callAdmit(ctx, at(2), 2, now, "l-att-1", "lender", 4) },
+			func() { _, _ = rec.callAdmit(ctx, at(3), 3, now, "b-att-1", "borrower", 4) },
+			func() { _, _ = rec.callBudgetBalance(ctx, at(4), 4, "borrower", borrowerKey) },
 		)
 
 		runSQLiteConcurrentPhase(
-			func() { _, _ = rec.callClaimDispatch(ctx, engine, 1, "l-att-1") },
-			func() { _, _ = rec.callClaimDispatch(ctx, engine, 2, "l-att-1") },
-			func() { _, _ = rec.callSettle(ctx, engine, 3, "l-att-1", "evt-l1", 1, 3) },
-			func() { _, _ = rec.callAdmit(ctx, engine, 4, now, "b-att-2", "borrower", 2) },
-			func() { _, _ = rec.callGrantLoan(ctx, engine, 5, "loan-2", 3, now.Add(30*time.Minute)) },
+			func() { _, _ = rec.callClaimDispatch(ctx, at(1), 1, "l-att-1") },
+			func() { _, _ = rec.callClaimDispatch(ctx, at(2), 2, "l-att-1") },
+			func() { _, _ = rec.callSettle(ctx, at(3), 3, "l-att-1", "evt-l1", 1, 3) },
+			func() { _, _ = rec.callAdmit(ctx, at(4), 4, now, "b-att-2", "borrower", 2) },
+			func() { _, _ = rec.callGrantLoan(ctx, at(5), 5, "loan-2", 3, now.Add(30*time.Minute)) },
 		)
 
 		runSQLiteConcurrentPhase(
-			func() { _ = rec.callAbort(ctx, engine, 1, "b-att-2") },
-			func() { _, _ = rec.callClaimDispatch(ctx, engine, 2, "b-att-2") },
-			func() { _, _ = rec.callReturnUnusedLoan(ctx, engine, 3, "loan-1") },
-			func() { _, _ = rec.callBudgetBalance(ctx, engine, 4, "lender", lenderKey) },
+			func() { _ = rec.callAbort(ctx, at(1), 1, "b-att-2") },
+			func() { _, _ = rec.callClaimDispatch(ctx, at(2), 2, "b-att-2") },
+			func() { _, _ = rec.callReturnUnusedLoan(ctx, at(3), 3, "loan-1") },
+			func() { _, _ = rec.callBudgetBalance(ctx, at(4), 4, "lender", lenderKey) },
 		)
 
 		runSQLiteConcurrentPhase(
-			func() { _, _ = rec.callSettle(ctx, engine, 1, "l-att-1", "evt-l1", 1, 3) },
-			func() { _, _ = rec.callReturnUnusedLoan(ctx, engine, 2, "loan-1") },
-			func() { _, _ = rec.callBudgetBalance(ctx, engine, 3, "borrower", borrowerKey) },
+			func() { _, _ = rec.callSettle(ctx, at(1), 1, "l-att-1", "evt-l1", 1, 3) },
+			func() { _, _ = rec.callReturnUnusedLoan(ctx, at(2), 2, "loan-1") },
+			func() { _, _ = rec.callBudgetBalance(ctx, at(3), 3, "borrower", borrowerKey) },
 		)
 
-		lBal, err := engine.BudgetBalance(ctx, "tenant", lenderKey)
+		lBal, err := at(0).BudgetBalance(ctx, "tenant", lenderKey)
 		if err != nil {
 			t.Fatal(err)
 		}
-		bBal, err := engine.BudgetBalance(ctx, "tenant", borrowerKey)
+		bBal, err := at(0).BudgetBalance(ctx, "tenant", borrowerKey)
 		if err != nil {
 			t.Fatal(err)
 		}
-		loan1, err := engine.GetLoan(ctx, "tenant", "loan-1")
+		loan1, err := at(0).GetLoan(ctx, "tenant", "loan-1")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if lBal.Debited != bBal.Credited || lBal.Debited != loan1.Outstanding {
-			t.Fatalf("conservation mismatch after sqlite scenario 1: lender=%+v borrower=%+v loan=%+v", lBal, bBal, loan1)
+			t.Fatalf("conservation mismatch after scenario 1: lender=%+v borrower=%+v loan=%+v", lBal, bBal, loan1)
 		}
+		checkOpenList(t, records)
 	}
 
 	// Scenario 2: Concurrent Settle + ReturnUnusedLoan + lender headroom reclaim Admit + BudgetBalance.
 	{
-		st, engine, lenderKey, borrowerKey := newEngine("quota_lin_2.db")
-		defer st.Close()
-		rec.writeConfig("sqlite_settle_return_reclaim", 10, 2, 2, 6)
+		at, lenderKey, borrowerKey := newReplicas()
+		rec.writeConfig(name+"_settle_return_reclaim", 10, 2, 2, 6)
 
 		runSQLiteConcurrentPhase(
-			func() { _, _ = rec.callGrantLoan(ctx, engine, 1, "loan-a", 5, now.Add(30*time.Minute)) },
-			func() { _, _ = rec.callAdmit(ctx, engine, 2, now, "l-hold", "lender", 3) },
+			func() { _, _ = rec.callGrantLoan(ctx, at(1), 1, "loan-a", 5, now.Add(30*time.Minute)) },
+			func() { _, _ = rec.callAdmit(ctx, at(2), 2, now, "l-hold", "lender", 3) },
 		)
 
-		if d, err := rec.callAdmit(ctx, engine, 1, now, "b-use", "borrower", 4); err != nil || !d.Allowed {
+		if d, err := rec.callAdmit(ctx, at(1), 1, now, "b-use", "borrower", 4); err != nil || !d.Allowed {
 			t.Fatalf("borrower admit failed: %+v %v", d, err)
 		}
-		if _, err := rec.callClaimDispatch(ctx, engine, 1, "b-use"); err != nil {
+		if _, err := rec.callClaimDispatch(ctx, at(1), 1, "b-use"); err != nil {
 			t.Fatal(err)
 		}
 
 		runSQLiteConcurrentPhase(
-			func() { _, _ = rec.callSettle(ctx, engine, 1, "b-use", "evt-b-use", 1, 3) },
-			func() { _, _ = rec.callReturnUnusedLoan(ctx, engine, 2, "loan-a") },
-			func() { _, _ = rec.callAdmit(ctx, engine, 3, now, "l-reclaim", "lender", 5) },
-			func() { _, _ = rec.callBudgetBalance(ctx, engine, 4, "lender", lenderKey) },
+			func() { _, _ = rec.callSettle(ctx, at(1), 1, "b-use", "evt-b-use", 1, 3) },
+			func() { _, _ = rec.callReturnUnusedLoan(ctx, at(2), 2, "loan-a") },
+			func() { _, _ = rec.callAdmit(ctx, at(3), 3, now, "l-reclaim", "lender", 5) },
+			func() { _, _ = rec.callBudgetBalance(ctx, at(4), 4, "lender", lenderKey) },
 		)
 
 		runSQLiteConcurrentPhase(
-			func() { _, _ = rec.callReturnUnusedLoan(ctx, engine, 1, "loan-a") },
-			func() { _, _ = rec.callBudgetBalance(ctx, engine, 2, "borrower", borrowerKey) },
+			func() { _, _ = rec.callReturnUnusedLoan(ctx, at(1), 1, "loan-a") },
+			func() { _, _ = rec.callBudgetBalance(ctx, at(2), 2, "borrower", borrowerKey) },
 		)
 
-		lBal, err := engine.BudgetBalance(ctx, "tenant", lenderKey)
+		lBal, err := at(0).BudgetBalance(ctx, "tenant", lenderKey)
 		if err != nil {
 			t.Fatal(err)
 		}
-		bBal, err := engine.BudgetBalance(ctx, "tenant", borrowerKey)
+		bBal, err := at(0).BudgetBalance(ctx, "tenant", borrowerKey)
 		if err != nil {
 			t.Fatal(err)
 		}
-		loanA, err := engine.GetLoan(ctx, "tenant", "loan-a")
+		loanA, err := at(0).GetLoan(ctx, "tenant", "loan-a")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if lBal.Debited != bBal.Credited || lBal.Debited != loanA.Outstanding {
-			t.Fatalf("conservation mismatch after sqlite scenario 2: lender=%+v borrower=%+v loan=%+v", lBal, bBal, loanA)
+			t.Fatalf("conservation mismatch after scenario 2: lender=%+v borrower=%+v loan=%+v", lBal, bBal, loanA)
 		}
+		checkOpenList(t, records)
 	}
 
 	validateSQLiteHistoryStructure(t, rec.buf.Bytes())
 
-	tracePath := filepath.Join("..", "..", "..", "formal", "stateright", "traces", "linearizability_sqlite.jsonl")
+	tracePath := filepath.Join("..", "..", "..", "formal", "stateright", "traces", "linearizability_"+name+".jsonl")
 	if os.Getenv("AIPLEX_STATERIGHT_WRITE_TRACE") == "1" {
 		if err := os.MkdirAll(filepath.Dir(tracePath), 0o755); err != nil {
 			t.Fatal(err)
@@ -599,13 +659,13 @@ func TestSQLiteQuotaPlexLinearizability(t *testing.T) {
 	} else {
 		checkedIn, err := os.ReadFile(tracePath)
 		if err != nil {
-			t.Fatalf("read checked-in sqlite linearizability trace %s: %v (run with AIPLEX_STATERIGHT_WRITE_TRACE=1 to regenerate)", tracePath, err)
+			t.Fatalf("read checked-in linearizability trace %s: %v (run with AIPLEX_STATERIGHT_WRITE_TRACE=1 to regenerate)", tracePath, err)
 		}
 		validateSQLiteHistoryStructure(t, checkedIn)
 	}
 
 	if os.Getenv("AIPLEX_STATERIGHT_VERIFY") == "1" {
-		tmp := filepath.Join(t.TempDir(), "live_sqlite.jsonl")
+		tmp := filepath.Join(t.TempDir(), "live.jsonl")
 		if err := os.WriteFile(tmp, rec.buf.Bytes(), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -613,7 +673,7 @@ func TestSQLiteQuotaPlexLinearizability(t *testing.T) {
 		cmd.Dir = filepath.Join("..", "..", "..", "formal", "stateright")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("stateright verify-linearizability failed on live sqlstore SQLite history: %v\n%s", err, out)
+			t.Fatalf("stateright verify-linearizability failed on the live history: %v\n%s", err, out)
 		}
 	}
 }

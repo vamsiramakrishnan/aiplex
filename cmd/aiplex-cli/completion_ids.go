@@ -343,7 +343,7 @@ var (
 	// The quota inventory kinds (the list GetQuotaInventory accepts): a fixed
 	// list, no request.
 	srcInventoryKinds idSource = func(context.Context, *aiplex.Client, []string) ([]string, error) {
-		return []string{"budgets", "loans", "attempts", "reconciliations", "audit", "terminal-work"}, nil
+		return []string{"budgets", "loans", "attempts", "reconciliations", "audit", "terminal-work", "terminal-pending"}, nil
 	}
 	// The caller kinds: a fixed list, no request.
 	srcSubjectKinds idSource = func(context.Context, *aiplex.Client, []string) ([]string, error) {

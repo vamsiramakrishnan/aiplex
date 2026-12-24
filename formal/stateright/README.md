@@ -8,14 +8,14 @@ It is intentionally kept outside `authz/` so the `aiplex-authz` data-path binary
 
 ### 1. QuotaPlex Lifecycle, Outbox Fencing & Shared Concurrency (`src/quotaplex.rs`)
 Models `pkg/quotaplex/{engine,lifecycle,outbox,concurrency}.go`:
-- **State space:** 2 attempts (parent + child sharing a concurrency permit), budget (`limit`, `held`, `consumed`), concurrency (`active`, `references`), durable outbox (`absent | pending | processing(lease_owner, lease_active, generation) | settled`), worker crashes after `Settle`, lease expiry, backoff, and `RequireModelVersion`.
-- **Exhaustive BFS (`QuotaModel`):** **112,684** unique states verified.
+- **State space:** 2 attempts (parent + child sharing a concurrency permit), budget (`limit`, `held`, `consumed`), concurrency (`active`, `references`), durable outbox (`absent | pending | processing(lease_owner, lease_active, generation) | settled`), backoff, and `RequireModelVersion`. `CompleteTerminal` and `ProcessTerminal` settle and acknowledge in one transaction, which can fail. Two workers of release 2.2 share the outbox, as they do during a rolling upgrade: they lease, settle and acknowledge in three transactions, can crash in between and can lose their lease.
+- **Exhaustive BFS (`QuotaModel`):** **258,786** unique states verified.
   - `always`: At most one `DispatchClaim` (`fence == 1`) per attempt.
   - `always`: `budget_held >= 0`, `budget_consumed >= 0`, `budget_held + budget_consumed <= limit`.
   - `always`: Concurrency `active` stays in `[0, limit]` and parent's shared permit is never released while `ConcurrencyReferences > 0` or a child is active (`admitted | dispatching | unknown`).
   - `always`: Model version mismatches/missing required versions never settle.
   - `always`: Outbox never double-settles or allows a stale worker (`gen < work.generation`) to overwrite `settled`.
-  - `sometimes`: Crash between `Settle` and outbox worker ack converges cleanly to `settled` on retry; parent settles while child holds permit until child settles.
+  - `sometimes`: An older worker's crash between `Settle` and its acknowledgement converges cleanly to `settled`, by another older worker or by one transaction of this version; parent settles while child holds permit until child settles.
 
 ### 2. Routing Circuit Breakers (`src/routing_breaker.rs`)
 Models `pkg/routing/breaker.go` (`Breakers`, `Allow`, `Record`, `Release`, `Reset`):
@@ -48,7 +48,7 @@ Models `pkg/quotaplex/{loans,engine,lifecycle}.go` (`GrantLoan`, `ReturnUnusedLo
 ## Go <-> Stateright Conformance & Linearizability Bridges
 
 ### Sequential Trace Conformance
-`pkg/quotaplex/stateright_conformance_test.go` drives the real Go `quotaplex.Engine` + `MemoryStore` (including simulated worker ack crashes via `terminalFailStore`) across parent-child shared concurrency, outbox crash/lease-deferral/recovery, model-version mismatch, and abort scenarios, and compares every step against [`traces/quotaplex_conformance.jsonl`](traces/quotaplex_conformance.jsonl).
+`pkg/quotaplex/stateright_conformance_test.go` drives the real Go `quotaplex.Engine` + `MemoryStore` (including failed settlements and lost commit replies via `terminalFailStore`) across parent-child shared concurrency, completion, a lost commit reply, takeover from an older worker, model-version mismatch, and abort scenarios, and compares every step against [`traces/quotaplex_conformance.jsonl`](traces/quotaplex_conformance.jsonl).
 
 `formal/stateright/src/quotaplex.rs` (`replay_checked_in_go_conformance_trace` and `verify-trace`) replays the same JSONL trace through the Rust state machine and asserts step-by-step equivalence.
 
@@ -61,17 +61,19 @@ AIPLEX_STATERIGHT_WRITE_TRACE=1 go test ./pkg/quotaplex -run TestQuotaPlexStater
 ### Concurrent Linearizability Verification (`src/linearizability.rs`)
 `QuotaSpec` implements `stateright::semantics::SequentialSpec` for the multi-operation QuotaPlex lifecycle (`Admit`, `ClaimDispatch`, `Settle`, `Abort`, `GrantLoan`, `ReturnUnusedLoan`, `BudgetBalance`), verified by Stateright's `LinearizabilityTester`.
 
-Concurrent Go `-race` tests record real invoke/return JSONL histories across both stores (serialized strictly at invoke/return call boundaries to preserve exact real-time happens-before order):
+Concurrent Go `-race` tests record real invoke/return JSONL histories across the stores (serialized strictly at invoke/return call boundaries to preserve exact real-time happens-before order):
 - `pkg/quotaplex/stateright_linearizability_test.go` (`MemoryStore`) -> [`traces/linearizability_memory.jsonl`](traces/linearizability_memory.jsonl)
 - `internal/registry/sqlstore/quota_stateright_test.go` (`sqlstore` SQLite) -> [`traces/linearizability_sqlite.jsonl`](traces/linearizability_sqlite.jsonl)
+- The same operations on two replicas that share a PostgreSQL database -> [`traces/linearizability_postgres.jsonl`](traces/linearizability_postgres.jsonl)
 
-`cargo test --locked` verifies both checked-in histories with `LinearizabilityTester` and also asserts negative cases (concurrent double `ClaimDispatch` win, stale `BudgetBalance` read after `GrantLoan`) are rejected.
+`cargo test --locked` verifies the checked-in histories with `LinearizabilityTester` and also asserts negative cases (concurrent double `ClaimDispatch` win, stale `BudgetBalance` read after `GrantLoan`) are rejected.
 
 To regenerate the recorded linearizability histories and verify live Go runs directly with Stateright:
 
 ```bash
 AIPLEX_STATERIGHT_WRITE_TRACE=1 AIPLEX_STATERIGHT_VERIFY=1 go test -race ./pkg/quotaplex -run TestQuotaPlexMemoryStoreLinearizability -count=1
 AIPLEX_STATERIGHT_WRITE_TRACE=1 AIPLEX_STATERIGHT_VERIFY=1 go test -race ./internal/registry/sqlstore -run TestSQLiteQuotaPlexLinearizability -count=1
+AIPLEX_TEST_POSTGRES_DSN=postgres://... AIPLEX_STATERIGHT_WRITE_TRACE=1 AIPLEX_STATERIGHT_VERIFY=1 go test -race ./internal/registry/sqlstore -run TestPostgresQuotaPlexLinearizability -count=1
 ```
 
 ## CI Wiring

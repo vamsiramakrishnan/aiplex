@@ -29,6 +29,8 @@ Align the window anchor and grant expiry with the subscription's reset time.
    provider. A substitute model only tests routing and the local accounting path.
 2. Size each class for concurrent holds. A developer with a positive balance
    can receive a 429 when the next maximum reservation exceeds that balance.
+   A cancelled call [keeps its reservation](quotaplex-integration.md#calls-without-a-final-usage-report)
+   until it is settled, also in the tenant budget that everybody shares.
    Use the [denying budget and its amounts](budgets.md) in the portal, even
    when the separate subscription-wide usage feed still shows headroom.
 3. Use a stable grant ID per approved top-up. Keep the emergency stop on a

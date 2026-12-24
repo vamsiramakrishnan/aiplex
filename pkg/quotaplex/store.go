@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -15,6 +16,10 @@ var (
 	ErrReadOnly          = errors.New("quota transaction is read-only")
 	ErrTransactionLimit  = errors.New("quota transaction limit exceeded")
 	ErrTransactionClosed = errors.New("quota transaction is closed")
+	// ErrContention reports that a transaction gave up waiting for records that
+	// other transactions kept changing. Nothing was committed, so the same
+	// request can be sent again.
+	ErrContention = errors.New("quota records are busy")
 )
 
 const (
@@ -53,11 +58,52 @@ type Store interface {
 	View(context.Context, string, func(Tx) error) error
 }
 
-// admissionStore optionally schedules overlapping admissions before opening
-// a snapshot. Keys are prospective budget record IDs, never authority to read
-// or modify them. The callback has the same atomicity and retry rules as Update.
-type admissionStore interface {
-	UpdateAdmission(context.Context, string, []string, func(Tx) error) error
+// Footprint names the records a transition uses before the transition starts.
+// It describes cost, never authority: a transition that reaches a record outside
+// its footprint still reads it safely, but makes another trip to the database
+// while it already holds the others.
+type Footprint struct {
+	// Shared records are changed by many attempts: budgets, rates, open-call
+	// permits, and an attempt whose permit its children use.
+	Shared []Key
+	// Own records belong to one attempt.
+	Own []Key
+	// Reference records are read and never written by a transition. Only policy
+	// activation writes them, and it reads nothing a transition writes. A
+	// transition that still sees the previous policy is therefore equivalent to
+	// one that finished before the activation.
+	Reference []Key
+}
+
+func (f Footprint) keys() []Key {
+	return slices.Concat(f.Shared, f.Own, f.Reference)
+}
+
+// KeyedStore is an optional capability of a Store. UpdateKeys has the atomicity
+// and retry rules of Update, for a callback that knows its records in advance.
+//
+// Update detects a competing change only at the end and has to start over, which
+// is right for rare transactions and wasteful for a budget that every call of a
+// tenant changes. UpdateKeys lets a store wait for the records first and then
+// run the callback once. A store may also commit several transitions together;
+// each of them still succeeds or fails on its own. List and Scan are not
+// available in the callback, because a range cannot be locked.
+type KeyedStore interface {
+	Store
+	UpdateKeys(context.Context, string, Footprint, func(Tx) error) error
+}
+
+// updateKeys runs fn over its footprint on any store.
+func updateKeys(ctx context.Context, store Store, tenant string, footprint Footprint, fn func(Tx) error) error {
+	if keyed, ok := store.(KeyedStore); ok {
+		return keyed.UpdateKeys(ctx, tenant, footprint, fn)
+	}
+	return store.Update(ctx, tenant, func(tx Tx) error {
+		if err := tx.Prefetch(footprint.keys()); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 // Tx exists only during its callback and must not be used concurrently. Writes

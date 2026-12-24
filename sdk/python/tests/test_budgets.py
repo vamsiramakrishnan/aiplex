@@ -49,14 +49,14 @@ def test_budget_status_member_and_operator_views(fake_api: FakeAPI, client: Clie
     assert isinstance(st, BudgetStatus)
     assert (st.spent, st.remaining, st.window_end) == ("12.500000", "236.500000", "2026-12-01T00:00:00Z")
     # Operator-only fields are absent for a member: unknown, never zero.
-    assert st.unknown_cost_requests is None and st.children == []
+    assert st.unknown_cost_requests is None and st.estimated_requests is None and st.children == []
     fake_api.route(
         "GET",
         "/api/v1/budgets/org/status",
-        json={**MEMBER_STATUS, "unknown_cost_requests": 3, "children": [{"id": "c"}]},
+        json={**MEMBER_STATUS, "unknown_cost_requests": 3, "estimated_requests": 2, "children": [{"id": "c"}]},
     )
     op = client.get_budget_status("org")
-    assert op.unknown_cost_requests == 3 and op.children == [{"id": "c"}]
+    assert op.unknown_cost_requests == 3 and op.estimated_requests == 2 and op.children == [{"id": "c"}]
     with pytest.raises(ValueError):
         client.get_budget_status("")
 

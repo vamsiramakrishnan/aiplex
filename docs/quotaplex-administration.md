@@ -43,6 +43,7 @@ refresh the available controls.
 | `POST /api/v1/quota/preview` | Full typed `Demand` → explanatory admission decision and plan |
 | `GET /api/v1/quota/inventory?kind=...&limit=20&after=...` | Bounded administration inventory |
 | `GET /api/v1/quota/inventory?kind=attempts&older_than=1h` | Attempts in the `unknown` state dispatched at least that long ago, with a count, oldest dispatch time and exposure summary ([details](#attempts-in-the-unknown-state)) |
+| `GET /api/v1/quota/inventory?kind=attempts&state=dispatching&older_than=1h` | Calls that are running, or `state=admitted` for those not sent yet ([details](#other-open-attempts)) |
 | `GET /api/v1/quota/balances/{key}` | Committed accounting balance with its limit-policy provenance |
 | `GET /api/v1/quota/loans/{id}` | Original loan terms, windows, returned/outstanding quantities |
 | `GET /api/v1/quota/evidence/{event}` | Original immutable terminal producer facts and acknowledgement/resolution state |
@@ -62,8 +63,10 @@ completion alone cannot release its exposure. See the
 [shared-permit upgrade boundary](quotaplex-core.md) before upgrading an existing
 deployment with active nested attempts.
 
-Inventory kinds are `budgets`, `loans`, `attempts`, `reconciliations`, `audit` and
-`terminal-work`. Limits range from 1 to 64. Continue strictly after
+Inventory kinds are `budgets`, `loans`, `attempts`, `reconciliations`, `audit`,
+`terminal-work` and `terminal-pending`. `terminal-work` has the settlement of every
+finished call. `terminal-pending` has only those that still wait, with the attempt and the
+code of the last error. Limits range from 1 to 64. Continue strictly after
 `next_after_id`; periodically begin another scan because separate pages are
 separate snapshots. A balance's stored limit is its last committed limit
 snapshot, not an implicit recomputation under a later policy.
@@ -95,9 +98,10 @@ checks; old replicas must not silently continue under replaced bindings.
 
 An attempt enters the `unknown` state when it was dispatched and QuotaPlex never
 learned how it ended (a lost upstream response, a stream cut before final
-usage, a batch whose results are pending). It keeps its budget holds and
-concurrency permits until terminal evidence or a reviewed reconciliation
-settles it. Nothing resolves it by age.
+usage, a batch whose results are pending, a replica that was killed). It keeps its
+budget holds and concurrency permits until terminal evidence or a reviewed
+reconciliation settles it. Its age settles it only if you
+[turn that on](quotaplex-integration.md#calls-without-a-final-usage-report).
 
 **What is reported.** For each tenant, a summary gives:
 
@@ -129,11 +133,13 @@ Unknown stays unknown:
 the `unknown` state dispatched at least that long ago, plus that page's
 summary in `unknown`. `older_than=0s` selects all of them. An undated unknown
 attempt is always included, since it cannot be shown to be younger. An
-unreadable record is returned and counted, not skipped. Paging is over scanned
-attempt records, so a page can hold no match and still not be `done`; continue
+unreadable record is returned and counted, not skipped. Paging is over all open
+attempts, so a page can hold no match and still not be `done`; continue
 with `next_after_id` and merge the summaries. `older_than` must be one Go
 duration that is not negative, and only `kind=attempts` accepts it; anything
 else answers `400 QUOTA_INVALID_REQUEST`, as a malformed `limit` does.
+`unaudited: true` appears for a while after an upgrade: attempts of the earlier
+release may still be missing, so the figures are lower bounds.
 
 ```sh
 aiplex quota unknown --older-than 1h          # walks every page and sums them
@@ -144,18 +150,19 @@ aiplex quota inventory attempts --older-than 1h --limit 64   # one raw page
 `aiplex quota unknown` prints the count, the oldest age and dispatch time, and
 one line per meter, for example `usd: unknown (known part 150 USD minor units
 (scale 6); 1 attempt(s) not computable)`. It stops after 1024 pages (65,536
-attempt records) and then says the figures are lower bounds. A malformed or
+open attempts) and then says the figures are lower bounds. A malformed or
 negative `--older-than` exits with the usage code 2, as does a `400` from the
 server.
 
-**The recovery worker.** The API's quota worker scans every tenant's attempts
-in pages of 32, one page per recovery interval. When a scan completes, its
+**The recovery worker.** The API's quota worker reads every tenant's open
+attempts in each pass, up to 1,000 of them that need nothing done; a longer list takes
+several passes. Finished attempts are not read, so the time does not grow with the
+number of recorded calls. When a scan completes, its
 summary becomes that tenant's current figures, exported as the
 `aiplex.quota.unknown.*` metrics (see [observability](observability.md#quotaplex-unknown-attempts)),
 and the worker warns when the oldest unknown attempt passes
-`unknown_warn_after` or its age is unknown. Changes in the oldest dispatch,
-count, unreadable records or held exposure trigger a fresh warning. An
-unchanged summary produces an hourly reminder. Every complete scan still
+`unknown_warn_after` or its age is unknown. It repeats the warning once an hour while
+that lasts, whatever the figures do; every complete scan updates the metrics. An
 updates metrics.
 
 ```text
@@ -169,9 +176,8 @@ failed page is not published; the previous figures stay. Every failed page logs
 `quota unknown-attempt scan page failed` with `last_complete_scan` (how old the
 kept figures are, or `never`), at most once per tenant and pass, so a store
 that keeps failing is not silent; the `aiplex.quota.unknown.scan_age` gauge
-grows meanwhile. A full scan takes about (attempt records ÷ 32) recovery
-intervals, so the figures and the warning lag by that much; the inventory
-query reads the store directly.
+grows meanwhile. After an upgrade from an earlier release the figures wait for the
+first audit of all attempt records. The inventory query reads the store directly.
 
 `unknown_warn_after` is set in the quota configuration file next to
 `recovery_interval`, as a Go duration between `1m` and `720h`. The default is
@@ -182,13 +188,26 @@ and the budget it holds is unavailable to other requests. Investigate the
 attempt (`aiplex quota attempt <id>`), and settle it from complete provider
 evidence through [reviewed reconciliation](#reviewed-terminal-reconciliation).
 
-**Limits.** This reports and warns; it does not page anyone, deliver
-notifications, or resolve, abort or expire attempts. Only the `unknown` state
-is counted: an attempt left in `dispatching` (for example, a replica stopped
-mid-request before it recorded the outcome) is not included. The metrics and
-the warning come from the recovery scan described above; they are per process,
-and every replica scans and reports the same shared store. This has not been
-run against a live provider or a production store.
+**Limits.** The metrics and the warning come from the recovery scan described above;
+they are per process, and every replica scans and reports the same shared store. This
+has not been run against a live provider or a production store.
+
+### Other open attempts
+
+Two more states hold budget and permits: `admitted`, before the call is sent, and
+`dispatching`, while it runs. An old one points to a call that hangs. `state` selects
+them. Their age counts from the admission and from the dispatch, and the page has no
+exposure summary.
+
+```sh
+aiplex quota inventory attempts --state dispatching --older-than 30m
+aiplex quota inventory attempts --state admitted --older-than 10m
+```
+
+The Console shows the same list on the QuotaPlex screen, with a filter for state and
+age. An attempt does not stay in these states for good. An admission that was never sent
+is aborted when it expires. A dispatch becomes `unknown` when the
+[replica that made it is gone](quotaplex-core.md#open-attempts-and-lost-replicas).
 
 ## Audited allocation loans
 
@@ -263,14 +282,15 @@ writes, historical repricing and implicit currency conversion are not supported.
 ## SDK and CLI
 
 The Go SDK provides `GetQuotaPolicy`, `ValidateQuotaPolicy`, `PreviewQuota`,
-`GetQuotaInventory`, `GetQuotaUnknownAttempts`, `GetQuotaBalance`, `GetQuotaLoan`, `GrantQuotaLoan`,
+`GetQuotaInventory`, `GetQuotaUnknownAttempts`, `GetQuotaOpenAttempts`, `GetQuotaBalance`, `GetQuotaLoan`, `GrantQuotaLoan`,
 `ReturnQuotaLoan`, `GetQuotaEvidence`, `PlanQuotaReconciliation`,
 `GetQuotaReconciliation` and `ApplyQuotaReconciliation`.
 
 ```sh
 aiplex quota policy
-aiplex quota inventory terminal-work --limit 20
+aiplex quota inventory terminal-pending --limit 20
 aiplex quota unknown --older-than 1h
+aiplex quota inventory attempts --state dispatching --older-than 30m
 aiplex quota balance <budget-key>
 aiplex quota policy-validate policy.json --expected-digest <active-digest>
 aiplex quota preview demand.json

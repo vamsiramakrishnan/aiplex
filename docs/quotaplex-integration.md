@@ -214,7 +214,9 @@ region, input ceiling, combined-output ceiling, source reference and an explicit
 issued/expiry interval. The deployment must verify those facts against its actual
 provider/version contract. A configured maximum, prompt byte count, tokenizer
 estimate or caller claim is not such evidence. The built-in adapter neither
-discovers nor enforces an upstream provider limit by declaring one here.
+discovers nor enforces an upstream provider limit by declaring one here. The
+[estimate for calls without a final report](#calls-without-a-final-usage-report)
+is a separate thing: it never widens or replaces an admission bound.
 
 The requested output limit must fit the attested combined output ceiling. The
 reservation conservatively covers each input/output subset; terminal settlement
@@ -359,25 +361,111 @@ the attempt before any retry. A cancelled scheduled request releases a
 reservation only when the engine confirms that dispatch has not occurred.
 Cancellation and abort errors propagate to the caller of the scheduler.
 
-The terminal outbox acknowledges evidence only after commit. `pending` or
-`processing` means settlement acknowledgement is incomplete. Exposure is released
-only by the ledger settlement, which may already have committed before the worker
-acknowledges it; `settled` confirms that transaction completed. Settlement can retry after restart without
-re-dispatching the provider. SSE terminal frames and terminal tool responses are
+A call's terminal evidence is accepted and settled in one transaction, before its
+final frame or answer is released. If that transaction cannot commit within its time,
+the evidence alone is stored, the call is answered, and the recovery worker settles it
+later. Until then its acknowledgement is `pending` and its hold remains. `settled`
+confirms that the ledger settlement committed. Settlement can retry after restart
+without re-dispatching the provider. SSE terminal frames and terminal tool responses are
 not released until their evidence is durably acknowledged. Cancellation uses a
 bounded durability context rather than discarding already received usage.
 For SSE, earlier frames/HTTP `200` headers may already be visible when final
 evidence fails. The final frame is withheld; callers must treat an incomplete
 stream as failure and inspect its attempt instead of relying on HTTP status alone.
 
-The module-owned worker scans bounded pages, drains pending evidence, recovers
-provably expired **undispatched** admissions and returns unused expired loans.
-It advances process-local scan cursors through per-item failures and periodically
-rescans; restart begins another scan without discarding durable evidence/work state.
-Workers share fenced leases/backoff so duplicate work cannot consume or refund
-twice. The built-in deployment supplies no native job-status resolver: uncertain
+The module-owned worker runs on every replica at each `recovery_interval`, without a
+leader. For each tenant it settles stored evidence, recovers provably expired
+**undispatched** admissions, moves dispatches that nobody can report on any more to
+`unknown`, returns unused expired loans and finishes interrupted organization
+allocations. It goes on reading pages of 100 while they contain something to do, for
+at most 10 seconds per tenant and kind of work in a pass, so a backlog goes down as
+fast as the store can write. An item that fails is retried with a growing delay and
+does not stop the ones after it. Workers share fenced leases and backoff so duplicate
+work cannot consume or refund twice. Restart begins another scan without discarding
+durable evidence or work state.
+
+The built-in deployment supplies no native job-status resolver: uncertain
 provider work without terminal evidence remains held. Token profiles never
 manufacture a final usage report from EOF, timeout or a disconnected client.
+
+### Evidence that waits for its settlement
+
+The worker publishes how much stored evidence waits and how old the oldest is:
+`aiplex_quota_settlement_backlog` and `aiplex_quota_settlement_oldest_age_seconds`
+([observability](observability.md#quotaplex-unknown-attempts)). It logs a warning when
+the oldest has waited for more than a minute, and `aiplex doctor` reports
+`QUOTA_SETTLEMENT_BACKLOG`. A few events that come and go are normal while the
+database is busy. A growing number means that calls end faster than the database can
+book them: their budgets are held for longer than necessary, and callers can be
+refused although the money is there.
+
+### Calls without a final usage report
+
+A call can end without terminal evidence: the client disconnects, the stream breaks,
+or the replica that served it is gone. AIPlex cannot know what the provider did or
+billed, so the attempt becomes `unknown` and keeps its full hold until terminal
+evidence or a [reviewed reconciliation](quotaplex-administration.md#reviewed-terminal-reconciliation)
+settles it. That is the default and the safe choice. It also means that a team whose
+calls are often cancelled can run out of a budget it has not spent. Such a call also keeps
+its place in every limit on open calls. A caller at that limit gets
+`429 QUOTA_CONCURRENCY_EXHAUSTED`, even if none of its calls is still running.
+
+Two settings let such attempts end by age. Both are off by default and take a Go
+duration from `1m` to `720h`:
+
+| Environment variable | Quota file | Ends |
+| --- | --- | --- |
+| `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` | `client_disconnect_settle_after` | Attempts whose client disconnected |
+| `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` | `unknown_auto_expire_after` | All unknown attempts, also those whose client disconnected if this time passes first |
+
+Neither ends an attempt that waits for batch results, that was answered by another
+model than the admitted one, or that has stored evidence.
+
+The attempt is then settled provisionally, with the larger of two figures for each
+meter:
+
+- what the provider reported before the call ended, in full, and
+- for text profiles, an **estimate**, but not more than the admission reserved: four
+  bytes of text count as one token. Input is every string, name and number of the
+  request, unless the provider already reported it, and counts as uncached. Output is
+  the text that arrived.
+
+The estimate leaves out what the gateway cannot see: a conversation the provider
+stores (`previous_response_id`), cached content referred to by name, and reasoning
+that was never sent. A meter with neither figure is settled as zero and marked
+`unknown` in the attempt's `usage_basis`. Budget views show how many requests were
+settled with an estimate (`estimated_requests`).
+
+Before you turn a setting on:
+
+- A provisional settlement is **final**. A usage report that arrives later is
+  refused, and the attempt cannot be corrected. Choose a time that is longer than your
+  longest call.
+- Until that time is over, the calls hold their full reservation and their place in the
+  limits. A budget or a limit that many callers share needs room for all of them: the calls
+  cancelled per second, times this time. Suppose 5% of 20 calls per second are cancelled.
+  With a release after one hour they take 3,600 places and as many reservations, and a
+  limit of 1,000 open calls is full after 17 minutes, for every caller. With a release
+  after five minutes they take 300.
+- Whether a provider bills a cancelled call, and for how much, is between you and the
+  provider. AIPlex cannot tell. Compare the estimate with your invoice.
+
+### Replicas that stop in the middle of a call
+
+Every replica signs its dispatches and shows every 15 seconds that it is running. When
+a replica is killed or loses its node, the others notice after 60 to 75 seconds, and
+its open calls become `unknown` with the reason `replica_lost` in the next recovery
+pass. They are then visible to `aiplex quota unknown`, the metrics and the settings
+above. Two things are lost with the replica: the text that it had already streamed, so an
+estimate covers only the input, and the call's record in the usage ledger, which is written
+when a call ends. A replica that is shut down in the normal way gives open calls time to finish
+([graceful shutdown](production-qualification.md#graceful-shutdown-and-drain)), and
+books those it has to cut off before it stops.
+
+A replica that had only lost its connection to the database reports its calls after
+all. A final usage report then settles the call. If there is none, the reason and the
+usage that the replica saw replace the assumption, and the time since the call became
+`unknown` goes on.
 
 Inspect a caller-owned attempt, or an administratively visible tenant attempt:
 
@@ -399,7 +487,7 @@ Verify real provider limits/prices, identity refresh, required grants, endpoint
 coverage, shared-store permissions, recovery lag, unknown-hold alerts and restore
 behavior before enabling a path. The local tests exercise mechanisms and native
 protocol fixtures; they do not prove live billing equivalence or deployed routing.
-Rolling budgets, minimum-throughput guarantees, native capacity reservation,
+Minimum-throughput guarantees, native capacity reservation,
 preemption, remote admission RPC, direct-route interception and additional
 specialized model/tool/agent adapters remain explicit work.
 
@@ -432,6 +520,13 @@ Evidence renewal and quantity-only quota revisions preserve queue history and sp
 credits; changes to funding eligibility, flow mapping or capacity structure require
 explicit migration. Protected admission credits are not upstream reserved capacity,
 stream token pacing or a minimum decode-throughput guarantee.
+
+Every call of a pool changes the same queue record, and each replica admits one call of
+a pool at a time. That bounds the rate of a pool: in a [local load
+test](production-qualification.md#calls-that-share-one-budget) with four replicas, all
+calls ran at 8 calls per second, and 80% of them at 16 calls per second. Measure your
+own rate before you put a busy route behind a scheduler. Routes without one are not
+affected.
 
 [Production qualification](production-qualification.md) includes real-emulator CI,
 reference benchmarks and exact local billing-evidence comparison.

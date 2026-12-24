@@ -2265,6 +2265,8 @@ export interface BudgetStatus {
   overrideGroup?: string | null;
   precedence?: number | null;
   unknownCostRequests: number | null;
+  /** Operator-only. Requests in `spent` that were settled with an estimate. */
+  estimatedRequests: number | null;
   onUnknownCost?: string | null;
   thresholds?: number[] | null;
   thresholdEvents: Array<Record<string, unknown>>;
@@ -2345,6 +2347,7 @@ export function parseBudgetStatus(data: unknown): BudgetStatus {
     overrideGroup: optString(obj, "override_group", "BudgetStatus"),
     precedence: optInt(obj, "precedence", "BudgetStatus"),
     unknownCostRequests: optInt(obj, "unknown_cost_requests", "BudgetStatus"),
+    estimatedRequests: optInt(obj, "estimated_requests", "BudgetStatus"),
     onUnknownCost: optString(obj, "on_unknown_cost", "BudgetStatus"),
     thresholds: optIntList(obj, "thresholds", "BudgetStatus"),
     thresholdEvents: budgetObjectList(obj, "threshold_events"),

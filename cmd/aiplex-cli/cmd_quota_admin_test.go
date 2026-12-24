@@ -68,6 +68,7 @@ func TestQuotaOlderThanRefusalsUseUsageExitCodes(t *testing.T) {
 		{"unknown", "--older-than", "-1h"},
 		{"inventory", "budgets", "--older-than", "1h"},
 		{"inventory", "attempts", "--older-than", "-5m"},
+		{"inventory", "loans", "--state", "unknown"},
 	} {
 		cmd := quotaCmd()
 		_, err := runSP(t, "", cmd, args...)
@@ -166,6 +167,35 @@ func TestQuotaUnknownTruncatedScanIsLabelledInEveryFormat(t *testing.T) {
 		if m["truncated"] != true || m["complete"] != false {
 			t.Fatalf("%s: %v", name, m)
 		}
+	}
+}
+
+// Before the first audit after an upgrade is done, a count is a lower bound and
+// "none" is not known.
+func TestQuotaUnknownBeforeTheFirstAudit(t *testing.T) {
+	for page, want := range map[string]string{
+		quotaUnknownPage: "ago: at least 2",
+		`{"kind":"attempts","records":[],"done":true,"unknown":{"as_of":"2026-11-09T14:00:00Z","attempts":0,"exposure":[]}}`: "Oldest:   unknown",
+	} {
+		var calls []spCall
+		spServer(t, &calls, map[string]string{"GET /api/v1/quota/inventory": strings.Replace(page, `"exposure"`, `"unaudited":true,"exposure"`, 1)})
+		out, err := runSP(t, "", quotaCmd(), "unknown", "--older-than", "1h")
+		if err != nil || !strings.Contains(out, want) || !strings.Contains(out, "Unaudited:") {
+			t.Fatalf("%v, want %q:\n%s", err, want, out)
+		}
+		j, _ := runQuotaStructured(t, "unknown")
+		if j.(map[string]any)["complete"] != false {
+			t.Fatal(j)
+		}
+	}
+}
+
+func TestQuotaInventoryByState(t *testing.T) {
+	var calls []spCall
+	spServer(t, &calls, map[string]string{"GET /api/v1/quota/inventory": `{"kind":"attempts","records":[{"kind":"attempt","id":"a-1","value":{}}],"done":true,"state":"dispatching","older_than":"10m0s"}`})
+	out, err := runSP(t, "", quotaCmd(), "inventory", "attempts", "--state", "dispatching", "--older-than", "10m")
+	if err != nil || !strings.Contains(out, "a-1") || len(calls) != 1 || !strings.Contains(calls[0].query, "state=dispatching") || !strings.Contains(calls[0].query, "older_than=10m0s") {
+		t.Fatalf("%v %+v\n%s", err, calls, out)
 	}
 }
 

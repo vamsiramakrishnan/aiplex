@@ -3,13 +3,9 @@ package apiserver
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
@@ -82,7 +78,6 @@ type quotaSchedulingDeployment struct {
 type scheduleTarget struct{ resource, operation, accessPoint string }
 
 type configuredSchedule struct {
-	mu         sync.Mutex
 	deployment quotaSchedulingDeployment
 	flows      map[scheduleTarget]map[string]string // payer to flow, empty payer is the wildcard
 	scheduler  *quotaplex.AtomicScheduler
@@ -116,7 +111,7 @@ func newQuotaScheduledAdmission(manifest []quotaSchedulingDeployment) (*quotaSch
 			return nil, fmt.Errorf("unique scheduler pool and bounded routes required")
 		}
 		if m.PollInterval == 0 {
-			m.PollInterval = 100 * time.Millisecond
+			m.PollInterval = quotaplex.SchedulerPoll
 		}
 		if m.PollInterval < time.Millisecond || m.PollInterval > time.Second {
 			return nil, fmt.Errorf("scheduler polling interval must be 1ms..1s")
@@ -185,8 +180,6 @@ func (a *quotaScheduledAdmission) Recheck(ctx context.Context, e *quotaplex.Engi
 		if entry.scheduler == nil {
 			return fmt.Errorf("scheduler not initialized")
 		}
-		entry.mu.Lock()
-		defer entry.mu.Unlock()
 		return entry.scheduler.Ready(ctx)
 	}
 	return nil
@@ -206,21 +199,7 @@ func (entry *configuredSchedule) resolveFlow(d quotaplex.Demand, payer string) (
 	return "", fmt.Errorf("scheduled target has no authorized flow")
 }
 
-// cancelUnfinished also covers a lost admission acknowledgement. A confirmed
-// cancellation without a grant has no hold. Otherwise only the engine can
-// determine whether it is safe to release the attempt.
-func (s *configuredSchedule) cancelUnfinished(ctx context.Context, e *quotaplex.Engine, d quotaplex.Demand) error {
-	s.mu.Lock()
-	status, cancelErr := s.scheduler.Cancel(ctx, d.AttemptID)
-	s.mu.Unlock()
-	if cancelErr == nil && (status.Decision == nil || !status.Decision.Allowed) {
-		return nil
-	}
-	abortErr := e.Abort(ctx, d.Context.TenantID, d.AttemptID)
-	return errors.Join(cancelErr, abortErr)
-}
-
-func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine, d quotaplex.Demand) (decision quotaplex.Decision, err error) {
+func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine, d quotaplex.Demand) (quotaplex.Decision, error) {
 	entry := a.entries[schedulerCoordinate(d.Context.TenantID, d.Target.PoolID)]
 	if entry == nil {
 		return e.Admit(ctx, d)
@@ -237,72 +216,5 @@ func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine
 		return quotaplex.Decision{}, err
 	}
 	deadline := time.Now().Add(entry.deployment.Config.Queue.MaxWait)
-	if stop, ok := ctx.Deadline(); ok && stop.Before(deadline) {
-		deadline = stop
-	}
-	entry.mu.Lock()
-	previous, getErr := entry.scheduler.Get(ctx, d.AttemptID)
-	entry.mu.Unlock()
-	if getErr == nil {
-		if previous.Decision != nil {
-			return e.Admit(ctx, d)
-		}
-		deadline = previous.Deadline
-	} else if !errors.Is(getErr, quotaplex.ErrNotFound) {
-		return quotaplex.Decision{}, getErr
-	}
-	entry.mu.Lock()
-	status, err := entry.scheduler.Enqueue(ctx, quotaplex.ScheduledRequest{Demand: d, FlowID: flow, Deadline: deadline})
-	entry.mu.Unlock()
-	if err != nil {
-		return quotaplex.Decision{}, err
-	}
-	finished := false
-	defer func() {
-		if !finished {
-			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			if cleanupErr := entry.cancelUnfinished(bounded, e, d); cleanupErr != nil {
-				err = errors.Join(err, fmt.Errorf("scheduled admission cleanup: %w", cleanupErr))
-			}
-		}
-	}()
-	timer := time.NewTicker(entry.deployment.PollInterval)
-	defer timer.Stop()
-	for {
-		if status.Decision != nil {
-			finished = true
-			return *status.Decision, nil
-		}
-		if status.State != "queued" {
-			if status.State == "expired" {
-				return quotaplex.Decision{}, context.DeadlineExceeded
-			}
-			return quotaplex.Decision{}, fmt.Errorf("scheduled attempt is %s", status.State)
-		}
-		if !time.Now().Before(deadline) {
-			return quotaplex.Decision{}, context.DeadlineExceeded
-		}
-		var nonce [16]byte
-		if _, err = rand.Read(nonce[:]); err != nil {
-			return quotaplex.Decision{}, err
-		}
-		entry.mu.Lock()
-		_, err = entry.scheduler.Next(ctx, hex.EncodeToString(nonce[:]))
-		if err == nil {
-			status, err = entry.scheduler.Get(ctx, d.AttemptID)
-		}
-		entry.mu.Unlock()
-		if err != nil {
-			return quotaplex.Decision{}, err
-		}
-		if status.Decision != nil {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return quotaplex.Decision{}, ctx.Err()
-		case <-timer.C:
-		}
-	}
+	return entry.scheduler.Admit(ctx, quotaplex.ScheduledRequest{Demand: d, FlowID: flow, Deadline: deadline}, entry.deployment.PollInterval)
 }

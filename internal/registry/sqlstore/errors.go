@@ -2,6 +2,7 @@ package sqlstore
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"modernc.org/sqlite"
@@ -11,6 +12,11 @@ import (
 func isRetryablePGError(err error) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && (pg.Code == "40001" || pg.Code == "40P01")
+}
+
+func isLockTimeout(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "55P03"
 }
 
 func isUniqueViolation(err error) bool {
@@ -23,4 +29,20 @@ func isUniqueViolation(err error) bool {
 		return sq.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE || sq.Code() == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY
 	}
 	return false
+}
+
+// isRejected reports that the database refused a value, so that repeating the
+// statement with it fails again. A key that exists already is not such a value: an
+// earlier try or another transaction has stored it, and callers handle that.
+func isRejected(err error) bool {
+	if isUniqueViolation(err) {
+		return false
+	}
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		// Errors about data, a constraint or a size limit.
+		return strings.HasPrefix(pg.Code, "22") || strings.HasPrefix(pg.Code, "23") || strings.HasPrefix(pg.Code, "54")
+	}
+	var sq *sqlite.Error
+	return errors.As(err, &sq) && (sq.Code()&0xff == sqlite3.SQLITE_CONSTRAINT || sq.Code()&0xff == sqlite3.SQLITE_TOOBIG)
 }

@@ -18,9 +18,11 @@ const (
 )
 
 // PrincipalUnknownExposure sums the budget reservations held by attempts in the
-// "unknown" state belonging to principalID across the requested budgetKeys.
-// Returns complete=false if the scan reaches its page bound or encounters
-// unreadable attempt records so callers know the tally may be a lower bound.
+// "unknown" state belonging to principalID across the requested budgetKeys. It
+// reads only the open attempts of that principal. Returns complete=false if the
+// tally may be a lower bound: the principal has more open attempts than the page
+// bound, one of them cannot be read, or the list of open attempts is not audited
+// yet after an upgrade.
 func (e *Engine) PrincipalUnknownExposure(ctx context.Context, tenant, principalID string, budgetKeys map[string]struct{}) (map[string]UnknownBudgetHold, bool, error) {
 	if err := e.checkTenant(tenant); err != nil {
 		return nil, false, err
@@ -28,55 +30,63 @@ func (e *Engine) PrincipalUnknownExposure(ctx context.Context, tenant, principal
 	if principalID == "" || len(budgetKeys) == 0 {
 		return nil, true, nil
 	}
-	holds := make(map[string]UnknownBudgetHold)
-	complete := true
-	after := ""
-	for page := 0; page < principalUnknownMaxPages; page++ {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		var records []Record
-		err := e.store.View(ctx, tenant, func(tx Tx) error {
-			var scanErr error
-			records, scanErr = tx.Scan(attemptKind, after, principalUnknownPageLimit)
-			return scanErr
-		})
+	tally := principalTally{holds: map[string]UnknownBudgetHold{}, budgets: budgetKeys, complete: true}
+	after := openAttemptRange(principalID)
+	for range principalUnknownMaxPages {
+		page, err := e.openAttempts(ctx, tenant, after, principalUnknownPageLimit)
 		if err != nil {
 			return nil, false, err
 		}
-		for _, rec := range records {
-			after = rec.ID
-			var attempt attemptRecord
-			if err := DecodeStoreValue(rec.Value, &attempt); err != nil {
-				complete = false
-				continue
+		tally.complete = tally.complete && page.audited
+		for i := range page.attempts {
+			if !ofPrincipal(page.attempts[i].entry, principalID) {
+				page.done = true
+				break
 			}
-			if attempt.Decision.State != "unknown" {
-				continue
-			}
-			if attempt.Demand.Context.PrincipalID != principalID && attempt.Demand.Principal.ID != principalID {
-				continue
-			}
-			for _, b := range attempt.Plan.Budgets {
-				if b.UnknownCost || b.Demand <= 0 {
-					continue
-				}
-				if _, want := budgetKeys[b.Key]; !want {
-					continue
-				}
-				cur := holds[b.Key]
-				if b.Demand > math.MaxInt64-cur.Amount {
-					complete = false
-				} else {
-					cur.Amount += b.Demand
-				}
-				cur.Attempts++
-				holds[b.Key] = cur
-			}
+			tally.add(&page.attempts[i])
 		}
-		if len(records) < principalUnknownPageLimit {
-			return holds, complete, nil
+		if page.done {
+			// An attempt that could not be read has no known principal.
+			nobody, err := e.openAttempts(ctx, tenant, openAttemptRange(""), 1)
+			if err != nil {
+				return nil, false, err
+			}
+			unattributed := len(nobody.attempts) > 0 && ofPrincipal(nobody.attempts[0].entry, "")
+			return tally.holds, tally.complete && !unattributed, nil
 		}
+		after = page.next
 	}
-	return holds, false, nil
+	return tally.holds, false, nil
+}
+
+type principalTally struct {
+	holds    map[string]UnknownBudgetHold
+	budgets  map[string]struct{}
+	complete bool
+}
+
+func (t *principalTally) add(attempt *openAttempt) {
+	if attempt.err != nil {
+		t.complete = false
+		return
+	}
+	if attempt.stale() || attempt.Decision.State != "unknown" {
+		return
+	}
+	for _, b := range attempt.Plan.Budgets {
+		if b.UnknownCost || b.Demand <= 0 {
+			continue
+		}
+		if _, wanted := t.budgets[b.Key]; !wanted {
+			continue
+		}
+		hold := t.holds[b.Key]
+		if b.Demand > math.MaxInt64-hold.Amount {
+			t.complete = false
+		} else {
+			hold.Amount += b.Demand
+		}
+		hold.Attempts++
+		t.holds[b.Key] = hold
+	}
 }

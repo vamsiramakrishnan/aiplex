@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestPrometheusRulesCoverStaleAndAbsentQuotaUnknownMetrics(t *testing.T) {
+func TestPrometheusRulesCoverQuotaHealth(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join("..", "deploy", "observability", "prometheus-rules.yaml")
@@ -102,5 +102,16 @@ func TestPrometheusRulesCoverStaleAndAbsentQuotaUnknownMetrics(t *testing.T) {
 	}
 	if !strings.Contains(absentRule.Expr, "up{") {
 		t.Errorf("AIPlexQuotaUnknownMetricsAbsent expr %q must guard absent() with API up status", absentRule.Expr)
+	}
+
+	// 3. Late bookings, also when it is unknown how late they are.
+	backlog, ok := byAlert["AIPlexQuotaSettlementBacklog"]
+	if !ok {
+		t.Fatal("missing AIPlexQuotaSettlementBacklog alert in deploy/observability/prometheus-rules.yaml")
+	}
+	for _, want := range []string{"aiplex_quota_settlement_oldest_age_seconds > ", "aiplex_quota_settlement_backlog > 0 unless aiplex_quota_settlement_oldest_age_seconds"} {
+		if !strings.Contains(backlog.Expr, want) {
+			t.Errorf("AIPlexQuotaSettlementBacklog expr %q must contain %q", backlog.Expr, want)
+		}
 	}
 }

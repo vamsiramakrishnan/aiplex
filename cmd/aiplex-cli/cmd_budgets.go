@@ -1250,7 +1250,7 @@ func renderBudgetStatus(out io.Writer, st *aiplex.BudgetStatus) {
 		spTable(out, []string{"WINDOW", "LIMIT", "SPENT", "RESERVED", "REMAINING", "RANGE"}, rows)
 	} else {
 		fmt.Fprintf(out, "  Window:    %s to %s\n", st.Window.Start.UTC().Format("2006-01-02 15:04Z"), st.Window.End.UTC().Format("2006-01-02 15:04Z"))
-		fmt.Fprintf(out, "  Limit:     %s %s\n  Spent:     %s\n  Reserved:  %s (held by requests in flight)\n  Remaining: %s\n", st.Limit, unit, st.Spent, st.Reserved, st.Remaining)
+		_, _ = fmt.Fprintf(out, "  Limit:     %s %s\n  Spent:     %s\n  Reserved:  %s (held by calls that run or whose outcome is unknown; see aiplex quota unknown)\n  Remaining: %s\n", st.Limit, unit, st.Spent, st.Reserved, st.Remaining)
 	}
 	if st.IncludeToolCalls && st.IncludeAgentCalls {
 		fmt.Fprintln(out, "  Counts:    model, tool and agent calls")
@@ -1268,6 +1268,9 @@ func renderBudgetStatus(out io.Writer, st *aiplex.BudgetStatus) {
 			fmt.Fprintf(out, " (on_unknown_cost %s)", st.OnUnknownCost)
 		}
 		fmt.Fprintln(out)
+	}
+	if st.EstimatedRequests != nil && *st.EstimatedRequests > 0 {
+		fmt.Fprintf(out, "  Estimated: %d request(s) ended without a usage report; spent includes an estimate for them\n", *st.EstimatedRequests)
 	}
 	if len(st.ThresholdEvents) > 0 {
 		fmt.Fprintln(out, "\nThresholds crossed")

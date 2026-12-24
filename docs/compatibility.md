@@ -15,6 +15,55 @@ A patch may correct behaviour that allowed an unauthorised request, accepted inv
 
 The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
 
+## Upgrade from 2.2.0
+
+### Quota
+
+**Calls end differently**
+
+- A call without a final usage report that ends by age is now booked with an
+  [estimate](quotaplex-integration.md#calls-without-a-final-usage-report). 2.2.0 booked
+  only what the provider had reported, often nothing. If you use
+  `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` or
+  `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER`, expect budgets to show more usage, and the
+  calls that 2.2.0 had not released yet to be released soon after the upgrade. Those calls
+  have no estimate and are booked as 2.2.0 would have, often with 0. To charge them,
+  reconcile them before you use the settings again.
+- Calls of a replica that was killed become `unknown` about a minute later. Calls that
+  2.2.0 left in the state `dispatching` become `unknown` 24 hours after their dispatch.
+  An alert on `aiplex_quota_unknown_attempts` can therefore fire after the upgrade for
+  calls that were already stuck.
+- `503 QUOTA_BUSY` is new. It replaces `503 QUOTA_UNAVAILABLE` where calls waited too
+  long for the same records. Both mean that the call was not sent.
+
+**The first audit.** Open calls are now kept in a list. After the upgrade every replica
+helps to read the recorded attempts once and adds what 2.2.0 left open. Until that is
+done, `aiplex quota unknown` prints "at least" and the API sets `unaudited`. The metrics
+`aiplex_quota_unknown_*` are absent for so long, and on a large installation the alert
+`AIPlexQuotaUnknownMetricsAbsent` can fire. The log line `quota attempt audit is complete`
+says when it is over.
+
+**While both versions run**
+
+- Do not lower the [allocation of a tenant](organization-allocation.md). A 2.2.0 replica
+  lowers it without the lock that the new replicas rely on, and the tenant could spend
+  more than the new allocation.
+- Calls of 2.2.0 replicas are missing from the list of open calls until the next audit,
+  at most 24 hours later.
+- Usage that a 2.2.0 replica stores at the very moment in which a new replica releases
+  the same call by age, or applies a reviewed reconciliation to it, is not noticed. The
+  release or the reconciliation stands, and the stored usage stays in
+  `aiplex_quota_settlement_backlog`. A release time longer than your longest call makes
+  this very unlikely. To rule it out, leave `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER`
+  and `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` unset and apply no reconciliation until
+  the last 2.2.0 replica has stopped.
+- A 2.2.0 replica that changes a budget erases its count of requests settled with an
+  estimate (`estimated_requests`). The count is complete for windows that begin after the
+  last 2.2.0 replica has stopped.
+
+**Rollback.** 2.2.0 can read all records of the new version. It does not know
+`estimated_requests` and erases the count from the budgets it changes.
+
 ## Upgrade from 2.1.0
 
 Existing access points, budgets, policies, SDKs and database schemas remain

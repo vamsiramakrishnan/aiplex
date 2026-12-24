@@ -8,21 +8,59 @@ import (
 	"time"
 )
 
+// attemptFootprint covers a transition of one attempt and its ledger entries.
+func attemptFootprint(attempt string, actions ...string) Footprint {
+	footprint := Footprint{Own: []Key{{Kind: attemptKind, ID: attempt}}}
+	for _, action := range actions {
+		footprint.Own = append(footprint.Own, Key{Kind: ledgerKind, ID: quotaHash(attempt, action)})
+	}
+	return footprint
+}
+
 // ClaimDispatch is a single successful transition, not an idempotent permission
 // to invoke upstream repeatedly. If its response is lost, inspect the stored
 // attempt and reconcile possible work; a second claim never grants dispatch.
 // The host must reauthorize execution immediately before calling this method.
 func (e *Engine) ClaimDispatch(ctx context.Context, tenant, attempt string) (DispatchClaim, error) {
+	return e.claimDispatch(ctx, tenant, attempt, dispatchFacts{})
+}
+
+// ClaimProxiedDispatch claims a call that a proxy outside this process makes. The
+// proxy can report the outcome until reportUntil. If it has not done so by then,
+// the attempt becomes unknown. See PartialUsage for the estimate.
+func (e *Engine) ClaimProxiedDispatch(ctx context.Context, tenant, attempt string, reportUntil time.Time, estimated Vector) (DispatchClaim, error) {
+	if !validAccountingTime(reportUntil) {
+		return DispatchClaim{}, fmt.Errorf("a proxied dispatch needs a time limit for its report")
+	}
+	return e.claimDispatch(ctx, tenant, attempt, dispatchFacts{reportUntil: reportUntil.UTC(), estimated: estimated})
+}
+
+// dispatchFacts is what recovery needs if the outcome of a call never arrives.
+// One of the first two is set, or neither if the caller did not say who makes the
+// call.
+type dispatchFacts struct {
+	replica     string    // the process that makes the call
+	reportUntil time.Time // when a proxy can no longer report
+	estimated   Vector    // what the request alone is expected to consume
+}
+
+func (e *Engine) claimDispatch(ctx context.Context, tenant, attempt string, facts dispatchFacts) (DispatchClaim, error) {
 	if err := e.checkTenant(tenant); err != nil {
 		return DispatchClaim{}, err
 	}
+	if err := ValidateVector(facts.estimated); err != nil {
+		return DispatchClaim{}, err
+	}
+	facts.estimated = CloneVector(facts.estimated)
 	if !validAccountingTime(e.clock().UTC()) {
 		return DispatchClaim{}, fmt.Errorf("valid quota clock required")
 	}
 	var claim DispatchClaim
-	err := e.store.Update(ctx, tenant, func(tx Tx) error {
+	footprint := attemptFootprint(attempt, "dispatch")
+	footprint.Reference = []Key{{Kind: organizationEnrollmentKind, ID: "required"}, {Kind: policyKind, ID: e.policy.policyRecordKey}}
+	err := updateKeys(ctx, e.store, tenant, footprint, func(tx Tx) error {
 		claim = DispatchClaim{}
-		return e.claimDispatchTx(tx, tenant, attempt, &claim)
+		return e.claimDispatchTx(tx, tenant, attempt, facts, &claim)
 	})
 	if err != nil {
 		return DispatchClaim{}, err
@@ -30,7 +68,7 @@ func (e *Engine) ClaimDispatch(ctx context.Context, tenant, attempt string) (Dis
 	return claim, nil
 }
 
-func (e *Engine) claimDispatchTx(tx Tx, tenant, attempt string, claim *DispatchClaim) error {
+func (e *Engine) claimDispatchTx(tx Tx, tenant, attempt string, facts dispatchFacts, claim *DispatchClaim) error {
 	var record attemptRecord
 	if err := tx.Get(attemptKind, attempt, &record); err != nil {
 		return err
@@ -47,7 +85,7 @@ func (e *Engine) claimDispatchTx(tx Tx, tenant, attempt string, claim *DispatchC
 	if record.Decision.TenantID != tenant || record.Demand.AttemptID != attempt {
 		return ErrConflict
 	}
-	org, err := allocationRecord[string](tx, "org-enrollment", "required")
+	org, err := allocationRecord[string](tx, organizationEnrollmentKind, "required")
 	if err != nil {
 		return err
 	}
@@ -59,6 +97,7 @@ func (e *Engine) claimDispatchTx(tx Tx, tenant, attempt string, claim *DispatchC
 	}
 	record.DispatchClaim = DispatchClaim{TenantID: tenant, AttemptID: attempt, Fence: 1}
 	record.DispatchAt = now
+	record.DispatchedBy, record.ReportUntil, record.EstimatedUsage = facts.replica, facts.reportUntil, facts.estimated
 	record.Decision.State = "dispatching"
 	if err := tx.Put(attemptKind, attempt, record); err != nil {
 		return err
@@ -107,6 +146,18 @@ func membershipValidAt(membership Membership, now time.Time) bool {
 // terminal usage is known. The same claim may pin one immutable native resource;
 // neither pinning nor replaying it releases exposure or permits another dispatch.
 func (e *Engine) RecordProviderResource(ctx context.Context, claim DispatchClaim, resourceID string) error {
+	return e.recordResource(ctx, claim, resourceID, false)
+}
+
+// AwaitResults is RecordProviderResource for a job whose usage arrives with its
+// results, such as a batch. The same transaction makes the attempt wait for them,
+// so that the loss of this process at any moment cannot make a job that the
+// provider works on look like a call that has been given up.
+func (e *Engine) AwaitResults(ctx context.Context, claim DispatchClaim, resourceID string) error {
+	return e.recordResource(ctx, claim, resourceID, true)
+}
+
+func (e *Engine) recordResource(ctx context.Context, claim DispatchClaim, resourceID string, awaitResults bool) error {
 	if err := e.checkTenant(claim.TenantID); err != nil {
 		return err
 	}
@@ -117,82 +168,41 @@ func (e *Engine) RecordProviderResource(ctx context.Context, claim DispatchClaim
 	if !validAccountingTime(now) {
 		return fmt.Errorf("valid quota clock required")
 	}
-	return e.store.Update(ctx, claim.TenantID, func(tx Tx) error {
-		var record attemptRecord
-		if err := tx.Get(attemptKind, claim.AttemptID, &record); err != nil {
+	actions := []string{"provider-resource"}
+	if awaitResults {
+		actions = append(actions, unknownActions...)
+	}
+	return updateKeys(ctx, e.store, claim.TenantID, attemptFootprint(claim.AttemptID, actions...), func(tx Tx) error {
+		if err := recordResourceTx(tx, claim, resourceID, now); err != nil || !awaitResults {
 			return err
 		}
-		if record.DispatchClaim != claim {
-			return ErrConflict
-		}
-		if record.ProviderResource != "" {
-			if record.ProviderResource != resourceID {
-				return ErrConflict
-			}
-			return nil
-		}
-		if record.Decision.State != "dispatching" && record.Decision.State != "unknown" {
-			return ErrInvalidTransition
-		}
-		record.ProviderResource = resourceID
-		if err := tx.Put(attemptKind, claim.AttemptID, record); err != nil {
-			return err
-		}
-		return tx.Create(ledgerKind, quotaHash(claim.AttemptID, "provider-resource"), ledgerEntry{AttemptID: claim.AttemptID, Action: "provider-resource", At: now, Policy: record.Plan.Policy, ProviderResourceID: resourceID})
+		_, err := markUnknownTx(tx, claim, UnknownAwaitingResults, PartialUsage{}, now)
+		return err
 	})
 }
 
-// MarkUnknown retains every spending hold and concurrency permit. A timeout,
-// disconnect or expired local lease cannot prove provider work has stopped.
-func (e *Engine) MarkUnknown(ctx context.Context, claim DispatchClaim, reason string) error {
-	return e.MarkUnknownWithObserved(ctx, claim, reason, nil)
-}
-
-// MarkUnknownWithObserved marks an attempt unknown while retaining any
-// lower-bound meter observations captured before the stream ended.
-func (e *Engine) MarkUnknownWithObserved(ctx context.Context, claim DispatchClaim, reason string, observed Vector) error {
-	if err := e.checkTenant(claim.TenantID); err != nil {
+func recordResourceTx(tx Tx, claim DispatchClaim, resourceID string, now time.Time) error {
+	var record attemptRecord
+	if err := tx.Get(attemptKind, claim.AttemptID, &record); err != nil {
 		return err
 	}
-	if reason == "" || len(reason) > 1024 {
-		return fmt.Errorf("bounded unknown-work reason required")
+	if record.DispatchClaim != claim {
+		return ErrConflict
 	}
-	var cleanObserved Vector
-	if len(observed) > 0 {
-		if err := ValidateVector(observed); err != nil {
-			return err
-		}
-		cleanObserved = CloneVector(observed)
-	}
-	now := e.clock().UTC()
-	if !validAccountingTime(now) {
-		return fmt.Errorf("valid quota clock required")
-	}
-	return e.store.Update(ctx, claim.TenantID, func(tx Tx) error {
-		var record attemptRecord
-		if err := tx.Get(attemptKind, claim.AttemptID, &record); err != nil {
-			return err
-		}
-		if record.DispatchClaim != claim || claim.Fence == 0 {
+	if record.ProviderResource != "" {
+		if record.ProviderResource != resourceID {
 			return ErrConflict
 		}
-		if record.Decision.State == "unknown" {
-			return nil
-		}
-		if record.Decision.State != "dispatching" {
-			return ErrInvalidTransition
-		}
-		record.Decision.State = "unknown"
-		record.UnknownAt = now
-		record.UnknownReason = reason
-		if len(cleanObserved) > 0 {
-			record.ObservedUsage = cleanObserved
-		}
-		if err := tx.Put(attemptKind, claim.AttemptID, record); err != nil {
-			return err
-		}
-		return tx.Create(ledgerKind, quotaHash(claim.AttemptID, "unknown"), ledgerEntry{AttemptID: claim.AttemptID, Action: "unknown", At: now, Policy: record.Plan.Policy, Usage: cleanObserved})
-	})
+		return nil
+	}
+	if record.Decision.State != "dispatching" && record.Decision.State != "unknown" {
+		return ErrInvalidTransition
+	}
+	record.ProviderResource = resourceID
+	if err := tx.Put(attemptKind, claim.AttemptID, record); err != nil {
+		return err
+	}
+	return tx.Create(ledgerKind, quotaHash(claim.AttemptID, "provider-resource"), ledgerEntry{AttemptID: claim.AttemptID, Action: "provider-resource", At: now, Policy: record.Plan.Policy, ProviderResourceID: resourceID})
 }
 
 // Abort releases only a known-undispatched attempt. Rate capacity was consumed
@@ -205,7 +215,13 @@ func (e *Engine) Abort(ctx context.Context, tenant, attempt string) error {
 	if !validAccountingTime(now) {
 		return fmt.Errorf("valid quota clock required")
 	}
-	return e.store.Update(ctx, tenant, func(tx Tx) error {
+	footprint, err := e.closing(ctx, tenant, attempt, attemptFootprint(attempt, "abort"))
+	if err != nil {
+		return err
+	}
+	var crossed []ThresholdCrossing
+	err = updateKeys(ctx, e.store, tenant, footprint, func(tx Tx) error {
+		crossed = nil
 		var record attemptRecord
 		if err := tx.Get(attemptKind, attempt, &record); err != nil {
 			return err
@@ -216,16 +232,22 @@ func (e *Engine) Abort(ctx context.Context, tenant, attempt string) error {
 		if record.Decision.State != "admitted" || !record.Decision.Allowed {
 			return ErrInvalidTransition
 		}
-		changes, err := releaseAttempt(tx, record, nil, nil, now)
+		var changes []budgetMutation
+		changes, crossed, err = releaseAttempt(tx, record, nil, nil, nil, now)
 		if err != nil {
 			return err
 		}
 		record.Decision.State, record.Decision.Reason = "aborted", ReasonAborted
-		if err := tx.Put(attemptKind, attempt, record); err != nil {
+		if err := closeAttempt(tx, attempt, record); err != nil {
 			return err
 		}
 		return tx.Create(ledgerKind, quotaHash(attempt, "abort"), ledgerEntry{AttemptID: attempt, Action: "release", At: now, Policy: record.Plan.Policy, Budgets: changes})
 	})
+	if err != nil {
+		return err
+	}
+	e.reportCrossed(crossed)
+	return nil
 }
 
 type usageRecord struct {
@@ -237,25 +259,45 @@ type usageRecord struct {
 // balance and permit updates. It prices against the original immutable plan.
 // Actual overruns are retained as consumption/debt and block future admissions.
 func (e *Engine) Settle(ctx context.Context, settlement Settlement) (Decision, error) {
-	return e.settle(ctx, settlement, "")
+	result, err := e.settle(ctx, settlement, settlementTerms{})
+	return result.decision, err
 }
 
-func (e *Engine) settle(ctx context.Context, settlement Settlement, reviewedEvidenceDigest string) (Decision, error) {
+// settlementTerms tells what a settlement rests on if not on the provider's final
+// report.
+type settlementTerms struct {
+	// reviewedDigest identifies the accepted evidence that an administrator's
+	// reconciliation replaces.
+	reviewedDigest string
+	// basis is set for provisional usage: where the quantity of each meter that
+	// is not certain comes from.
+	basis map[string]string
+}
+
+func (e *Engine) settle(ctx context.Context, settlement Settlement, terms settlementTerms) (settlementResult, error) {
 	if err := e.validateSettlementInput(settlement); err != nil {
-		return Decision{}, err
+		return settlementResult{}, err
 	}
 	now := e.clock().UTC()
 	if !validAccountingTime(now) {
-		return Decision{}, fmt.Errorf("valid quota clock required")
+		return settlementResult{}, fmt.Errorf("valid quota clock required")
 	}
-	eventDigest, settlementDigest := settlementDigests(settlement)
-	var result Decision
-	err := e.store.Update(ctx, settlement.TenantID, func(tx Tx) error {
-		return settleTx(tx, settlement, eventDigest, settlementDigest, reviewedEvidenceDigest, now, &result)
+	footprint := attemptFootprint(settlement.AttemptID, "settle")
+	footprint.Own = append(footprint.Own, Key{Kind: usageKind, ID: settlement.EventID},
+		Key{Kind: terminalAttemptKind, ID: settlement.AttemptID}, Key{Kind: terminalEvidenceKind, ID: settlement.EventID})
+	footprint, err := e.closing(ctx, settlement.TenantID, settlement.AttemptID, footprint)
+	if err != nil {
+		return settlementResult{}, err
+	}
+	var result settlementResult
+	err = updateKeys(ctx, e.store, settlement.TenantID, footprint, func(tx Tx) error {
+		result, err = settleTx(tx, settlement, terms, now)
+		return err
 	})
 	if err != nil {
-		return Decision{}, err
+		return settlementResult{}, err
 	}
+	e.reportCrossed(result.crossed)
 	return result, nil
 }
 
@@ -275,47 +317,57 @@ func (e *Engine) validateSettlementInput(settlement Settlement) error {
 	return ValidateVector(settlement.Usage)
 }
 
-func settleTx(tx Tx, settlement Settlement, eventDigest, settlementDigest, reviewedEvidenceDigest string, now time.Time, result *Decision) error {
+// settlementResult is what a transaction has settled.
+type settlementResult struct {
+	decision Decision
+	crossed  []ThresholdCrossing
+	repeated bool // an earlier transaction did it; crossed is empty
+}
+
+func settleTx(tx Tx, settlement Settlement, terms settlementTerms, now time.Time) (settlementResult, error) {
+	eventDigest, settlementDigest := settlementDigests(settlement)
 	if err := tx.Prefetch([]Key{
 		{Kind: attemptKind, ID: settlement.AttemptID}, {Kind: usageKind, ID: settlement.EventID},
 		{Kind: terminalAttemptKind, ID: settlement.AttemptID}, {Kind: terminalEvidenceKind, ID: settlement.EventID},
 	}); err != nil {
-		return err
+		return settlementResult{}, err
 	}
-	*result = Decision{}
 	var record attemptRecord
 	if err := tx.Get(attemptKind, settlement.AttemptID, &record); err != nil {
-		return err
+		return settlementResult{}, err
 	}
 	if record.DispatchClaim != settlement.Claim {
-		return ErrConflict
+		return settlementResult{}, ErrConflict
 	}
 	if err := validateSettlementModel(record.Demand, settlement); err != nil {
-		return err
+		return settlementResult{}, err
 	}
 	if record.ProviderResource != "" && record.ProviderResource != settlement.ProviderResourceID {
-		return fmt.Errorf("terminal usage does not identify the pinned provider resource: %w", ErrConflict)
+		return settlementResult{}, fmt.Errorf("terminal usage does not identify the pinned provider resource: %w", ErrConflict)
 	}
-	if err := checkQueuedSettlement(tx, &record, settlement, eventDigest, reviewedEvidenceDigest); err != nil {
-		return err
+	if err := checkQueuedSettlement(tx, &record, settlement, eventDigest, terms.reviewedDigest); err != nil {
+		return settlementResult{}, err
 	}
-	done, err := checkSettlementIdempotency(tx, &record, settlement, eventDigest, settlementDigest, result)
-	if err != nil || done {
-		return err
+	done, err := checkSettlementIdempotency(tx, &record, settlement, eventDigest, settlementDigest)
+	if err != nil {
+		return settlementResult{}, err
+	}
+	if done {
+		return settlementResult{decision: record.Decision, repeated: true}, nil
 	}
 	actual, grossMoney, err := computeSettlementActual(record, settlement)
 	if err != nil {
-		return err
+		return settlementResult{}, err
 	}
-	changes, err := releaseAttempt(tx, record, actual, grossMoney, now)
+	changes, crossed, err := releaseAttempt(tx, record, actual, grossMoney, terms.basis, now)
 	if err != nil {
-		return err
+		return settlementResult{}, err
 	}
 	var grossActual Vector
 	if !settlement.Unpriced && record.Plan.DiscountDen > 0 && len(grossMoney) > 0 {
 		grossActual, err = AddVectors(CloneVector(settlement.Usage), grossMoney)
 		if err != nil {
-			return err
+			return settlementResult{}, err
 		}
 	}
 	overrun := settlementHasOverrun(record.Plan, actual, changes) || exceedsTokenGroups(record.Demand, actual)
@@ -324,21 +376,23 @@ func settleTx(tx Tx, settlement Settlement, eventDigest, settlementDigest, revie
 		record.Decision.Reason = ReasonSettledOverrun
 	}
 	record.Unpriced = settlement.Unpriced
+	record.UsageBasis = terms.basis
 	record.Actual, record.GrossActual, record.SettlementDigest, record.ProviderResource = actual, grossActual, settlementDigest, settlement.ProviderResourceID
-	if err := tx.Put(attemptKind, settlement.AttemptID, record); err != nil {
-		return err
+	if err := closeAttempt(tx, settlement.AttemptID, record); err != nil {
+		return settlementResult{}, err
 	}
 	if err := tx.Create(usageKind, settlement.EventID, usageRecord{AttemptID: settlement.AttemptID, Digest: eventDigest}); err != nil {
-		return err
+		return settlementResult{}, err
 	}
-	if err := tx.Create(ledgerKind, quotaHash(settlement.AttemptID, "settle"), ledgerEntry{AttemptID: settlement.AttemptID, Action: "consume", At: now, Policy: record.Plan.Policy, Budgets: changes, Usage: actual, EventID: settlement.EventID, ProviderResourceID: settlement.ProviderResourceID}); err != nil {
-		return err
+	if err := tx.Create(ledgerKind, quotaHash(settlement.AttemptID, "settle"), ledgerEntry{AttemptID: settlement.AttemptID, Action: "consume", At: now, Policy: record.Plan.Policy, Budgets: changes, Usage: actual, UsageBasis: terms.basis, EventID: settlement.EventID, ProviderResourceID: settlement.ProviderResourceID}); err != nil {
+		return settlementResult{}, err
 	}
-	*result = record.Decision
-	return nil
+	return settlementResult{decision: record.Decision, crossed: crossed}, nil
 }
 
-func checkSettlementIdempotency(tx Tx, record *attemptRecord, settlement Settlement, eventDigest, settlementDigest string, result *Decision) (bool, error) {
+// checkSettlementIdempotency reports whether the attempt is already settled with
+// this usage.
+func checkSettlementIdempotency(tx Tx, record *attemptRecord, settlement Settlement, eventDigest, settlementDigest string) (bool, error) {
 	// Older event digests omit pricing mode. Keep their identity stable and
 	// compare mode separately, even if both results would cost exactly zero.
 	if record.Decision.State == "settled" && record.Unpriced != settlement.Unpriced {
@@ -350,7 +404,6 @@ func checkSettlementIdempotency(tx Tx, record *attemptRecord, settlement Settlem
 		if event.AttemptID != settlement.AttemptID || event.Digest != eventDigest || record.Decision.State != "settled" || record.SettlementDigest != settlementDigest {
 			return false, ErrConflict
 		}
-		*result = record.Decision
 		return true, nil
 	} else if !errors.Is(eventErr, ErrNotFound) {
 		return false, eventErr
@@ -362,7 +415,6 @@ func checkSettlementIdempotency(tx Tx, record *attemptRecord, settlement Settlem
 		if err := tx.Create(usageKind, settlement.EventID, usageRecord{AttemptID: settlement.AttemptID, Digest: eventDigest}); err != nil {
 			return false, err
 		}
-		*result = record.Decision
 		return true, nil
 	}
 	if record.Decision.State != "dispatching" && record.Decision.State != "unknown" {
@@ -453,19 +505,25 @@ func planHasMoneyBudget(plan Plan) bool {
 	return false
 }
 
-func releaseAttempt(tx Tx, record attemptRecord, actual, grossMoney Vector, now time.Time) ([]budgetMutation, error) {
+func releaseAttempt(tx Tx, record attemptRecord, actual, grossMoney Vector, basis map[string]string, now time.Time) ([]budgetMutation, []ThresholdCrossing, error) {
 	changes := make([]budgetMutation, 0, len(record.Plan.Budgets))
+	var crossed []ThresholdCrossing
 	for _, limit := range record.Plan.Budgets {
 		state, err := loadBudget(tx, limit)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if state.Held < limit.Demand {
-			return nil, fmt.Errorf("reservation hold underflow: %w", ErrConflict)
+			return nil, nil, fmt.Errorf("reservation hold underflow: %w", ErrConflict)
 		}
 		state.Held -= limit.Demand
 		var consumed int64
+		estimated := false
 		for _, meter := range budgetMeters(limit) {
+			// Money follows from the other quantities, so it is never better known.
+			if basis[meter] != "" || (len(basis) > 0 && record.Plan.Meters[meter].Unit == "money") {
+				estimated = true
+			}
 			qty := actual[meter]
 			if limit.MeteringBasis == MeteringBasisGross && grossMoney != nil {
 				if g, ok := grossMoney[meter]; ok {
@@ -473,36 +531,52 @@ func releaseAttempt(tx Tx, record attemptRecord, actual, grossMoney Vector, now 
 				}
 			}
 			if consumed, err = checkedAdd(consumed, qty); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if limit.isRolling() {
-			if err := releaseRollingBudget(&state, limit, record.AdmittedAt, consumed, now); err != nil {
-				return nil, err
+			if err := releaseRollingBudget(&state, limit, record.AdmittedAt, consumed, estimated, now); err != nil {
+				return nil, nil, err
 			}
 		} else {
 			state.Consumed, err = checkedAdd(state.Consumed, consumed)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
+			}
+			if estimated {
+				state.Estimated++
 			}
 		}
-		state.Crossed = crossThresholds(state, limit, now)
+		for _, cross := range crossThresholds(&state, limit, now) {
+			crossed = append(crossed, ThresholdCrossing{TenantID: record.Demand.Context.TenantID, Draw: record.draw(limit), Cross: cross})
+		}
 		if err := tx.Put(budgetKind, limit.Key, state); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		changes = append(changes, budgetMutation{Key: limit.Key, MeterID: limit.MeterID, Held: -limit.Demand, Consumed: consumed})
 	}
 	if err := releaseConcurrency(tx, record); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return changes, nil
+	return changes, crossed, nil
 }
 
-func releaseRollingBudget(state *budgetRecord, limit BudgetLimit, admittedAt time.Time, consumed int64, now time.Time) error {
+// draw returns the budget draw that a limit of the attempt's plan was made from. A
+// limit of the policy itself has none, but also no thresholds.
+func (r attemptRecord) draw(limit BudgetLimit) BudgetDraw {
+	for _, d := range r.Demand.Budgets {
+		if d.counter(r.Plan.Policy.ID, limit.Window).Key == limit.Key {
+			return d
+		}
+	}
+	return BudgetDraw{}
+}
+
+func releaseRollingBudget(state *budgetRecord, limit BudgetLimit, admittedAt time.Time, consumed int64, estimated bool, now time.Time) error {
 	if err := pruneRolling(state, limit, now); err != nil {
 		return err
 	}
-	if consumed > 0 {
+	if consumed > 0 || estimated {
 		gran := state.RollingGranularity
 		bStart, err := alignedBucketStart(admittedAt, limit.Period.Duration, gran)
 		if err != nil {
@@ -519,7 +593,7 @@ func releaseRollingBudget(state *budgetRecord, limit BudgetLimit, admittedAt tim
 					state.RollingDebtUntil = until
 				}
 			}
-		} else if err := addRollingBucketConsumption(state, bStart, consumed); err != nil {
+		} else if err := addRollingBucketConsumption(state, bStart, consumed, estimated); err != nil {
 			return err
 		}
 		if err := pruneRolling(state, limit, now); err != nil {
@@ -529,7 +603,11 @@ func releaseRollingBudget(state *budgetRecord, limit BudgetLimit, admittedAt tim
 	return nil
 }
 
-func addRollingBucketConsumption(state *budgetRecord, bStart time.Time, consumed int64) error {
+func addRollingBucketConsumption(state *budgetRecord, bStart time.Time, consumed int64, estimated bool) error {
+	calls := int64(0)
+	if estimated {
+		calls = 1
+	}
 	for i := range state.Rolling {
 		if state.Rolling[i].Start.Equal(bStart) {
 			sum, err := checkedAdd(state.Rolling[i].Consumed, consumed)
@@ -537,13 +615,14 @@ func addRollingBucketConsumption(state *budgetRecord, bStart time.Time, consumed
 				return err
 			}
 			state.Rolling[i].Consumed = sum
+			state.Rolling[i].Estimated += calls
 			return nil
 		}
 	}
 	if len(state.Rolling) >= maxRollingBuckets {
 		return fmt.Errorf("rolling bucket count exceeded %d", maxRollingBuckets)
 	}
-	state.Rolling = append(state.Rolling, rollingBucket{Start: bStart, Consumed: consumed})
+	state.Rolling = append(state.Rolling, rollingBucket{Start: bStart, Consumed: consumed, Estimated: calls})
 	sort.Slice(state.Rolling, func(i, j int) bool { return state.Rolling[i].Start.Before(state.Rolling[j].Start) })
 	return nil
 }

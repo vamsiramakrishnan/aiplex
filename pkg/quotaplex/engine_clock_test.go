@@ -3,6 +3,7 @@ package quotaplex
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -161,45 +162,41 @@ func TestAtomicSchedulerStillRejectsAGenuinelyRewoundAccountingClock(t *testing.
 	}
 }
 
-// A scheduling adapter can delay the transaction and owns its input slice.
-// Neither the old clock nor modified hints can authorize a reservation.
+// A keyed store can wait for the records of an admission and owns the footprint
+// it is given. Neither the old clock nor a changed footprint can authorize a
+// reservation.
 type admissionWaitStore struct {
 	Store
-	before func(string, []string)
+	before func(string, Footprint)
 }
 
-func (s admissionWaitStore) UpdateAdmission(ctx context.Context, tenant string, keys []string, fn func(Tx) error) error {
-	s.before(tenant, keys)
+func (s admissionWaitStore) UpdateKeys(ctx context.Context, tenant string, footprint Footprint, fn func(Tx) error) error {
+	s.before(tenant, footprint)
 	return s.Update(ctx, tenant, fn)
 }
 
-func TestAdmissionBudgetHintsAreNotAuthority(t *testing.T) {
+func TestAdmissionFootprintIsNotAuthority(t *testing.T) {
 	now := queueTestNow
 	store := &admissionWaitStore{Store: NewMemoryStore()}
 	engine := engineFixture(t, engineFixturePolicy(now), func() time.Time { return now }, store)
 	engineActivate(t, engine, "")
-	demand := engineFixtureDemand(now, "budget-hints", 10)
+	demand := engineFixtureDemand(now, "footprint", 10)
 	want, err := engine.policy.Resolve(demand, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	called := false
-	store.before = func(tenant string, keys []string) {
+	store.before = func(tenant string, footprint Footprint) {
 		called = true
-		if tenant != "tenant" || len(keys) != len(want.Budgets) {
-			t.Fatalf("wrong hint set %s %v", tenant, keys)
+		if tenant != "tenant" || !slices.Equal(footprint.Shared, want.counterKeys()) {
+			t.Fatalf("wrong shared records for %s: %v", tenant, footprint.Shared)
 		}
-		for i, key := range keys {
-			if key != want.Budgets[i].Key {
-				t.Fatalf("wrong budget key %s", key)
-			}
-		}
-		clear(keys)
+		clear(footprint.Shared)
 	}
 	if decision := engineAdmit(t, engine, demand); !called || !decision.Allowed {
 		t.Fatal(called, decision)
 	}
-	store.before = func(string, []string) { now = demand.Principal.Membership.ExpiresAt }
+	store.before = func(string, Footprint) { now = demand.Principal.Membership.ExpiresAt }
 	second := engineFixtureDemand(now, "after-wait", 1)
 	if decision := engineAdmit(t, engine, second); decision.Allowed || decision.Reason != ReasonMembershipInvalid {
 		t.Fatal(decision)

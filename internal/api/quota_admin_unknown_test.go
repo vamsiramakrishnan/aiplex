@@ -19,12 +19,28 @@ func TestQuotaInventoryOlderThanListsUnknownAttemptsWithExposure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireOpen := func(state, query string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, adminRequest("GET", "/quota/inventory?kind=attempts&state="+state+query, "", "reader", "", nil))
+		var page quotaplex.AdministrationPage
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || w.Code != 200 || page.State != state || len(page.Records) != want || (page.Unknown != nil) != (state == "unknown") {
+			t.Fatalf("%s%s: %d %s", state, query, w.Code, w.Body.String())
+		}
+	}
+	requireOpen("admitted", "", 1)
 	if err = lease.BeforeDispatch(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	requireOpen("admitted", "", 0)
+	requireOpen("dispatching", "", 1)
+	requireOpen("dispatching", "&older_than=1h", 0)
 	if err = lease.Finish(context.Background(), execution.Result{StatusCode: 200, Err: errors.New("stream truncated before final usage")}); !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
 		t.Fatal(err)
 	}
+
+	requireOpen("dispatching", "", 0)
+	requireOpen("unknown", "&older_than=0s", 1)
 
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, adminRequest("GET", "/quota/inventory?kind=attempts&older_than=0s&limit=20", "", "reader", "", nil))
@@ -65,6 +81,10 @@ func TestQuotaInventoryOlderThanListsUnknownAttemptsWithExposure(t *testing.T) {
 		"/quota/inventory?kind=attempts&older_than=1h&older_than=2h",
 		"/quota/inventory?kind=budgets&older_than=1h",
 		"/quota/inventory?kind=attempts&older_than=1h&limit=65",
+		"/quota/inventory?kind=attempts&state=settled",
+		"/quota/inventory?kind=attempts&state=",
+		"/quota/inventory?kind=attempts&state=unknown&state=admitted",
+		"/quota/inventory?kind=loans&state=unknown",
 	} {
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, adminRequest("GET", path, "", "reader", "", nil))

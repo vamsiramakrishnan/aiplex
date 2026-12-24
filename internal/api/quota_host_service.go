@@ -132,6 +132,7 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 		if err != nil {
 			return nil, err
 		}
+		engine.SetReplica(h.replica)
 		var baic BAICSpendPolicy
 		if tenant.BusinessAICode != nil {
 			baic = tenant.BusinessAICode.clone()
@@ -741,7 +742,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		}
 		return quotaAdmissionError(err)
 	}
-	usagePolicy := quotaUsagePolicy(binding, proof)
+	usagePolicy := quotaUsagePolicy(binding, proof, in.Body)
 	if requiresPositiveCost(demand.Budgets) {
 		usagePolicy.UnpricedOnRejection = true
 	}

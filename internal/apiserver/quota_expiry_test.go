@@ -79,32 +79,43 @@ func TestExpiredAttestationIsBindingLocalAtRestart(t *testing.T) {
 	}
 }
 
-func TestUnchangedUnknownWarningIsThrottledWithoutHidingMovement(t *testing.T) {
+// On a busy tenant the figures differ in every scan. They are in the metrics; the
+// log says once an hour that the state lasts.
+func TestUnknownAttemptsAreLoggedOnceAnHour(t *testing.T) {
 	logs := captureLog(t)
-	clock := time.Now().UTC()
-	old := clock.Add(-2 * time.Hour)
-	worker := quotaWorker{tenant: "tenant"}
-	m := &quotaRuntime{warnAfter: time.Hour, clock: func() time.Time { return clock }}
-	scan := func(n int) {
-		m.observeUnknown(&worker, quotaplex.RecoveryReport{Done: true, Unknown: unknownSummary(clock, n, &old)}, nil)
-		if !worker.completedAt.Equal(clock) {
+	clock := time.Date(2026, 11, 9, 14, 0, 0, 0, time.UTC)
+	fake := &scriptedRecovery{}
+	m := scriptedRuntime(fake, &clock)
+	scan := func(attempts, unreadable int) {
+		t.Helper()
+		oldest := clock.Add(-2 * time.Hour)
+		found := unknownSummary(clock, attempts, &oldest)
+		found.Unreadable = unreadable
+		fake.attempts(scriptedPage{report: quotaplex.RecoveryReport{Done: true, Unknown: found}})
+		m.pass(t.Context())
+		if !m.workers[0].completedAt.Equal(clock) {
 			t.Fatal("stopped publishing metrics")
 		}
 	}
-	scan(1)
-	clock = clock.Add(20 * time.Second)
-	scan(1)
-	if strings.Count(logs.String(), "still hold budget") != 1 {
-		t.Fatal("unchanged warning repeated", logs.String())
+	lines := func(want int, why string) {
+		t.Helper()
+		if got := strings.Count(logs.String(), "still hold budget"); got != want {
+			t.Fatalf("%s: %d warnings, want %d: %s", why, got, want, logs)
+		}
 	}
-	scan(2)
+	for n := range 12 {
+		scan(n+1, 0)
+		clock = clock.Add(5 * time.Second)
+	}
+	lines(1, "a minute with more attempts and another oldest one in every pass")
 	clock = clock.Add(time.Hour)
-	scan(2)
-	scan(0)
-	scan(2)
-	if strings.Count(logs.String(), "still hold budget") != 4 {
-		t.Fatal("missed change, reminder or recurrence", logs.String())
-	}
+	scan(12, 0)
+	lines(2, "an hour later")
+	scan(12, 1)
+	lines(3, "a record that cannot be read")
+	scan(0, 0)
+	scan(1, 0)
+	lines(4, "a new occurrence")
 }
 
 func TestProviderOverrunFallbackRequiresIndependentEvidence(t *testing.T) {

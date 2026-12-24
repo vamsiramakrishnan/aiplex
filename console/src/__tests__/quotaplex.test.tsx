@@ -76,6 +76,31 @@ it('shows attempt columns and treats a zero time as unknown', async () => {
   expect(row).toHaveTextContent('local-models'); expect(row).toHaveTextContent('compat.chat-completions'); expect(row).toHaveTextContent('settled'); expect(row).toHaveTextContent('unknown')
 })
 
+it('lists the settlements that still wait, with the reason of the last failure', async () => {
+  vi.mocked(api.quotaInventory).mockImplementation(async (kind: string) => ({ kind, done: true, as_of: policy.as_of, records: kind === 'terminal-pending' ? [
+    { id: 'event-1', kind: 'terminal-pending', value: { event_id: 'event-1', digest: 'sha256:1', attempt_id: 'attempt-1', accepted_at: policy.as_of, last_error_code: 'price_unavailable' } },
+    { id: 'event-2', kind: 'terminal-pending', value: { event_id: 'event-2', digest: 'sha256:2' } },
+  ] : [] }))
+  render(<QuotaPlex />)
+  fireEvent.change(await screen.findByLabelText('Inventory'), { target: { value: 'terminal-pending' } })
+  await screen.findByRole('button', { name: 'Show details of event-1' })
+  const [, first, second] = screen.getAllByRole('row')
+  expect(first).toHaveTextContent('attempt-1'); expect(first).toHaveTextContent('price_unavailable')
+  expect(second.textContent).toContain('unknown') // a record of release 2.2
+})
+
+it('lists open attempts by state and age, and says when the list may be incomplete', async () => {
+  vi.mocked(api.quotaInventory).mockResolvedValue({ kind: 'attempts', done: true, as_of: policy.as_of, records: [], unaudited: true })
+  render(<QuotaPlex />)
+  fireEvent.change(await screen.findByLabelText('Inventory'), { target: { value: 'attempts' } })
+  expect(screen.queryByLabelText('Age')).toBeNull()
+  fireEvent.change(screen.getByLabelText('State'), { target: { value: 'dispatching' } })
+  await waitFor(() => expect(api.quotaInventory).toHaveBeenLastCalledWith('attempts', '', { state: 'dispatching', olderThan: '0s' }))
+  fireEvent.change(screen.getByLabelText('Age'), { target: { value: '1h' } })
+  await waitFor(() => expect(api.quotaInventory).toHaveBeenLastCalledWith('attempts', '', { state: 'dispatching', olderThan: '1h' }))
+  expect(await screen.findByText(/first audit after an upgrade has not finished/)).toBeInTheDocument()
+})
+
 it('shows budget amounts in the units of their policy meter, and says when the meter is unknown', async () => {
   vi.mocked(api.quotaPolicy).mockResolvedValue({ ...policy, policy: { ...policy.policy, meters: { usd: { id: 'usd', unit: 'money', currency: 'USD', scale: 6 }, requests: { id: 'requests', unit: 'requests' } }, budgets: [{ id: 'budget:eng', meter_id: 'usd' }] } })
   vi.mocked(api.quotaInventory).mockResolvedValue({ kind: 'budgets', done: true, as_of: policy.as_of, records: [

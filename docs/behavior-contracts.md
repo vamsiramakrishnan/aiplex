@@ -483,9 +483,9 @@ once when its last owner finishes. Use the same immutable policy generation
 to decide which access points and meters apply. A changed input or exported
 copy cannot change that decision. Reject stale generations before dispatch.
 Prefer the matching access point over an authorized payer route. Reject
-ambiguous wildcard overlap and uncovered operations. For SQL admission,
-wait for overlapping budget IDs before taking a connection. Other tenants and
-disjoint budgets can progress. Cancellation releases a waiter's claims.
+ambiguous wildcard overlap and uncovered operations. On PostgreSQL, calls
+that share a counter wait for each other in the order in which they came.
+Other tenants and calls without a shared counter do not wait.
 
 ### `recovery.settlement` Let only the current worker publish a result
 
@@ -493,9 +493,12 @@ A provider read can outlive its lease. Check the owner and generation in
 the transaction that accepts the first immutable evidence. A superseded
 worker leaves the hold untouched. Verify both attempt and evidence digest
 before processing a recovery index entry. Inconsistent entries keep their
-exposure visible and cannot consume a different attempt. After a crash
-between enqueue and acknowledgement, resume from durable evidence without
-dispatching or charging twice.
+exposure visible and cannot consume a different attempt. Accept evidence and
+settle it in one transaction. If the settlement cannot commit, keep the
+evidence and settle it later. After a crash or a lost reply, resume from
+durable evidence without dispatching or charging twice. Calls of a replica that
+is gone become unknown. They keep their hold until evidence or an operator
+releases it.
 
 ### `recovery.configuration` Resume reads and writes at the right revision
 

@@ -189,22 +189,41 @@ func TestMeBudgetsReportsUnknownHeldAndAttempts(t *testing.T) {
 		Tenant:    bFix.h.Tenant,
 		Now:       func() time.Time { return now },
 	})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/me/budgets", nil)
-	req = req.WithContext(context.WithValue(req.Context(), keyWIFIdentity, aliceID))
-	rec := httptest.NewRecorder()
-	meH.GetBudgets(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /me/budgets: status=%d body=%s", rec.Code, rec.Body.String())
+	view := func() MeBudgetsResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/me/budgets", nil)
+		req = req.WithContext(context.WithValue(req.Context(), keyWIFIdentity, aliceID))
+		rec := httptest.NewRecorder()
+		meH.GetBudgets(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /me/budgets: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp MeBudgetsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Budgets) != 1 {
+			t.Fatalf("expected 1 budget, got %+v", resp.Budgets)
+		}
+		return resp
 	}
-	var resp MeBudgetsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(resp.Budgets) != 1 {
-		t.Fatalf("expected 1 budget, got %+v", resp.Budgets)
-	}
+	resp := view()
 	b := resp.Budgets[0]
 	if b.Held == nil || *b.Held != "1" || b.UnknownHeld == nil || *b.UnknownHeld != "1" || b.UnknownAttempts != 1 {
 		t.Fatalf("expected held=1, unknown_held=1, unknown_attempts=1, got %+v", b)
+	}
+	// Attempts of an earlier release may be missing until the first audit is done.
+	if !resp.UnknownIncomplete {
+		t.Fatal("figures from an unaudited list were shown as complete")
+	}
+	worker, err := quotaplex.NewRecovery(engine, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if audit, err := worker.AuditAttempts(t.Context(), "tenant"); err != nil || !audit.Complete {
+		t.Fatalf("%+v %v", audit, err)
+	}
+	if resp = view(); resp.UnknownIncomplete || resp.Budgets[0].UnknownAttempts != 1 {
+		t.Fatalf("%+v", resp)
 	}
 }

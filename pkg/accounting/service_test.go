@@ -3,9 +3,13 @@ package accounting
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -136,6 +140,40 @@ func TestLostDispatchAcknowledgementThenUnknownWriteFailure(t *testing.T) {
 	}
 }
 
+// The host's checks refer to the request. A call can wait minutes for its provider,
+// and its lease must not keep the request in memory for so long.
+func TestDispatchedCallLetsGoOfItsRequest(t *testing.T) {
+	cfg, _ := accountingFixture(t)
+	engine := cfg.Engine
+	held := func() weak.Pointer[[1 << 16]byte] {
+		request := new([1 << 16]byte)
+		cfg.Admit = func(ctx context.Context, demand quotaplex.Demand) (quotaplex.Decision, error) {
+			request[0]++
+			return engine.Admit(ctx, demand)
+		}
+		cfg.Authorize = func(context.Context, quotaplex.Demand) error {
+			request[0]++
+			return nil
+		}
+		return weak.Make(request)
+	}()
+	lease, err := Admit(t.Context(), cfg)
+	cfg = Config{}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GC(); held.Value() == nil {
+		t.Fatal("the checks before the dispatch have lost their request")
+	}
+	if err := lease.BeforeDispatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GC(); held.Value() != nil {
+		t.Error("a dispatched call still holds its request")
+	}
+	runtime.KeepAlive(lease)
+}
+
 func TestAccountingTerminalOutboxRetryAndReplayDoNotDoubleCharge(t *testing.T) {
 	cfg, store := accountingFixture(t)
 	lease := admitFixture(t, cfg)
@@ -230,25 +268,81 @@ func TestAccountingAdmissionOwnsDemandAndMeterMapping(t *testing.T) {
 	}
 }
 
+// The provider works on a batch that it has accepted, and will charge for it,
+// whatever happens here afterwards. Such an attempt must never look like a call
+// whose outcome is merely unknown, because those may be released by age.
 func TestAccountingBatchCreationRetainsExposureUntilResults(t *testing.T) {
-	cfg, _ := accountingFixture(t)
-	cfg.Policy.Mode = AsyncBatch
-	lease := admitFixture(t, cfg)
-	if err := lease.BeforeDispatch(context.Background()); err != nil {
-		t.Fatal(err)
+	const waiting = quotaplex.UnknownAwaitingResults
+	for name, test := range map[string]struct {
+		id     string // recorded before the exchange ends
+		result execution.Result
+		err    error
+		reason string
+	}{
+		"created":                    {"batches/1", execution.Result{StatusCode: 201, ResponseComplete: true}, nil, waiting},
+		"created, but not delivered": {"batches/1", execution.Result{StatusCode: 201, Err: io.ErrUnexpectedEOF}, quotaplex.ErrTerminalEvidenceRequired, waiting},
+		"created without an id":      {"", execution.Result{StatusCode: 200, Err: errors.New("invalid resource response")}, quotaplex.ErrTerminalEvidenceRequired, waiting},
+		"failed":                     {"", execution.Result{StatusCode: 500, ResponseComplete: true}, quotaplex.ErrTerminalEvidenceRequired, usageUnavailable},
+		"no answer":                  {"", execution.Result{Err: io.ErrUnexpectedEOF}, quotaplex.ErrTerminalEvidenceRequired, usageUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			cfg, _ := accountingFixture(t)
+			cfg.Policy.Mode = AsyncBatch
+			lease := admitFixture(t, cfg)
+			if err := lease.BeforeDispatch(ctx); err != nil {
+				t.Fatal(err)
+			}
+			check := func(reason string) {
+				t.Helper()
+				info, err := cfg.Engine.GetAttempt(ctx, "tenant", "attempt")
+				if err != nil || info.Decision.State != "unknown" || info.UnknownReason != reason || info.ProviderResource != test.id {
+					t.Fatalf("%+v %v", info, err)
+				}
+			}
+			if test.id != "" {
+				if err := lease.Resource(ctx, execution.Resource{Kind: "batch", ID: test.id}); err != nil {
+					t.Fatal(err)
+				}
+				check(waiting) // this process may be gone before it calls Finish
+			}
+			if err := lease.Finish(ctx, test.result); !errors.Is(err, test.err) {
+				t.Fatal(err)
+			}
+			check(test.reason)
+			if got := balance(t, cfg); got.Held != 4 || got.Consumed != 0 {
+				t.Fatalf("batch acceptance became zero usage: %+v", got)
+			}
+		})
 	}
-	if err := lease.Resource(context.Background(), execution.Resource{Kind: "batch", ID: "native-batch"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Finish(context.Background(), execution.Result{StatusCode: 201, ResponseComplete: true}); err != nil {
-		t.Fatal(err)
-	}
-	if got := balance(t, cfg); got.Held != 4 || got.Consumed != 0 {
-		t.Fatalf("batch acceptance became zero usage: %+v", got)
-	}
-	info, err := cfg.Engine.GetAttempt(context.Background(), "tenant", "attempt")
-	if err != nil || info.Decision.State != "unknown" || info.ProviderResource != "native-batch" {
-		t.Fatalf("batch recovery coordinate lost: %+v %v", info, err)
+}
+
+// After an answer from two model versions no price can be trusted, so such an
+// attempt waits for a review like one that another model answered from the start.
+func TestAccountingNamesAChangeOfTheModel(t *testing.T) {
+	for reason, versions := range map[string][]string{
+		quotaplex.UnknownModelMismatch: {"other"},
+		quotaplex.UnknownModelChanged:  {"model-v1", "other"},
+	} {
+		ctx := t.Context()
+		cfg, _ := accountingFixture(t)
+		cfg.Policy.ModelVersion, cfg.Demand.Target.ModelVersion = "model-v1", "model-v1"
+		lease := admitFixture(t, cfg)
+		if err := lease.BeforeDispatch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for _, version := range versions {
+			err := lease.Observe(ctx, execution.Observation{Source: "upstream", ModelVersion: version})
+			if (err != nil) != (version == "other") {
+				t.Fatal(version, err)
+			}
+		}
+		if err := lease.Finish(ctx, execution.Result{StatusCode: 200, Err: context.Canceled}); !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
+			t.Fatal(err)
+		}
+		if info, err := cfg.Engine.GetAttempt(ctx, "tenant", "attempt"); err != nil || info.UnknownReason != reason {
+			t.Fatalf("%s, want %s (%v)", info.UnknownReason, reason, err)
+		}
 	}
 }
 
@@ -284,6 +378,32 @@ func TestAdmissionErrorMapsClosedReasonSet(t *testing.T) {
 		if status.RetryAfter != 3*time.Second {
 			t.Errorf("%s: RetryAfter = %v, want 3s", info.Reason, status.RetryAfter)
 		}
+		// The caller may have no running call at all.
+		if strings.Contains(status.Message, "counts until it is settled") != (info.Reason == quotaplex.ReasonConcurrencyExhausted) {
+			t.Errorf("%s: %s", info.Reason, status.Message)
+		}
+	}
+}
+
+func TestAdmissionErrorTellsBusyRecordsFromAnUnavailableStore(t *testing.T) {
+	busy := fmt.Errorf("%w: could not obtain lock on row", quotaplex.ErrContention)
+	for _, test := range []struct {
+		err        error
+		code       string
+		retryAfter time.Duration
+	}{
+		{busy, "QUOTA_BUSY", busyRetryAfter},
+		{fmt.Errorf("claim: %w", busy), "QUOTA_BUSY", busyRetryAfter},
+		{errors.New("connection refused"), "QUOTA_UNAVAILABLE", 0},
+		{context.DeadlineExceeded, "QUOTA_UNAVAILABLE", 0},
+	} {
+		var status *execution.StatusError
+		if !errors.As(AdmissionError(test.err), &status) || status.Status != 503 || status.Code != test.code || status.RetryAfter != test.retryAfter {
+			t.Errorf("%v: %+v", test.err, status)
+		}
+	}
+	if category := ClassifyQuotaUnavailableError(busy); category != "serialization_conflict" {
+		t.Error(category)
 	}
 }
 

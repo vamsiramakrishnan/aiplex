@@ -125,6 +125,9 @@ type executionRun struct {
 	// protocols whose responses carry no model identifier (Bedrock Converse:
 	// the versioned modelId is the URL path selector and is not echoed).
 	dispatchedModel string
+	// text is the size of the generated text that a stream has delivered so far.
+	// Only the goroutine that reads the response uses it.
+	text int64
 }
 
 func (r *executionRun) lifecycle() *execution.Run {
@@ -152,11 +155,25 @@ func (r *executionRun) resource(value Resource) error {
 func (r *executionRun) observe(value UsageObservation) error {
 	return r.lifecycle().Observe(execution.Observation{Source: value.Source, EventID: value.EventID, ResourceID: value.ResourceID, ModelVersion: value.ModelVersion, Counters: value.Counters, Cumulative: value.Cumulative, Terminal: value.Terminal, Bound: value.Bound, Dimensions: value.Dimensions})
 }
+
+// received counts the generated text of a stream event, so that a call that ends
+// without a usage report can still be estimated.
+func (r *executionRun) received(event nativePayload) {
+	if r != nil && !requestCountRun(r) && event.decodeRoot() == nil {
+		r.text += event.generatedText()
+	}
+}
 func (r *executionRun) finish(result execution.Result) error {
+	if r == nil {
+		return nil
+	}
+	result.OutputText = r.text
 	return r.lifecycle().Finish(result)
 }
 func (r *executionRun) close() {
-	_ = r.lifecycle().Close(execution.Result{Err: errors.New("execution response incomplete")})
+	if r != nil {
+		_ = r.lifecycle().Close(execution.Result{Err: errors.New("execution response incomplete"), OutputText: r.text})
+	}
 }
 
 func writeAuthorizeError(w http.ResponseWriter, err error) {

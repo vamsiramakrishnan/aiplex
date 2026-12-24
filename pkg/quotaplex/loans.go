@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"time"
 )
@@ -122,6 +123,52 @@ func validateLoanRecord(record loanRecord) error {
 	return nil
 }
 
+// loanTerms is what the policy alone decides about a loan.
+type loanTerms struct {
+	rule             LoanRule
+	lender, borrower BudgetLimit
+	ruleIndexID      string
+}
+
+func (e *Engine) loanTerms(request LoanRequest, now time.Time) (loanTerms, error) {
+	policy := e.policy.policy
+	at := slices.IndexFunc(policy.Sharing, func(rule LoanRule) bool { return rule.ID == request.RuleID })
+	if at < 0 || request.Amount > policy.Sharing[at].MaxAmount {
+		return loanTerms{}, fmt.Errorf("loan is not permitted by sharing policy: %w", ErrDenied)
+	}
+	terms := loanTerms{rule: policy.Sharing[at]}
+	var lender, borrower BudgetRule
+	for _, rule := range policy.Budgets {
+		switch rule.ID {
+		case terms.rule.LenderRuleID:
+			lender = rule
+		case terms.rule.BorrowerRuleID:
+			borrower = rule
+		}
+	}
+	var err error
+	if terms.lender, err = loanBudgetLimit(e.policy, lender, now); err != nil {
+		return loanTerms{}, err
+	}
+	if terms.borrower, err = loanBudgetLimit(e.policy, borrower, now); err != nil {
+		return loanTerms{}, err
+	}
+	if !request.ExpiresAt.After(now) || request.ExpiresAt.After(now.Add(terms.rule.MaxDuration)) || request.ExpiresAt.After(terms.lender.Window.End) || request.ExpiresAt.After(terms.borrower.Window.End) {
+		return loanTerms{}, fmt.Errorf("loan expiry exceeds its duration or accounting windows: %w", ErrDenied)
+	}
+	terms.ruleIndexID = quotaHash("loan-rule", policy.ID, terms.rule.ID, terms.borrower.Key)
+	return terms, nil
+}
+
+// loanFootprint covers a transition of one loan. Both budgets are shared with
+// every admission of the two accounts.
+func loanFootprint(id, lender, borrower, ruleIndex string) Footprint {
+	return Footprint{
+		Shared: []Key{{Kind: budgetKind, ID: lender}, {Kind: budgetKind, ID: borrower}, {Kind: loanIndexKind, ID: borrower}, {Kind: loanRuleIndexKind, ID: ruleIndex}},
+		Own:    []Key{{Kind: loanKind, ID: id}},
+	}
+}
+
 // GrantLoan lends only uncommitted original allocation. Borrowed credit is
 // deliberately excluded from lendable capacity, preventing recursive lending.
 // MaxAmount bounds outstanding loans for this rule and borrower window.
@@ -135,8 +182,15 @@ func (e *Engine) GrantLoan(ctx context.Context, request LoanRequest) (LoanInfo, 
 	if !validAccountingTime(now) {
 		return LoanInfo{}, fmt.Errorf("valid quota clock required")
 	}
+	footprint := Footprint{Own: []Key{{Kind: loanKind, ID: request.ID}}}
+	terms, termsErr := e.loanTerms(request, now)
+	if termsErr == nil {
+		footprint = loanFootprint(request.ID, terms.lender.Key, terms.borrower.Key, terms.ruleIndexID)
+	}
+	footprint.Own = append(footprint.Own, Key{Kind: loanLedgerKind, ID: quotaHash(request.ID, "grant")})
+	footprint.Reference = []Key{e.ReadyKey()}
 	var result LoanInfo
-	err := e.store.Update(ctx, request.TenantID, func(tx Tx) error {
+	err := updateKeys(ctx, e.store, request.TenantID, footprint, func(tx Tx) error {
 		result = LoanInfo{}
 		var existing loanRecord
 		if err := tx.Get(loanKind, request.ID, &existing); err == nil {
@@ -158,53 +212,25 @@ func (e *Engine) GrantLoan(ctx context.Context, request LoanRequest) (LoanInfo, 
 		if head != e.policy.ref || now.Before(e.policy.policy.EffectiveAt) || (!e.policy.policy.ExpiresAt.IsZero() && !now.Before(e.policy.policy.ExpiresAt)) {
 			return fmt.Errorf("loan policy is not active: %w", ErrConflict)
 		}
-		var terms LoanRule
-		found := false
-		for _, rule := range e.policy.policy.Sharing {
-			if rule.ID == request.RuleID {
-				terms, found = rule, true
-				break
-			}
+		if termsErr != nil {
+			return termsErr
 		}
-		if !found || request.Amount > terms.MaxAmount {
-			return fmt.Errorf("loan is not permitted by sharing policy: %w", ErrDenied)
-		}
-		var lenderRule, borrowerRule BudgetRule
-		for _, rule := range e.policy.policy.Budgets {
-			if rule.ID == terms.LenderRuleID {
-				lenderRule = rule
-			}
-			if rule.ID == terms.BorrowerRuleID {
-				borrowerRule = rule
-			}
-		}
-		lenderLimit, err := loanBudgetLimit(e.policy, lenderRule, now)
+		lender, err := loadBudget(tx, terms.lender)
 		if err != nil {
 			return err
 		}
-		borrowerLimit, err := loanBudgetLimit(e.policy, borrowerRule, now)
+		borrower, err := loadBudget(tx, terms.borrower)
 		if err != nil {
 			return err
 		}
-		if !request.ExpiresAt.After(now) || request.ExpiresAt.After(now.Add(terms.MaxDuration)) || request.ExpiresAt.After(lenderLimit.Window.End) || request.ExpiresAt.After(borrowerLimit.Window.End) {
-			return fmt.Errorf("loan expiry exceeds its duration or accounting windows: %w", ErrDenied)
-		}
-		lender, err := loadBudget(tx, lenderLimit)
-		if err != nil {
-			return err
-		}
-		borrower, err := loadBudget(tx, borrowerLimit)
-		if err != nil {
-			return err
-		}
-		lendable := new(big.Int).SetInt64(lenderLimit.Limit)
-		for _, value := range []int64{lender.Held, lender.Consumed, lender.Debited, terms.ProtectedFloor} {
+		lendable := new(big.Int).SetInt64(terms.lender.Limit)
+		for _, value := range []int64{lender.Held, lender.Consumed, lender.Debited, terms.rule.ProtectedFloor} {
 			lendable.Sub(lendable, big.NewInt(value))
 		}
 		if lendable.Cmp(big.NewInt(request.Amount)) < 0 {
 			return fmt.Errorf("lender has no uncommitted protected capacity: %w", ErrDenied)
 		}
-		index, err := readLoanIndex(tx, borrowerLimit.Key)
+		index, err := readLoanIndex(tx, terms.borrower.Key)
 		if err != nil {
 			return err
 		}
@@ -214,12 +240,11 @@ func (e *Engine) GrantLoan(ctx context.Context, request LoanRequest) (LoanInfo, 
 		if loanIndexContains(index.IDs, request.ID) {
 			return fmt.Errorf("loan index has no matching record: %w", ErrConflict)
 		}
-		ruleIndexID := quotaHash("loan-rule", e.policy.policy.ID, terms.ID, borrowerLimit.Key)
 		var ruleIndex loanRuleIndex
-		if err := tx.Get(loanRuleIndexKind, ruleIndexID, &ruleIndex); err != nil && !errors.Is(err, ErrNotFound) {
+		if err := tx.Get(loanRuleIndexKind, terms.ruleIndexID, &ruleIndex); err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if validateLoanIndex(loanIndex{IDs: ruleIndex.IDs}) != nil || loanIndexContains(ruleIndex.IDs, request.ID) || ruleIndex.Outstanding < 0 || ruleIndex.Outstanding > terms.MaxAmount || request.Amount > terms.MaxAmount-ruleIndex.Outstanding {
+		if validateLoanIndex(loanIndex{IDs: ruleIndex.IDs}) != nil || loanIndexContains(ruleIndex.IDs, request.ID) || ruleIndex.Outstanding < 0 || ruleIndex.Outstanding > terms.rule.MaxAmount || request.Amount > terms.rule.MaxAmount-ruleIndex.Outstanding {
 			return fmt.Errorf("sharing rule outstanding limit exceeded: %w", ErrDenied)
 		}
 		lender.Debited, err = checkedAdd(lender.Debited, request.Amount)
@@ -230,19 +255,19 @@ func (e *Engine) GrantLoan(ctx context.Context, request LoanRequest) (LoanInfo, 
 		if err != nil {
 			return err
 		}
-		lender.Limit, borrower.Limit = lenderLimit.Limit, borrowerLimit.Limit
+		lender.Limit, borrower.Limit = terms.lender.Limit, terms.borrower.Limit
 		lender.LimitPolicy, borrower.LimitPolicy = e.policy.ref, e.policy.ref
 		index.IDs = append(index.IDs, request.ID)
 		ruleIndex.IDs = append(ruleIndex.IDs, request.ID)
 		sort.Strings(index.IDs)
 		sort.Strings(ruleIndex.IDs)
 		ruleIndex.Outstanding += request.Amount // Checked against MaxAmount above.
-		info := LoanInfo{Request: request, Policy: e.policy.ref, Terms: terms, Lender: lenderLimit, Borrower: borrowerLimit, GrantedAt: now, Outstanding: request.Amount, State: "open"}
-		record := loanRecord{Info: info, Fingerprint: fingerprint, RuleIndexID: ruleIndexID}
+		info := LoanInfo{Request: request, Policy: e.policy.ref, Terms: terms.rule, Lender: terms.lender, Borrower: terms.borrower, GrantedAt: now, Outstanding: request.Amount, State: "open"}
+		record := loanRecord{Info: info, Fingerprint: fingerprint, RuleIndexID: terms.ruleIndexID}
 		for _, update := range []struct {
 			kind, key string
 			value     any
-		}{{budgetKind, lenderLimit.Key, lender}, {budgetKind, borrowerLimit.Key, borrower}, {loanIndexKind, borrowerLimit.Key, index}, {loanRuleIndexKind, ruleIndexID, ruleIndex}} {
+		}{{budgetKind, terms.lender.Key, lender}, {budgetKind, terms.borrower.Key, borrower}, {loanIndexKind, terms.borrower.Key, index}, {loanRuleIndexKind, terms.ruleIndexID, ruleIndex}} {
 			if err := tx.Put(update.kind, update.key, update.value); err != nil {
 				return err
 			}
@@ -250,7 +275,7 @@ func (e *Engine) GrantLoan(ctx context.Context, request LoanRequest) (LoanInfo, 
 		if err := tx.Create(loanKind, request.ID, record); err != nil {
 			return err
 		}
-		if err := tx.Create(loanLedgerKind, quotaHash(request.ID, "grant"), loanLedgerEntry{LoanID: request.ID, Action: "grant", At: now, Policy: info.Policy, Amount: request.Amount, LenderKey: lenderLimit.Key, BorrowerKey: borrowerLimit.Key}); err != nil {
+		if err := tx.Create(loanLedgerKind, quotaHash(request.ID, "grant"), loanLedgerEntry{LoanID: request.ID, Action: "grant", At: now, Policy: info.Policy, Amount: request.Amount, LenderKey: terms.lender.Key, BorrowerKey: terms.borrower.Key}); err != nil {
 			return err
 		}
 		result = info
@@ -273,8 +298,15 @@ func (e *Engine) ReturnUnusedLoan(ctx context.Context, tenant, id string) (LoanI
 	if !validAccountingTime(now) {
 		return LoanInfo{}, fmt.Errorf("valid quota clock required")
 	}
+	// The coordinates of a loan never change after it was granted.
+	loan, err := e.GetLoan(ctx, tenant, id)
+	if err != nil {
+		return LoanInfo{}, err
+	}
+	footprint := loanFootprint(id, loan.Lender.Key, loan.Borrower.Key, quotaHash("loan-rule", loan.Policy.ID, loan.Terms.ID, loan.Borrower.Key))
+	footprint.Reference = []Key{e.ReadyKey(), {Kind: policyKind, ID: e.policy.policyRecordKey}}
 	var result LoanInfo
-	err := e.store.Update(ctx, tenant, func(tx Tx) error {
+	err = updateKeys(ctx, e.store, tenant, footprint, func(tx Tx) error {
 		result = LoanInfo{}
 		var record loanRecord
 		if err := tx.Get(loanKind, id, &record); err != nil {
@@ -463,9 +495,16 @@ func checkBudgetLoanExpiry(tx Tx, limit BudgetLimit, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	for _, id := range index.IDs {
+	loans := make([]Key, len(index.IDs))
+	for i, id := range index.IDs {
+		loans[i] = Key{Kind: loanKind, ID: id}
+	}
+	if err := tx.Prefetch(loans); err != nil {
+		return err
+	}
+	for _, loan := range loans {
 		var record loanRecord
-		if err := tx.Get(loanKind, id, &record); err != nil {
+		if err := tx.Get(loan.Kind, loan.ID, &record); err != nil {
 			return err
 		}
 		if err := validateLoanRecord(record); err != nil {

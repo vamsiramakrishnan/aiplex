@@ -28,7 +28,8 @@ type Lease struct {
 	claim               *quotaplex.DispatchClaim
 	claimUncertain      bool
 	resource            string
-	modelVersion        string
+	modelVersion        string // the first one observed
+	modelChanged        bool   // another one was observed later
 	providerObserved    bool
 	consumptionObserved bool
 	// notSent marks an attempt whose request provably never left (no
@@ -107,7 +108,11 @@ func (l *Lease) resourceLocked(ctx context.Context, id string) error {
 	if l.resource != "" {
 		return statusError(502, "QUOTA_RESOURCE_CHANGED", "upstream resource identifier changed")
 	}
-	if err := l.engine.RecordProviderResource(ctx, *l.claim, id); err != nil {
+	record := l.engine.RecordProviderResource
+	if l.policy.Mode == AsyncBatch {
+		record = l.engine.AwaitResults
+	}
+	if err := record(ctx, *l.claim, id); err != nil {
 		return statusError(503, "QUOTA_RESOURCE_UNACKNOWLEDGED", "upstream resource could not be durably pinned")
 	}
 	l.resource = id
@@ -152,6 +157,7 @@ func (l *Lease) Observe(ctx context.Context, observation execution.Observation) 
 			return statusError(502, "QUOTA_MODEL_VERSION_INVALID", "upstream model version is invalid")
 		}
 		if l.modelVersion != "" && l.modelVersion != observation.ModelVersion {
+			l.modelChanged = true
 			if err := l.quarantine(bounded, observation.ModelVersion, "model_version_changed"); err != nil {
 				return statusError(503, "QUOTA_QUARANTINE_UNACKNOWLEDGED", "model-version quarantine could not be persisted")
 			}
@@ -181,6 +187,12 @@ func (l *Lease) Observe(ctx context.Context, observation execution.Observation) 
 			}
 			// Stop reuse of the disproven exposure profile immediately while
 			// allowing this claimed stream to produce complete actual evidence.
+		}
+	} else if observation.Cumulative {
+		// These counters only matter if the call ends without a final report. An
+		// update that goes back does not end the call: the last valid one stays.
+		if err := l.counters.Observe(observation.Counters); err != nil && !errors.Is(err, execution.ErrUsageRegression) {
+			return statusError(502, "QUOTA_USAGE_INVALID", "upstream cumulative usage is invalid")
 		}
 	}
 	if !observation.Terminal || l.policy.Mode == AsyncBatch {
@@ -303,17 +315,21 @@ func (l *Lease) flushTerminalLocked(ctx context.Context) error {
 			return statusError(503, "QUOTA_QUARANTINE_UNACKNOWLEDGED", "provider-exposure quarantine could not be persisted")
 		}
 	}
-	_, err := l.engine.EnqueueTerminal(ctx, *l.evidence)
+	// Accepted usage is safe even if it could not be settled yet: the recovery
+	// worker settles it later. Usage of another model is only accepted.
+	var ack quotaplex.UsageAcknowledgement
+	var err error
+	if mismatch {
+		ack, err = l.engine.EnqueueTerminal(ctx, *l.evidence)
+	} else {
+		ack, err = l.bound.CompleteTerminal(ctx, *l.evidence)
+	}
 	if err != nil {
 		return statusError(503, "QUOTA_USAGE_UNACKNOWLEDGED", "terminal usage could not be durably acknowledged")
 	}
 	l.acknowledged = true
-	// Durable acceptance allows recovery even if synchronous settlement fails.
-	// Use the exact queued evidence to complete the same in-process receipt.
-	if !mismatch && !l.completed && l.bound.ProcessTerminal(ctx, *l.evidence) == nil {
-		if err = l.ticket.Complete(ctx, enforcement.Outcome{Successful: true, Usage: l.evidence.Settlement.Usage}); err == nil {
-			l.completed = true
-		}
+	if !mismatch && !l.completed && ack.Status == quotaplex.UsageSettled {
+		l.completed = l.ticket.Complete(ctx, enforcement.Outcome{Successful: true, Usage: l.evidence.Settlement.Usage}) == nil
 	}
 	if mismatch {
 		return statusError(502, "QUOTA_MODEL_VERSION_MISMATCH", "upstream model version does not match its exposure authority")
@@ -402,23 +418,25 @@ func (l *Lease) finishUnresolvedLocked(bounded context.Context, result execution
 	if err == nil && info.Decision.State == "settled" {
 		return nil
 	}
-	reason := l.unknownReasonLocked(result)
-	observed := l.observedPolicyVectorLocked()
-	err = l.engine.MarkUnknownWithObserved(bounded, *l.claim, reason, observed)
-	if err != nil {
+	usage := l.policy.partialUsage(l.counters.Snapshot(), result.OutputText)
+	if err := l.engine.MarkUnknownWithUsage(bounded, *l.claim, l.unknownReasonLocked(result), usage); err != nil {
 		return statusError(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "uncertain execution could not be durably recorded")
 	}
 	return quotaplex.ErrTerminalEvidenceRequired
 }
 
+const usageUnavailable = "terminal usage unavailable"
+
 func (l *Lease) unknownReasonLocked(result execution.Result) string {
-	if l.modelVersion != "" && l.policy.ModelVersion != "" && l.modelVersion != l.policy.ModelVersion {
-		return "model_version_mismatch"
+	switch {
+	case l.modelVersion != "" && l.policy.ModelVersion != "" && l.modelVersion != l.policy.ModelVersion:
+		return quotaplex.UnknownModelMismatch
+	case l.modelChanged:
+		return quotaplex.UnknownModelChanged
+	case isClientDisconnectErr(result.Err):
+		return quotaplex.UnknownClientDisconnected
 	}
-	if isClientDisconnectErr(result.Err) {
-		return "client_disconnected"
-	}
-	return "terminal usage unavailable"
+	return usageUnavailable
 }
 
 func isClientDisconnectErr(err error) bool {
@@ -426,27 +444,6 @@ func isClientDisconnectErr(err error) bool {
 		return false
 	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite)
-}
-
-func (l *Lease) observedPolicyVectorLocked() quotaplex.Vector {
-	snap := l.counters.Snapshot()
-	if len(snap) == 0 && !l.consumptionObserved {
-		return nil
-	}
-	out := quotaplex.Vector{}
-	for counter, meter := range l.policy.Meters {
-		if counter == "requests" {
-			out[meter] = 1
-			continue
-		}
-		if v, ok := snap[counter]; ok && v >= 0 {
-			out[meter] = v
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func (l *Lease) Abort(ctx context.Context) error {
@@ -463,10 +460,11 @@ func (l *Lease) Abort(ctx context.Context) error {
 var _ execution.Lease = (*Lease)(nil)
 var _ execution.AttemptReceipt = (*Lease)(nil)
 
-// finishBatchLocked ends a batch-create exchange. A successful creation with
-// a pinned batch id stays open (unknown) until SettleBatch; a provider
-// rejection is provider evidence that no batch exists and settles one request
-// with zero for every other bound meter.
+// finishBatchLocked ends a batch-create exchange. A provider rejection is provider
+// evidence that no batch exists and settles one request with zero for every other
+// bound meter. An answer of success is evidence that one does, even if its id could
+// not be read or recorded: the attempt then stays open (unknown) until SettleBatch
+// or a review.
 func (l *Lease) finishBatchLocked(ctx context.Context, result execution.Result) error {
 	// One rule for every exchange: only a documented not-processed rejection
 	// of the create itself (modelapi rejectedBeforeProcessing) releases it.
@@ -482,13 +480,14 @@ func (l *Lease) finishBatchLocked(ctx context.Context, result execution.Result) 
 		}
 		return l.terminalLocked(ctx, zero)
 	}
-	if result.ResponseComplete && result.Err == nil && result.StatusCode >= 200 && result.StatusCode < 300 && l.resource != "" {
-		if err := l.engine.MarkUnknown(ctx, *l.claim, "batch_results_pending"); err != nil {
-			return statusError(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "open batch exposure could not be durably recorded")
+	reason := usageUnavailable
+	if result.StatusCode >= 200 && result.StatusCode < 300 {
+		if l.resource != "" && result.ResponseComplete && result.Err == nil {
+			return nil // Resource recorded that the attempt waits
 		}
-		return nil
+		reason = quotaplex.UnknownAwaitingResults
 	}
-	if err := l.engine.MarkUnknown(ctx, *l.claim, "terminal usage unavailable"); err != nil {
+	if err := l.engine.MarkUnknown(ctx, *l.claim, reason); err != nil {
 		return statusError(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "uncertain execution could not be durably recorded")
 	}
 	return quotaplex.ErrTerminalEvidenceRequired

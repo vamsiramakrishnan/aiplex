@@ -202,6 +202,7 @@ type BudgetStatus struct {
 	OverrideGroup           string                 `json:"override_group,omitempty"`
 	Precedence              int                    `json:"precedence,omitempty"`
 	UnknownCostRequests     *int64                 `json:"unknown_cost_requests,omitempty"`
+	EstimatedRequests       *int64                 `json:"estimated_requests,omitempty"` // in Spent, but settled with an estimate
 	OnUnknownCost           string                 `json:"on_unknown_cost,omitempty"`
 	Thresholds              []int                  `json:"thresholds,omitempty"`
 	ThresholdEvents         []BudgetThresholdEvent `json:"threshold_events,omitempty"`

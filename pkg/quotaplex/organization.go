@@ -10,7 +10,11 @@ import (
 	"time"
 )
 
-const organizationNamespace = "__org_quota__"
+const (
+	organizationNamespace      = "__org_quota__"
+	organizationEnrollmentKind = "org-enrollment"
+	organizationLocalKind      = "org-local"
+)
 
 // OrganizationBudgetID identifies the pool draw in a quota attempt. Saved tenant budgets use a separate ID namespace.
 const OrganizationBudgetID = "__organization_allocation__"
@@ -114,13 +118,24 @@ func allocationRecord[T any](tx Tx, kind, id string) (T, error) {
 	return out, err
 }
 
+// localGrantKey is the tenant's copy of its organization grant for the window
+// at a time. It reports false without an organization policy or outside of it.
+func (e *Engine) localGrantKey(at time.Time) (Key, bool) {
+	p := e.policy.policy.Organization
+	if p == nil {
+		return Key{}, false
+	}
+	window, err := p.Period.Resolve(at)
+	return Key{Kind: organizationLocalKind, ID: quotaHash(p.ID, window)}, err == nil
+}
+
 func (e *Engine) organizationDraw(tx Tx, at time.Time) (BudgetDraw, error) {
 	p := e.policy.policy.Organization
 	window, err := p.Period.Resolve(at)
 	if err != nil {
 		return BudgetDraw{}, drawDenied(ReasonOrganizationWindowInactive, "organization allocation window is inactive", OrganizationBudgetID)
 	}
-	grant, err := allocationRecord[OrganizationGrant](tx, "org-local", quotaHash(p.ID, window))
+	grant, err := allocationRecord[OrganizationGrant](tx, organizationLocalKind, quotaHash(p.ID, window))
 	if err != nil {
 		return BudgetDraw{}, err
 	}
@@ -244,8 +259,13 @@ func (e *Engine) SetOrganizationAllocation(ctx context.Context, start time.Time,
 }
 
 func (e *Engine) applyOrganizationGrant(ctx context.Context, k allocationKeys, change OrganizationGrant) (OrganizationGrant, error) {
+	counter := e.policy.policy.Organization.draw(change.Requested).counter(e.policy.policy.ID, k.window)
+	footprint := Footprint{
+		Shared:    []Key{{Kind: organizationLocalKind, ID: k.pool}, {Kind: budgetKind, ID: counter.Key}},
+		Reference: []Key{e.ReadyKey()},
+	}
 	var applied OrganizationGrant
-	err := e.store.Update(ctx, e.tenant, func(tx Tx) error {
+	err := updateKeys(ctx, e.store, e.tenant, footprint, func(tx Tx) error {
 		var head PolicyRef
 		if err := tx.Get(policyHeadKind, "active", &head); err != nil {
 			return err
@@ -253,7 +273,7 @@ func (e *Engine) applyOrganizationGrant(ctx context.Context, k allocationKeys, c
 		if head != e.policy.Reference() {
 			return ErrConflict
 		}
-		local, err := allocationRecord[OrganizationGrant](tx, "org-local", k.pool)
+		local, err := allocationRecord[OrganizationGrant](tx, organizationLocalKind, k.pool)
 		if err != nil {
 			return err
 		}
@@ -269,8 +289,7 @@ func (e *Engine) applyOrganizationGrant(ctx context.Context, k allocationKeys, c
 		applied.State = "applied"
 		applied.Amount = change.Requested
 		if change.Requested < change.Amount {
-			spec := e.policy.policy.Organization.draw(change.Requested)
-			balance, err := allocationRecord[budgetRecord](tx, budgetKind, DrawKey(e.policy.policy.ID, spec, k.window))
+			balance, err := loadBudget(tx, counter)
 			if err != nil {
 				return err
 			}
@@ -282,8 +301,15 @@ func (e *Engine) applyOrganizationGrant(ctx context.Context, k allocationKeys, c
 				applied.Amount = change.Amount
 				applied.State = "exposure_exceeds_allocation"
 			}
+			// Record the ceiling even if the counter does not move. An admission
+			// in a serializable transaction may have read the previous grant, and
+			// only a change of this record makes it start over.
+			balance.Limit, balance.LimitPolicy = applied.Amount, e.policy.ref
+			if err := tx.Put(budgetKind, counter.Key, balance); err != nil {
+				return err
+			}
 		}
-		return tx.Put("org-local", k.pool, applied)
+		return tx.Put(organizationLocalKind, k.pool, applied)
 	})
 	return applied, err
 }

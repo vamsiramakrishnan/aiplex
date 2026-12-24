@@ -399,6 +399,11 @@ const EXACT_CODE_GUIDE: Record<string, CodeGuideEntry> = {
     title: 'Quota exceeded',
     message: 'The configured quota limit has been reached.',
   },
+  QUOTA_BUSY: {
+    title: 'Quota records busy',
+    message: 'Too many calls used the same quota records at once. Nothing was sent or changed; try it again.',
+    unavailable: true,
+  },
   QUOTA_UNAVAILABLE: {
     title: 'Quota service unavailable',
     message: 'Quota enforcement is currently unavailable (failed closed).',

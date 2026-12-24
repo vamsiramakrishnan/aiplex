@@ -1410,6 +1410,11 @@ func (h *EgressCalloutHandler) resolvedEgressBudgetModel(
 	return match, nil, nil
 }
 
+// egressReportGrace separates the end of a reservation, after which the processor
+// can no longer settle it, from the moment its attempt is given up. It covers a
+// settlement that is under way and the difference between two clocks.
+const egressReportGrace = time.Minute
+
 func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 	ctx context.Context,
 	tenantQuota quotaTenant,
@@ -1439,10 +1444,12 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 	attemptID := "ec_" + egresscallout.NewReservationID()
 	demand := buildEgressQuotaDemand(policy, id, target, req, principal, actor, identity, qTarget, budgetSet, reqMeter, attemptID)
 	var basis string
+	var estimated quotaplex.Vector
 	if tokenBounds != nil {
 		demand.Bounds = tokenBounds
 		demand.Bounds[reqMeter] = 1
 		basis = egresscallout.BAICPrincipalTokenTariff
+		estimated = quotaplex.Vector{"uncached_input_tokens": quotaTextTokens(quotaRequestText(req.Body)), "cached_tokens": 0}
 	}
 	if derr := h.Connected.Quota.applyContractDiscount(ctx, id.TenantID, qTarget.Provider, budgetSet.Facts.SurfaceID, target.Model, h.Connected.Quota.now(), &demand); derr != nil {
 		var statusErr *execution.StatusError
@@ -1458,7 +1465,7 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 
 	dec, err := tenantQuota.engine.Admit(ctx, demand)
 	if err != nil {
-		return egresscallout.QuotaReservation{}, err
+		return egressQuotaUnavailable(err)
 	}
 	if !dec.Allowed {
 		return h.egressQuotaDeniedResult(ctx, id.TenantID, attemptID, dec, budgetSet, budgetIDs), nil
@@ -1468,11 +1475,12 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 	// release expired, unclaimed admissions even while an upstream is running.
 	var fence uint64
 	if requiresPositiveCost(demand.Budgets) {
-		claim, err := tenantQuota.engine.ClaimDispatch(ctx, id.TenantID, attemptID)
+		reportUntil := h.Connected.Quota.now().Add(egresscallout.DefaultReservationTTL + egressReportGrace)
+		claim, err := tenantQuota.engine.ClaimProxiedDispatch(ctx, id.TenantID, attemptID, reportUntil, estimated)
 		if err != nil {
 			cleanup, cancel := quotaDurableContext(ctx)
 			defer cancel()
-			return egresscallout.QuotaReservation{}, errors.Join(err, tenantQuota.engine.Abort(cleanup, id.TenantID, attemptID))
+			return egressQuotaUnavailable(errors.Join(err, tenantQuota.engine.Abort(cleanup, id.TenantID, attemptID)))
 		}
 		fence = claim.Fence
 	}
@@ -1553,6 +1561,17 @@ func buildEgressQuotaDemand(
 		Bounds:             bounds,
 		Budgets:            budgetSet.Draws,
 	}
+}
+
+// egressQuotaUnavailable answers a call whose admission could not be stored. If the
+// records were only busy it is a refusal, because a processor passes the time of the
+// next try on to the caller only with a refusal.
+func egressQuotaUnavailable(err error) (egresscallout.QuotaReservation, error) {
+	var busy *execution.StatusError
+	if !errors.Is(err, quotaplex.ErrContention) || !errors.As(quotaAdmissionError(err), &busy) {
+		return egresscallout.QuotaReservation{}, err
+	}
+	return egresscallout.QuotaReservation{Code: busy.Code, Message: busy.Message, RetryAfterSeconds: int64(math.Ceil(busy.RetryAfter.Seconds()))}, nil
 }
 
 func (h *EgressCalloutHandler) egressQuotaDeniedResult(
@@ -1665,14 +1684,20 @@ func (h *EgressCalloutHandler) settleQuota(ctx context.Context, res egresscallou
 		return fmt.Errorf("cannot settle quota attempt in state %q", info.Decision.State)
 	}
 
+	nativeTokens := res.CostBasisHint == egresscallout.BAICPrincipalTokenTariff
+	var reported quotaplex.Vector
+	if nativeTokens {
+		reported = baicTariffUsage(usage)
+	}
+	// What was reported also replaces the estimate made from the request.
+	partial := quotaplex.PartialUsage{Observed: reported, Estimated: reported}
 	// Never let a missing response zero a protected money draw. The
 	// dispatch claim and hold survive disconnects and policy changes.
 	protected := requiresPositiveCost(info.Demand.Budgets)
 	if protected && (unknownExposure || res.UsageUnknownHint || len(info.Plan.Prices) == 0) {
-		return engine.MarkUnknown(ctx, info.Claim, "Business AI Code egress usage is unconfirmed")
+		return engine.MarkUnknownWithUsage(ctx, info.Claim, "Business AI Code egress usage is unconfirmed", partial)
 	}
 	actual := quotaplex.CloneVector(info.Demand.Bounds)
-	nativeTokens := res.CostBasisHint == egresscallout.BAICPrincipalTokenTariff
 	if nativeTokens {
 		// Use the admitted plan even if a policy has changed. Do not apply the
 		// generic token aliases here: all four meters must be disjoint.
@@ -1680,19 +1705,10 @@ func (h *EgressCalloutHandler) settleQuota(ctx context.Context, res egresscallou
 			return fmt.Errorf("protected Business AI Code tariff does not match the admitted plan")
 		}
 		if !usage.CompleteBAICTokens() {
-			return engine.MarkUnknown(ctx, info.Claim, "Business AI Code token breakdown is incomplete")
+			return engine.MarkUnknownWithUsage(ctx, info.Claim, "Business AI Code token breakdown is incomplete", partial)
 		}
 		for _, meter := range quotaProfileCounters(quotaProfileGemini) {
-			actual[meter] = 0
-		}
-		// With no cache breakdown, charge all input at the full rate.
-		if usage.CachedTokens != nil {
-			actual["cached_tokens"] = *usage.CachedTokens
-		}
-		actual["uncached_input_tokens"] = *usage.InputTokens - actual["cached_tokens"]
-		actual["output_tokens"] = *usage.OutputTokens
-		if usage.ThoughtTokens != nil {
-			actual["thought_tokens"] = *usage.ThoughtTokens
+			actual[meter] = reported[meter]
 		}
 	} else if !unknownExposure && !protected {
 		applyObservedUsageToQuotaVector(actual, info.Plan.Meters, usage)
@@ -1709,6 +1725,29 @@ func (h *EgressCalloutHandler) settleQuota(ctx context.Context, res egresscallou
 		Unpriced:  unpriced,
 	})
 	return err
+}
+
+// baicTariffUsage returns the reported counters in the disjoint meters of the
+// token tariff. With no cache breakdown, all input counts at the full rate.
+func baicTariffUsage(usage *egresscallout.ObservedUsage) quotaplex.Vector {
+	reported := quotaplex.Vector{}
+	if !usage.Known() || usage.Validate() != nil {
+		return reported
+	}
+	if usage.InputTokens != nil {
+		reported["uncached_input_tokens"], reported["cached_tokens"] = *usage.InputTokens, 0
+		if usage.CachedTokens != nil {
+			reported["cached_tokens"] = *usage.CachedTokens
+			reported["uncached_input_tokens"] -= *usage.CachedTokens
+		}
+	}
+	if usage.OutputTokens != nil {
+		reported["output_tokens"] = *usage.OutputTokens
+	}
+	if usage.ThoughtTokens != nil {
+		reported["thought_tokens"] = *usage.ThoughtTokens
+	}
+	return reported
 }
 
 func applyObservedUsageToQuotaVector(actual quotaplex.Vector, meters map[string]quotaplex.Meter, usage *egresscallout.ObservedUsage) {

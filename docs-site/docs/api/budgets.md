@@ -64,6 +64,7 @@ For partitioned budgets, setting only `providers`, `surfaces`, `models` or `mode
   "window": {"start": "2026-11-01T00:00:00Z", "end": "2026-12-01T00:00:00Z"},
   "unknown_cost_requests": 3,
   "on_unknown_cost": "allow_and_flag",
+  "estimated_requests": 1,
   "thresholds": [50, 80, 100],
   "threshold_events": [{"percent": 50, "at": "2026-11-05T10:00:00Z", "consumed": "125.000000"}],
   "children": [{"id": "platform-chat", "unit": "cost", "currency": "USD", "limit": "10.000000", "spent": "1.000000", "reserved": "0.000000", "remaining": "9.000000"}],
@@ -71,7 +72,7 @@ For partitioned budgets, setting only `providers`, `surfaces`, `models` or `mode
 }
 ```
 
-Amounts are exact decimal strings (whole numbers for `tokens` and `requests`). A direct member of the budget receives only `id`, `display_name`, `parent`, `unit`, `currency`, `limit`, `spent`, `reserved`, `remaining`, `over_limit` and `window`. Operators also receive the fields from `unknown_cost_requests` down (`unknown_cost_requests` and `on_unknown_cost` for cost budgets only). `top_spenders` comes from the usage ledger and needs the admin role; each spender's `unknown_cost_records` is the number of its records with no cost, always present, so `0` means every record was priced. A caller who is not a direct member, including one whose group membership is unknown, receives `404 NOT_FOUND`, the same answer as a missing budget.
+Amounts are exact decimal strings (whole numbers for `tokens` and `requests`). A direct member of the budget receives only `id`, `display_name`, `parent`, `unit`, `currency`, `limit`, `spent`, `reserved`, `remaining`, `over_limit` and `window`. Operators also receive the fields from `unknown_cost_requests` down (`unknown_cost_requests` and `on_unknown_cost` for cost budgets only). `estimated_requests` counts the requests in `spent` that [ended without a usage report](/docs/library/quotaplex-integration#calls-without-a-final-usage-report) and were settled with an estimate. `top_spenders` comes from the usage ledger and needs the admin role; each spender's `unknown_cost_records` is the number of its records with no cost, always present, so `0` means every record was priced. A caller who is not a direct member, including one whose group membership is unknown, receives `404 NOT_FOUND`, the same answer as a missing budget.
 
 ## POST /api/v1/budgets/preview
 

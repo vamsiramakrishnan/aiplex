@@ -44,6 +44,7 @@ type BoundProvider struct {
 	admit     func(context.Context, Demand) (Decision, error)
 	used      bool
 	admitted  bool
+	estimated Vector
 	claim     *DispatchClaim
 	terminal  *Settlement
 }
@@ -110,6 +111,16 @@ func (b *BoundProvider) Admit(ctx context.Context, request enforcement.Request) 
 	return &boundReceipt{bound: b}, nil
 }
 
+// Estimate sets what the request alone is expected to consume, in policy meters.
+// It is stored with the dispatch claim, so that it survives the loss of this
+// process. See PartialUsage.
+func (b *BoundProvider) Estimate(usage Vector) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.estimated = CloneVector(usage)
+}
+
+// ClaimDispatch claims a call that this process makes itself.
 func (b *BoundProvider) ClaimDispatch(ctx context.Context) (DispatchClaim, error) {
 	b.mu.Lock()
 	if !b.admitted {
@@ -120,17 +131,20 @@ func (b *BoundProvider) ClaimDispatch(ctx context.Context) (DispatchClaim, error
 		b.mu.Unlock()
 		return DispatchClaim{}, ErrConflict
 	}
-	demand := copyDemand(b.demand)
+	demand, facts, authorize := copyDemand(b.demand), dispatchFacts{replica: b.engine.replica, estimated: b.estimated}, b.authorize
 	b.mu.Unlock()
-	if err := b.authorize(ctx, demand); err != nil {
+	if err := authorize(ctx, demand); err != nil {
 		return DispatchClaim{}, err
 	}
-	claim, err := b.engine.ClaimDispatch(ctx, demand.Context.TenantID, demand.AttemptID)
+	claim, err := b.engine.claimDispatch(ctx, demand.Context.TenantID, demand.AttemptID, facts)
 	if err != nil {
 		return DispatchClaim{}, err
 	}
 	b.mu.Lock()
 	b.claim = &claim
+	// Neither is called again. They refer to the host's request, which would
+	// otherwise stay in memory for as long as the provider needs.
+	b.authorize, b.admit = nil, nil
 	b.mu.Unlock()
 	return claim, nil
 }
@@ -179,36 +193,69 @@ func (b *BoundProvider) SettleTerminalWithModelVersion(ctx context.Context, even
 	return decision, nil
 }
 
+// CompleteTerminal durably accepts final usage and, if it can, settles it. Only a
+// settlement completes the bound receipt; until then the recovery worker owns the
+// accepted evidence and the acknowledgement says that it is pending.
+func (b *BoundProvider) CompleteTerminal(ctx context.Context, evidence TerminalEvidence) (UsageAcknowledgement, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	evidence, err := b.boundEvidence(evidence)
+	if err != nil {
+		return UsageAcknowledgement{}, err
+	}
+	ack, err := b.engine.CompleteTerminal(ctx, evidence)
+	if err == nil {
+		b.completed(evidence, ack)
+	}
+	return ack, err
+}
+
 // ProcessTerminal completes the bound receipt from an existing durable outbox
 // event. Reconstructing a second direct settlement can lose pricing provenance
-// (for example, an unpriced cache hit). A reviewed correction settles the
-// ledger but cannot attest that the original receipt's usage was correct.
+// (for example, an unpriced cache hit).
 func (b *BoundProvider) ProcessTerminal(ctx context.Context, evidence TerminalEvidence) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	evidence, err := b.boundEvidence(evidence)
+	if err != nil {
+		return err
+	}
+	ack, err := b.engine.processTerminal(ctx, b.claim.TenantID, terminalPendingRecord{EventID: evidence.Settlement.EventID, Digest: quotaHash(evidence), AttemptID: b.claim.AttemptID})
+	if err != nil {
+		return err
+	}
+	if !b.completed(evidence, ack) {
+		return ErrConflict
+	}
+	return nil
+}
+
+// boundEvidence checks that evidence belongs to this claim and returns it as the
+// engine stores it.
+func (b *BoundProvider) boundEvidence(evidence TerminalEvidence) (TerminalEvidence, error) {
 	if b.claim == nil {
-		return ErrDispatchNotClaimed
+		return TerminalEvidence{}, ErrDispatchNotClaimed
 	}
 	if evidence.Settlement.Claim != *b.claim {
-		return ErrConflict
+		return TerminalEvidence{}, ErrConflict
 	}
 	evidence, err := normalizeTerminalModelProof(evidence)
 	if err != nil {
-		return err
+		return TerminalEvidence{}, err
 	}
 	evidence.RequireModelVersion = evidence.RequireModelVersion || b.demand.RequireModelVersion
-	s := &evidence.Settlement
-	s.Usage = CloneVector(s.Usage)
-	expected := terminalExpectation{attemptID: b.claim.AttemptID, digest: quotaHash(evidence)}
-	ack, err := b.engine.processTerminal(ctx, b.claim.TenantID, s.EventID, &expected)
-	if err != nil {
-		return err
-	}
+	evidence.Settlement.Usage = CloneVector(evidence.Settlement.Usage)
+	return evidence, nil
+}
+
+// completed records settled usage for the receipt. A reviewed correction settles
+// the ledger but cannot attest that this usage was correct.
+func (b *BoundProvider) completed(evidence TerminalEvidence, ack UsageAcknowledgement) bool {
 	if ack.Status != UsageSettled || ack.ResolutionID != "" {
-		return ErrConflict
+		return false
 	}
-	b.terminal = s
-	return nil
+	b.terminal = &evidence.Settlement
+	return true
 }
 
 func (b *BoundProvider) MarkUnknown(ctx context.Context, reason string) error {

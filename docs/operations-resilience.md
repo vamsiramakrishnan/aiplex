@@ -73,7 +73,7 @@ before setting an SLO.
 2. Compare `aiplex budgets status "$BUDGET_ID" -o json` with
    `aiplex quota attempt "$ATTEMPT_ID" -o json`. Use the quota attempt ID
    from the ledger or `aiplex quota inventory attempts`.
-3. Inspect `aiplex quota inventory terminal-work --limit 50 -o json` and
+3. Inspect `aiplex quota inventory terminal-pending --limit 50 -o json` and
    `aiplex quota unknown -o json`. A pending acknowledgement can follow
    a committed settlement. Restore database access and let the worker retry
    settlement. Do not resubmit a provider operation to repair accounting.

@@ -72,6 +72,8 @@ export interface BudgetStatus {
   include_skill_calls?: boolean
   /** Cost budgets only, operators only. Absent is unknown, 0 is a real zero. */
   unknown_cost_requests?: number
+  /** Operators only. Requests in `spent` that ended without a complete usage report and were settled with an estimate. */
+  estimated_requests?: number
   on_unknown_cost?: string
   thresholds?: number[] | null
   threshold_events?: { percent: number; at?: string; consumed?: string }[] | null

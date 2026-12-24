@@ -181,8 +181,8 @@ replay: ## Replay one SQLite schedule or failing prefix, e.g. CASE=42:12
 	@test -n "$$CASE" || { echo 'Pass CASE=seed or CASE=seed:steps'; exit 2; }
 	AIPLEX_REPLAY_CASE="$$CASE" $(GO) test ./internal/registry/sqlstore -count=1 -v -run '^TestSQLiteQuotaReplay$$'
 
-verify-histories: ## Verify fresh memory and SQLite execution histories in Stateright
-	AIPLEX_STATERIGHT_WRITE_TRACE=0 AIPLEX_STATERIGHT_VERIFY=1 $(GO) test ./pkg/quotaplex ./internal/registry/sqlstore -count=3 -v -run '^Test(QuotaPlexMemoryStore|SQLiteQuotaPlex)Linearizability$$'
+verify-histories: ## Verify fresh execution histories in Stateright (PostgreSQL if AIPLEX_TEST_POSTGRES_DSN is set)
+	AIPLEX_STATERIGHT_WRITE_TRACE=0 AIPLEX_STATERIGHT_VERIFY=1 $(GO) test ./pkg/quotaplex ./internal/registry/sqlstore -count=3 -v -run '^Test(QuotaPlexMemoryStore|SQLiteQuotaPlex|PostgresQuotaPlex)Linearizability$$'
 
 # ─── Run ────────────────────────────────────────────────
 

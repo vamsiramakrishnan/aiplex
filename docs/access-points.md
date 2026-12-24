@@ -842,7 +842,8 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | Managed model path | Model not on the surface's list; resource ownership; other denied resource or model; context mismatch | 403 | `MODEL_NOT_ALLOWED`, `RESOURCE_FORBIDDEN`, `FORBIDDEN` |
 | Managed model path | Verified context missing; unsupported operation; invalid body, identifier or upstream request | 401, 404, 400 | `UNAUTHENTICATED`, `UNSUPPORTED_OPERATION`, `INVALID_REQUEST` |
 | Managed model path | Request hook refused, could not decide, policies unavailable; backend body mismatch (body code in lower case) | 403, 503 | `HOOK_DENIED`, `HOOK_UNAVAILABLE`, `HOOK_POLICY_UNAVAILABLE`, `ROUTE_BODY_MISMATCH` |
-| Managed model path | Quota admission refused or unavailable (budget, rate, concurrency, funding, coverage) | 429, 403, 409, 503 | `QUOTA_` plus the engine's reason, for example `QUOTA_BUDGET_EXHAUSTED`, `QUOTA_UNAVAILABLE`, `QUOTA_COVERAGE_UNAVAILABLE` |
+| Managed model path | Quota admission refused or unavailable (budget, rate, concurrency, funding, coverage) | 429, 403, 409, 503 | `QUOTA_` plus the engine's reason, for example `QUOTA_BUDGET_EXHAUSTED`, `QUOTA_COVERAGE_UNAVAILABLE`; `QUOTA_UNAVAILABLE` when the quota store failed |
+| Managed model path | Calls that share a budget waited too long for each other in the quota store. The call was not sent and can be repeated after `Retry-After` | 503 | `QUOTA_BUSY` |
 | Managed model path | Provider capacity cooldown or shed | 429 | `CAPACITY_COOLDOWN`, `CAPACITY_SHED` |
 | Managed model path | AIPlex's own provider credential was refused by the provider (body code `upstream_credential_rejected`) | 502 | `UPSTREAM_CREDENTIAL_REJECTED` |
 | Managed model path | Credential, network, live or execution control unavailable | 503 | `CREDENTIAL_UNAVAILABLE`, `NETWORK_PROFILE_UNAVAILABLE`, `CREDENTIAL_DESTINATION_DENIED`, `NETWORK_UNAVAILABLE`, `LIVE_UNAVAILABLE`, `EXECUTION_UNAVAILABLE`, `UPLOAD_UNAVAILABLE` |

@@ -4692,6 +4692,8 @@ export interface components {
             precedence?: number;
             /** Format: int64 */
             unknown_cost_requests?: null | number;
+            /** Format: int64 */
+            estimated_requests?: null | number;
             on_unknown_cost?: string;
             thresholds?: null | number[];
             threshold_events?: null | {
@@ -6388,6 +6390,8 @@ export interface components {
                 held?: null | string;
                 unknown_held?: null | string;
                 unknown_attempts?: number;
+                /** Format: int64 */
+                estimated_requests?: number;
                 remaining?: null | string;
                 over_limit?: boolean;
                 window_id?: string;
@@ -6400,6 +6404,8 @@ export interface components {
                     held?: null | string;
                     unknown_held?: null | string;
                     unknown_attempts?: number;
+                    /** Format: int64 */
+                    estimated_requests?: number;
                     remaining?: null | string;
                     over_limit?: boolean;
                     window_start?: null | string;
@@ -6437,6 +6443,7 @@ export interface components {
                 allowed_values?: null | string[];
             }[];
             top_up_url?: string;
+            unknown_incomplete?: boolean;
         };
         /** MeUsageResponse */
         MeUsageResponse: {

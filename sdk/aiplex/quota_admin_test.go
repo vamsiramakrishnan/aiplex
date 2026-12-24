@@ -72,6 +72,11 @@ func TestQuotaAdministrationSDKScopesTenantAtServerAndCarriesReviewDigest(t *tes
 	if _, err = c.GetQuotaInventory(ctx, "attempts", "cursor with & reserved", 20); err != nil {
 		t.Fatal(err)
 	}
+	for _, kind := range []string{"terminal-work", "terminal-pending"} {
+		if _, err = c.GetQuotaInventory(ctx, kind, "cursor with & reserved", 20); err != nil {
+			t.Fatal(kind, err)
+		}
+	}
 	if _, err = c.GrantQuotaLoan(ctx, quotaplex.LoanRequest{TenantID: "not-authority", ID: "loan", RuleID: "lend", Amount: 1, ExpiresAt: time.Now().Add(time.Minute)}, "loan-key"); err != nil {
 		t.Fatal(err)
 	}
@@ -136,5 +141,28 @@ func TestQuotaUnknownAttemptsSDKSendsTheFilterAndKeepsUnknownNull(t *testing.T) 
 	answer = `{"kind":"attempts","records":[],"done":true}`
 	if _, err = c.GetQuotaUnknownAttempts(context.Background(), 90*time.Minute, "cursor", 64); err == nil {
 		t.Fatal("a missing summary was accepted as none")
+	}
+}
+
+func TestQuotaOpenAttemptsSDKChecksThatTheStateWasApplied(t *testing.T) {
+	answer := `{"kind":"attempts","records":[],"done":true,"state":"dispatching","older_than":"10m0s"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Get("kind") != "attempts" || q.Get("state") != "dispatching" || q.Get("older_than") != "10m0s" {
+			t.Error("unexpected request", r.URL.String())
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	c := aiplex.NewClient(server.URL)
+	if page, err := c.GetQuotaOpenAttempts(t.Context(), "dispatching", 10*time.Minute, "", 20); err != nil || !page.Done {
+		t.Fatal(page, err)
+	}
+	// An earlier server answers with the unknown attempts instead.
+	answer = `{"kind":"attempts","records":[],"done":true,"older_than":"10m0s","unknown":{"attempts":0,"exposure":[]}}`
+	if _, err := c.GetQuotaOpenAttempts(t.Context(), "dispatching", 10*time.Minute, "", 20); err == nil {
+		t.Fatal("an answer about another state was accepted")
+	}
+	if _, err := c.GetQuotaOpenAttempts(t.Context(), "", 0, "", 20); err == nil {
+		t.Fatal("no state accepted")
 	}
 }

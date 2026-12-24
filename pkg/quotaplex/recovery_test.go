@@ -49,6 +49,79 @@ func TestRecoveryPoisonBackoffDoesNotStarveLaterTerminalEvidence(t *testing.T) {
 	}
 }
 
+// The backlog counts what waits, not what failed just now: an event that keeps
+// failing stays visible between two attempts to settle it.
+func TestBacklogShowsWaitingAndFailingEvents(t *testing.T) {
+	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+	start := now
+	policy := roomyPolicy(now)
+	policy.Meters["rows"] = Meter{ID: "rows", Unit: "rows", Billable: true}
+	engine := engineFixture(t, policy, func() time.Time { return now }, NewMemoryStore())
+	engineActivate(t, engine, "")
+	accept := func(attempt, event string, rows int64) {
+		t.Helper()
+		evidence := terminalEvidenceFixture(t, engine, now, attempt, event, 4)
+		if rows > 0 {
+			evidence.Settlement.Usage["rows"] = rows // has no price
+		}
+		if _, err := engine.EnqueueTerminal(t.Context(), evidence); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept("first", "a", 1)
+	now = now.Add(time.Minute)
+	accept("second", "b", 1)
+	accept("third", "c", 0)
+	worker, err := NewRecovery(engine, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// scan reads the whole list, two events at a time.
+	scan := func(ctx context.Context) RecoveryReport {
+		t.Helper()
+		var sum RecoveryReport
+		for !sum.Done {
+			page, err := worker.RunOnce(ctx, RecoveryPage{TenantID: "tenant", AfterID: sum.NextAfterID, Limit: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum.Merge(page)
+		}
+		return sum
+	}
+	requireBacklog := func(report RecoveryReport, events, failing int, oldest time.Duration) {
+		t.Helper()
+		b := report.Backlog
+		if age, known := b.OldestAge(); b.Events != events || b.Failing["price_unavailable"] != failing || len(b.Failing) > 1 || !known || age != oldest {
+			t.Fatalf("%+v", b)
+		}
+	}
+	now = now.Add(time.Second)
+	report := scan(t.Context())
+	if report.Scanned != 3 || report.Settled != 1 || report.Failed != 2 || len(report.Failures) != 2 {
+		t.Fatalf("%+v", report)
+	}
+	requireBacklog(report, 2, 2, now.Sub(start))
+
+	report = scan(t.Context())
+	if report.Scanned != 2 || report.Deferred != 2 || report.Failed != 0 {
+		t.Fatalf("%+v", report)
+	}
+	requireBacklog(report, 2, 2, now.Sub(start))
+
+	// Release 2.2 listed events without a time. The age of the oldest is then
+	// unknown, but the event is counted.
+	if err := engine.store.Update(t.Context(), "tenant", func(tx Tx) error {
+		return tx.Put(terminalPendingKind, "a", terminalAttemptRecord{EventID: "a", Digest: "unread"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	report = scan(t.Context())
+	if _, known := report.Backlog.OldestAge(); known || report.Backlog.Events != 2 || report.Backlog.UndatedEvents != 1 {
+		t.Fatalf("%+v", report.Backlog)
+	}
+}
+
 func TestRecoveryOnlyAbortsExpiredUndispatchedAdmission(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
@@ -302,7 +375,7 @@ func TestRecoveryResolverTakeoverFencesStaleEvidence(t *testing.T) {
 	}
 	original, err := NewRecovery(first, TrustedRecoveryResolverFunc(func(context.Context, AttemptInfo) (*TerminalEvidence, error) {
 		// Schedule a full second worker pass during the first provider read.
-		now = now.Add(terminalLease)
+		now = now.Add(resolverLease)
 		if report, err := successor.RecoverAttempts(ctx, page); err != nil || report.Pending != 1 || calls != 1 {
 			t.Fatalf("takeover: %+v calls=%d err=%v", report, calls, err)
 		}
@@ -311,8 +384,8 @@ func TestRecoveryResolverTakeoverFencesStaleEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settled, err := original.resolveAttempt(ctx, "tenant", "job"); !errors.Is(err, ErrRecoveryLeaseLost) || settled {
-		t.Errorf("superseded generation settled=%t err=%v", settled, err)
+	if ack, err := original.resolveAttempt(ctx, "tenant", "job"); !errors.Is(err, ErrRecoveryLeaseLost) || ack.Status != "" {
+		t.Errorf("superseded generation was acknowledged: %+v err=%v", ack, err)
 	}
 	if ack, err := current.GetUsageAcknowledgement(ctx, "tenant", "stale"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("stale result became durable: %+v %v", ack, err)
@@ -363,18 +436,35 @@ func TestRecoveryAttemptRequiresMatchingTerminalIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := RecoveryPage{TenantID: "tenant", Limit: 1}
-	report, err := worker.RecoverAttempts(ctx, page)
-	if err != nil || report.Failed != 1 || report.Settled != 0 || report.Unknown == nil || report.Unknown.Attempts != 1 {
-		t.Errorf("wrong attempt reported settled: %+v %v", report, err)
+	for _, attempt := range []string{"a", "b"} {
+		report, err := worker.RecoverAttempts(ctx, pageOf(engine, attempt))
+		if err != nil || report.Scanned != 1 {
+			t.Fatal(report, err)
+		}
+		got, err := engine.GetUsageAcknowledgement(ctx, "tenant", "event-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attempt == "b" {
+			if report.Settled != 1 || report.Failed != 0 || got.Status != UsageSettled {
+				t.Fatal("healthy event starved", report, got)
+			}
+			break
+		}
+		if report.Failed != 1 || report.Settled != 0 || report.Unknown == nil || report.Unknown.Attempts != 1 {
+			t.Errorf("wrong attempt reported settled: %+v", report)
+		}
+		if got.Status != UsagePending || got.Attempts != 0 {
+			t.Errorf("unrelated event processed: %+v", got)
+		}
 	}
-	if got, err := engine.GetUsageAcknowledgement(ctx, "tenant", "event-b"); err != nil || got.Status != UsagePending || got.Attempts != 0 {
-		t.Errorf("unrelated event processed: %+v %v", got, err)
-	}
-	page.AfterID = "a"
-	if report, err = worker.RecoverAttempts(ctx, page); err != nil || report.Settled != 1 || report.Failed != 0 {
-		t.Fatal("healthy event starved", report, err)
-	}
+}
+
+// pageOf is the page of open attempts that holds just this one.
+func pageOf(engine *Engine, attempt string) RecoveryPage {
+	entry := openAttemptKey("human", attempt).ID
+	before := entry[:len(entry)-1] + string(entry[len(entry)-1]-1) + "~"
+	return RecoveryPage{TenantID: engine.tenant, AfterID: before, Limit: 1}
 }
 
 // Model a lock wait before the backend opens its first transaction snapshot.
@@ -391,21 +481,21 @@ func (s *delayedRecoveryStore) Update(ctx context.Context, tenant string, fn fun
 	return s.Store.Update(ctx, tenant, fn)
 }
 
-func TestRecoveryLeasesStartAfterStorageWait(t *testing.T) {
+func TestRecoveryTimesStartAfterStorageWait(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 	store := &delayedRecoveryStore{Store: NewMemoryStore()}
 	engine := engineFixture(t, engineFixturePolicy(now), func() time.Time { return now }, store)
 	engineActivate(t, engine, "")
 	evidence := terminalEvidenceFixture(t, engine, now, "job", "event", 7)
-	delay := func() { now = now.Add(terminalLease) }
+	delay := func() { now = now.Add(resolverLease) }
 	store.beforeWrite = delay
 	worker, err := NewRecovery(engine, TrustedRecoveryResolverFunc(func(ctx context.Context, _ AttemptInfo) (*TerminalEvidence, error) {
 		var state attemptRecoveryRecord
 		if err := store.View(ctx, "tenant", func(tx Tx) error { return tx.Get(attemptRecoveryKind, "job", &state) }); err != nil {
 			return nil, err
 		}
-		if !state.LeaseUntil.Equal(now.Add(terminalLease)) {
+		if !state.LeaseUntil.Equal(now.Add(resolverLease)) {
 			t.Errorf("resolver lease remaining after lock wait: %v", state.LeaseUntil.Sub(now))
 		}
 		return nil, nil
@@ -419,14 +509,17 @@ func TestRecoveryLeasesStartAfterStorageWait(t *testing.T) {
 	if _, err := engine.EnqueueTerminal(ctx, evidence); err != nil {
 		t.Fatal(err)
 	}
-	store.beforeWrite = delay
+	// The settlement fails. Recording the failure then waits for storage, and
+	// the delay before the next try must not have passed by then.
 	fail := &terminalFailStore{Store: store}
-	fail.failAt.Store(3) // lose the acknowledgement after the debit
+	fail.failAt.Store(1)
 	engine.store = fail
-	if _, err := engine.ProcessTerminal(ctx, "tenant", "event"); err == nil {
-		t.Fatal("expected interrupted acknowledgement")
+	store.beforeWrite = delay
+	ack, err := engine.ProcessTerminal(ctx, "tenant", "event")
+	if err == nil || !ack.NextAttemptAt.Equal(now.Add(time.Second)) {
+		t.Fatalf("next attempt after a storage wait: %+v %v", ack, err)
 	}
 	if _, err := engine.ProcessTerminal(ctx, "tenant", "event"); !errors.Is(err, ErrRecoveryDeferred) {
-		t.Fatalf("terminal lease expired during lock wait: %v", err)
+		t.Fatal(err)
 	}
 }

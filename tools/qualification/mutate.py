@@ -91,7 +91,7 @@ CASES = (
     ),
     Mutation(
         "repeat-settlement", "pkg/quotaplex/lifecycle.go",
-        "if err != nil || done {", "if err != nil && done {",
+        "if done {", "if done && now.IsZero() {",
         "TestLifecycleActualOverrunIsDebtRatherThanDiscardedUsage",
         "settlement replay was not idempotent",
     ),
@@ -128,7 +128,7 @@ CASES = (
     ),
     Mutation(
         "accept-stale-resolver", "pkg/quotaplex/outbox.go",
-        "readTerminalAttempt(tx, s, resolver)", "readTerminalAttempt(tx, s, nil)",
+        "if resolver != nil {", "if false {",
         "TestRecoveryResolverTakeoverFencesStaleEvidence", "stale result became durable",
     ),
     Mutation(

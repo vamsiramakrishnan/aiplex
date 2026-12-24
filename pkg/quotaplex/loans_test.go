@@ -253,7 +253,7 @@ func TestLoanReturnUsesCurrentReducedLimitWithoutRecallingHeldCredit(t *testing.
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 	policy := loanFixturePolicy(now)
 	policy.Budgets[1].Limit = 100
-	store := NewMemoryStore()
+	store := strictly(NewMemoryStore(), policyKind) // a policy activated by another engine is found through its head
 	engine := engineFixture(t, policy, func() time.Time { return now }, store)
 	engineActivate(t, engine, "")
 	info := loanGrant(t, engine, "loan", 50, now.Add(time.Hour))

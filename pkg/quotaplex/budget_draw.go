@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"slices"
 	"sort"
 	"time"
 )
@@ -167,6 +168,29 @@ func DrawKey(policyID string, d BudgetDraw, w Window) string {
 	return drawKeyWithLineage(d.lineage(policyID), d, w)
 }
 
+// counter identifies the draw's record in a resolved window. What a request
+// takes from it is not known yet.
+func (d BudgetDraw) counter(policyID string, window Window) BudgetLimit {
+	shape := DrawShape(d)
+	lineage := drawLineage(policyID, d, shape)
+	limit := BudgetLimit{
+		Key:           drawKeyWithLineage(lineage, d, window),
+		LineageKey:    lineage,
+		Shape:         shape,
+		RuleID:        "budget:" + d.ID,
+		Window:        window,
+		Limit:         d.Limit,
+		BudgetID:      d.ID,
+		WindowID:      d.WindowID,
+		MeteringBasis: d.MeteringBasis,
+		Thresholds:    append([]int(nil), d.Thresholds...),
+	}
+	if d.Period.Kind == "rolling" {
+		limit.Period = &d.Period
+	}
+	return limit
+}
+
 // ValidateDraw checks one draw's shape without a policy.
 func ValidateDraw(d BudgetDraw) error {
 	if policyText(d.ID, false) != nil || policyText(d.CounterID, true) != nil || policyText(d.ScopeKey, true) != nil || policyText(d.WindowID, true) != nil || d.Limit < 0 {
@@ -309,30 +333,26 @@ func budgetMeters(l BudgetLimit) []string {
 	return []string{l.MeterID}
 }
 
-// crossThresholds appends thresholds consumption has newly reached. The list
-// is bounded by the (bounded) threshold set of the draw.
-func crossThresholds(state budgetRecord, limit BudgetLimit, now time.Time) []ThresholdCross {
-	out := state.Crossed
+// crossThresholds records the thresholds that consumption has newly reached, and
+// returns them. The record is bounded by the threshold set of the draw.
+func crossThresholds(state *budgetRecord, limit BudgetLimit, now time.Time) []ThresholdCross {
 	if len(limit.Thresholds) == 0 || limit.Limit <= 0 {
-		return out
+		return nil
 	}
-	have := map[int]bool{}
-	for _, c := range out {
-		have[c.Percent] = true
-	}
+	var reached []ThresholdCross
 	for _, t := range limit.Thresholds {
-		if have[t] || len(out) >= maxCrossedThreshold {
+		if len(state.Crossed) >= maxCrossedThreshold || slices.ContainsFunc(state.Crossed, func(c ThresholdCross) bool { return c.Percent == t }) {
 			continue
 		}
 		lhs := new(big.Int).Mul(big.NewInt(state.Consumed), big.NewInt(100))
 		rhs := new(big.Int).Mul(big.NewInt(limit.Limit), big.NewInt(int64(t)))
 		if lhs.Cmp(rhs) >= 0 {
-			out = append(out, ThresholdCross{Percent: t, At: now.UTC(), Consumed: state.Consumed})
-			have[t] = true
+			cross := ThresholdCross{Percent: t, At: now.UTC(), Consumed: state.Consumed}
+			state.Crossed, reached = append(state.Crossed, cross), append(reached, cross)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Percent < out[j].Percent })
-	return out
+	sort.Slice(state.Crossed, func(i, j int) bool { return state.Crossed[i].Percent < state.Crossed[j].Percent })
+	return reached
 }
 
 // drawMeters selects the policy meters a draw sums, among those the demand
@@ -500,26 +520,7 @@ func (c *CompiledPolicy) resolveSingleDraw(d BudgetDraw, demand Demand, plan *Pl
 	if err != nil {
 		return drawDenied(ReasonPeriodInactive, err.Error(), d.ID)
 	}
-	shape := DrawShape(d)
-	lineage := drawLineage(policy.ID, d, shape)
-	var rollingPeriod *Period
-	if d.Period.Kind == "rolling" {
-		p := d.Period
-		rollingPeriod = &p
-	}
-	limit := BudgetLimit{
-		Key:           drawKeyWithLineage(lineage, d, window),
-		LineageKey:    lineage,
-		Shape:         shape,
-		RuleID:        "budget:" + d.ID,
-		Window:        window,
-		Period:        rollingPeriod,
-		Limit:         d.Limit,
-		BudgetID:      d.ID,
-		WindowID:      d.WindowID,
-		MeteringBasis: d.MeteringBasis,
-		Thresholds:    append([]int(nil), d.Thresholds...),
-	}
+	limit := d.counter(policy.ID, window)
 	ids := drawMeters(d, policy.Meters, plan.Bounds)
 	if d.Unit == DrawCost {
 		identity := c.moneyMeterIdentity(d.Currency, d.Scale)
@@ -600,14 +601,17 @@ func allCostMetersPriced(selected *PriceBook, ids []string, rawBounds Vector, me
 // DrawBalance is the committed state of a draw's counter in the window that
 // contains at. A counter that no request has touched reads as zero.
 type DrawBalance struct {
-	Key         string           `json:"key"`
-	Window      Window           `json:"window"`
-	Limit       int64            `json:"limit"`
-	Held        int64            `json:"held"`
-	Consumed    int64            `json:"consumed"`
-	Available   int64            `json:"available"`
-	UnknownCost int64            `json:"unknown_cost"`
-	Crossed     []ThresholdCross `json:"crossed,omitempty"`
+	Key         string `json:"key"`
+	Window      Window `json:"window"`
+	Limit       int64  `json:"limit"`
+	Held        int64  `json:"held"`
+	Consumed    int64  `json:"consumed"`
+	Available   int64  `json:"available"`
+	UnknownCost int64  `json:"unknown_cost"`
+	// Estimated counts settled requests in the window whose consumption is
+	// provisional, because the provider sent no final usage report.
+	Estimated int64            `json:"estimated,omitempty"`
+	Crossed   []ThresholdCross `json:"crossed,omitempty"`
 }
 
 // DrawBalance reads one draw's counter without mutating anything.
@@ -646,7 +650,7 @@ func (e *Engine) DrawBalance(ctx context.Context, tenant string, d BudgetDraw, a
 	if err != nil {
 		return DrawBalance{}, err
 	}
-	out := DrawBalance{Key: key, Window: window, Limit: d.Limit, Held: record.Held, Consumed: record.Consumed, Available: available, UnknownCost: record.UnknownCost, Crossed: record.Crossed}
+	out := DrawBalance{Key: key, Window: window, Limit: d.Limit, Held: record.Held, Consumed: record.Consumed, Available: available, UnknownCost: record.UnknownCost, Estimated: record.Estimated, Crossed: record.Crossed}
 	return out, nil
 }
 
@@ -709,7 +713,7 @@ func (e *Engine) DrawBalances(ctx context.Context, tenant string, draws []Budget
 		if err != nil {
 			return nil, err
 		}
-		out[i] = DrawBalance{Key: keys[i], Window: windows[i], Limit: d.Limit, Held: rec.Held, Consumed: rec.Consumed, Available: available, UnknownCost: rec.UnknownCost, Crossed: rec.Crossed}
+		out[i] = DrawBalance{Key: keys[i], Window: windows[i], Limit: d.Limit, Held: rec.Held, Consumed: rec.Consumed, Available: available, UnknownCost: rec.UnknownCost, Estimated: rec.Estimated, Crossed: rec.Crossed}
 	}
 	return out, nil
 }
@@ -751,22 +755,7 @@ func (e *Engine) GetAttempts(ctx context.Context, tenant string, ids []string) (
 				}
 				return err
 			}
-			out[k.ID] = AttemptInfo{
-				Demand:                record.Demand,
-				Plan:                  record.Plan,
-				Decision:              record.Decision,
-				AdmittedAt:            record.AdmittedAt,
-				Claim:                 record.DispatchClaim,
-				DispatchAt:            record.DispatchAt,
-				UnknownAt:             record.UnknownAt,
-				UnknownReason:         record.UnknownReason,
-				ObservedUsage:         CloneVector(record.ObservedUsage),
-				Unpriced:              record.Unpriced,
-				Actual:                record.Actual,
-				GrossActual:           CloneVector(record.GrossActual),
-				ProviderResource:      record.ProviderResource,
-				ConcurrencyReferences: record.ConcurrencyReferences,
-			}
+			out[k.ID] = record.info()
 		}
 		return nil
 	})

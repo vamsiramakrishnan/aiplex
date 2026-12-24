@@ -70,7 +70,7 @@ func emitQuotaUnknownExposureAlerts(m *quotaRuntime, sink alerts.EventSink, last
 		return
 	}
 	var breaches []quotaUnknownBreach
-	m.unknownMu.Lock()
+	m.figuresMu.Lock()
 	warnAfter := m.warnAfter
 	for i := range m.workers {
 		w := &m.workers[i]
@@ -90,7 +90,7 @@ func emitQuotaUnknownExposureAlerts(m *quotaRuntime, sink alerts.EventSink, last
 			breaches = append(breaches, quotaUnknownBreach{tenant: w.tenant, scan: cp})
 		}
 	}
-	m.unknownMu.Unlock()
+	m.figuresMu.Unlock()
 	for _, b := range breaches {
 		api.EmitUnknownExposureAlert(sink, b.tenant, b.scan, warnAfter)
 	}

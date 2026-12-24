@@ -18,29 +18,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
 
-// pagedUnknownRecovery serves attempt pages from a script; each call returns
-// the next scripted page.
-type pagedUnknownRecovery struct {
-	pages []unknownPage
-	calls int
-}
-type unknownPage struct {
-	report quotaplex.RecoveryReport
-	err    error
-}
-
-func (p *pagedUnknownRecovery) RunOnce(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error) {
-	return quotaplex.RecoveryReport{Done: true}, nil
-}
-func (p *pagedUnknownRecovery) RecoverAttempts(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error) {
-	page := p.pages[p.calls%len(p.pages)]
-	p.calls++
-	return page.report, page.err
-}
-func (p *pagedUnknownRecovery) ReconcileLoans(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error) {
-	return quotaplex.RecoveryReport{Done: true}, nil
-}
-
 func unknownSummary(asOf time.Time, attempts int, oldest *time.Time, exposure ...quotaplex.HeldExposure) *quotaplex.UnknownExposure {
 	u := &quotaplex.UnknownExposure{AsOf: asOf, Attempts: attempts, OldestDispatchAt: oldest, Exposure: []quotaplex.HeldExposure{}}
 	u.Merge(quotaplex.UnknownExposure{Exposure: exposure})
@@ -64,16 +41,18 @@ func TestQuotaWorkerPublishesUnknownExposureOnlyAfterACompleteScan(t *testing.T)
 	young := now.Add(-10 * time.Minute)
 	tokens := quotaplex.HeldExposure{MeterID: "tokens", Unit: "tokens", KnownPart: 10, Attempts: 1}
 	usdUnknown := quotaplex.HeldExposure{MeterID: "usd", Unit: "money", Currency: "USD", Scale: 6, UncomputedAttempts: 1, Attempts: 1}
-	fake := &pagedUnknownRecovery{pages: []unknownPage{
-		{report: quotaplex.RecoveryReport{Scanned: 32, NextAfterID: "p1", Unknown: unknownSummary(now, 1, &old, tokens)}},
-		{report: quotaplex.RecoveryReport{Scanned: 3, Done: true, Unknown: unknownSummary(now, 1, &young, tokens, usdUnknown)}},
-	}}
-	m := &quotaRuntime{warnAfter: time.Hour, workers: []quotaWorker{{tenant: "tenant", recovery: fake}}}
+	fake := &scriptedRecovery{}
+	fake.attempts(
+		scriptedPage{report: quotaplex.RecoveryReport{Scanned: 100, NextAfterID: "p1", Unknown: unknownSummary(now, 1, &old, tokens)}},
+		scriptedPage{err: errors.New("store unavailable")},
+		scriptedPage{report: quotaplex.RecoveryReport{Scanned: 3, NextAfterID: "p2", Done: true, Unknown: unknownSummary(now, 1, &young, tokens, usdUnknown)}},
+	)
+	m := scriptedRuntime(fake, &now)
 	m.pass(context.Background())
 	if _, ok := m.unknownMetrics(); ok {
 		t.Fatal("a partial scan must not be published")
 	}
-	if logs.Len() != 0 {
+	if strings.Contains(logs.String(), "older than the warning threshold") || !strings.Contains(logs.String(), `"last_complete_scan":"never"`) {
 		t.Fatalf("no warning before the scan completes: %s", logs)
 	}
 	m.pass(context.Background())
@@ -100,7 +79,7 @@ func TestQuotaWorkerPublishesUnknownExposureOnlyAfterACompleteScan(t *testing.T)
 
 	// A young scan logs nothing; a failed page keeps the previous figures.
 	logs.Reset()
-	fake.pages = []unknownPage{{report: quotaplex.RecoveryReport{Done: true, Unknown: unknownSummary(now, 1, &young, tokens)}}}
+	fake.attempts(scriptedPage{report: quotaplex.RecoveryReport{Done: true, Unknown: unknownSummary(now, 1, &young, tokens)}})
 	m.pass(context.Background())
 	if logs.Len() != 0 {
 		t.Fatalf("a young unknown attempt is not a warning: %s", logs)
@@ -108,7 +87,7 @@ func TestQuotaWorkerPublishesUnknownExposureOnlyAfterACompleteScan(t *testing.T)
 	if s, _ := m.unknownMetrics(); s.Attempts != 1 {
 		t.Fatal(s)
 	}
-	fake.pages = []unknownPage{{report: quotaplex.RecoveryReport{Done: true}, err: errors.New("store unavailable")}}
+	fake.attempts(scriptedPage{err: errors.New("store unavailable")})
 	m.pass(context.Background())
 	if s, ok := m.unknownMetrics(); !ok || s.Attempts != 1 {
 		t.Fatal("a failed scan replaced the last complete figures", s, ok)
@@ -121,7 +100,7 @@ func TestQuotaWorkerPublishesUnknownExposureOnlyAfterACompleteScan(t *testing.T)
 	logs.Reset()
 	undated := unknownSummary(now, 1, nil, tokens)
 	undated.UndatedAttempts = 1
-	fake.pages = []unknownPage{{report: quotaplex.RecoveryReport{Done: true, Unknown: undated}}}
+	fake.attempts(scriptedPage{report: quotaplex.RecoveryReport{Done: true, Unknown: undated}})
 	m.pass(context.Background())
 	if s, _ := m.unknownMetrics(); s.OldestAgeKnown || !strings.Contains(logs.String(), `"oldest_age":"unknown"`) {
 		t.Fatalf("%+v %s", s, logs)
@@ -135,17 +114,20 @@ func TestQuotaUnknownFiguresShowTheirAgeWhileScansKeepFailing(t *testing.T) {
 	now := time.Date(2026, 11, 9, 14, 0, 0, 0, time.UTC)
 	clock := now
 	old := now.Add(-2 * time.Hour)
-	fake := &pagedUnknownRecovery{pages: []unknownPage{{report: quotaplex.RecoveryReport{Done: true, Unknown: unknownSummary(now, 1, &old)}}}}
-	m := &quotaRuntime{warnAfter: 24 * time.Hour, clock: func() time.Time { return clock }, workers: []quotaWorker{{tenant: "tenant", recovery: fake}}}
+	fake := &scriptedRecovery{}
+	fake.attempts(scriptedPage{report: quotaplex.RecoveryReport{Done: true, Unknown: unknownSummary(now, 1, &old)}})
+	m := scriptedRuntime(fake, &clock)
+	m.warnAfter = 24 * time.Hour
 	m.pass(context.Background())
 	if s, ok := m.unknownMetrics(); !ok || s.Attempts != 1 || s.ScanAge != 0 {
 		t.Fatal(s, ok)
 	}
 	logs.Reset()
-	fake.pages = []unknownPage{
-		{report: quotaplex.RecoveryReport{Scanned: 1, NextAfterID: "a"}, err: errors.New("store unavailable")},
-		{report: quotaplex.RecoveryReport{}, err: errors.New("store unavailable")},
-	}
+	fake.attempts(
+		scriptedPage{report: quotaplex.RecoveryReport{Scanned: 1, NextAfterID: "a", Unknown: unknownSummary(now, 0, nil)}, err: errors.New("store unavailable")},
+		scriptedPage{err: errors.New("store unavailable")},
+		scriptedPage{err: errors.New("store unavailable")},
+	)
 	for pass := 1; pass <= 3; pass++ {
 		clock = now.Add(time.Duration(pass) * time.Minute)
 		m.pass(context.Background())
@@ -178,16 +160,16 @@ func TestQuotaMetricsWaitForEveryTenant(t *testing.T) {
 }
 
 func TestQuotaUnknownWarnAfterIsBounded(t *testing.T) {
-	ctx := context.Background()
+	ctx, now := context.Background(), time.Now()
 	for _, value := range []string{"30s", "721h", "soon"} {
-		spec := quotaStartupSpec(time.Now())
+		spec := quotaStartupSpec(now)
 		spec.UnknownWarnAfter = value
 		cfg := config.Config{DevelopmentMode: true, QuotaFile: quotaStartupFile(t, spec), EnabledModules: []string{"mcplex", "quotaplex"}}
 		if _, err := configureQuota(ctx, &cfg, registry.NewMemoryStore(), api.NewConnectedHandler(nil, nil, nil, nil, true)); err == nil || !strings.Contains(err.Error(), "unknown_warn_after") {
 			t.Fatalf("%s accepted: %v", value, err)
 		}
 	}
-	spec := quotaStartupSpec(time.Now())
+	spec := quotaStartupSpec(now)
 	cfg := config.Config{DevelopmentMode: true, QuotaFile: quotaStartupFile(t, spec), EnabledModules: []string{"mcplex", "quotaplex"}}
 	runtime, err := configureQuota(ctx, &cfg, registry.NewMemoryStore(), api.NewConnectedHandler(nil, nil, nil, nil, true))
 	if err != nil || runtime.warnAfter != defaultUnknownWarnAfter {
@@ -204,8 +186,4 @@ func TestQuotaUnknownWarnAfterIsBounded(t *testing.T) {
 	if s, ok := runtime.unknownMetrics(); !ok || s.Attempts != 0 {
 		t.Fatal(s, ok)
 	}
-}
-
-func (*pagedUnknownRecovery) ReconcileOrganizationAllocations(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error) {
-	return quotaplex.RecoveryReport{Done: true}, nil
 }

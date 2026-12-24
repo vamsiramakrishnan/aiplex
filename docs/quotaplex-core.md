@@ -23,7 +23,8 @@ Default traffic does not acquire quotas by registering the library. See the
 | Rates | Exact-rational token buckets for admitted demand, with sustained rate and burst; accepted debits are not refunded |
 | Concurrency | One active permit per admitted attempt in every matched scope; known-undispatched abort or terminal settlement releases permits |
 | Lifecycle | Single dispatch claim, retained unknown exposure, idempotent terminal usage acknowledgement and original-plan settlement |
-| Usage recovery | Immutable terminal outbox, fenced/backoff settlement work, bounded recovery pages and retained mismatched-model evidence |
+| Usage recovery | Terminal usage is accepted and settled in one transaction. Evidence that cannot be settled then stays in an immutable outbox and is retried with a growing delay; usage of another model than the admitted one is kept, never priced |
+| Open attempts | An indexed list of the attempts that hold budget or permits, a register of running replicas, and an optional provisional settlement for calls nobody can report on |
 | Allocation loans | Explicit policy-authorized transfers between compatible fixed, interval, or calendar account budgets (rolling budgets are refused); source/destination windows, floors and outstanding limits are pinned |
 | Weighted selection | Bounded DRR primitive plus opt-in atomic queue/admission/capacity scheduler with protected partitions, deadline/cancellation and retained replay history |
 | Storage | Snapshot-isolated memory reference backend, native Firestore transactions, and SQL adapters for PostgreSQL and SQLite |
@@ -147,7 +148,8 @@ discount, QuotaPlex recomputes the hold. Settlement keeps the admitted rate.
 The in-memory store returns independent copies of discount terms and amounts.
 
 Before known dispatch, `Abort` can release unused spending and concurrency holds.
-After a dispatch claim, uncertain work uses `MarkUnknown`. Durable recovery uses
+After a dispatch claim, uncertain work uses `MarkUnknown`, or `MarkUnknownWithUsage`
+if something is known about what the call used. Durable recovery uses
 `GetAttempt`, stored dispatch/provider IDs and a trusted terminal producer. Actual
 overruns are retained as consumed debt and flagged `settled_overrun`; they are not
 discarded to preserve a limit. A missing required price or a charge that exceeds the integer
@@ -171,10 +173,13 @@ replicas together. The new engine refuses to extend or release an unproven share
 permit; it does not infer ownership from a global active count. Non-shared plans
 remain compatible.
 
-`EnqueueTerminal` separately acknowledges durable terminal evidence and returns a
-`UsageAcknowledgement`. `ProcessTerminal` settles it idempotently; pending evidence
-retains its exposure. Acceptance reserves the tenant's event ID and pins
-the attempt to those facts. A direct settlement cannot take a queued event
+`CompleteTerminal` accepts terminal evidence and settles it in one transaction.
+If that transaction cannot commit, the evidence is stored on its own, and the
+recovery worker settles it later. `EnqueueTerminal` only stores evidence and
+returns a `UsageAcknowledgement`; `ProcessTerminal` settles stored evidence
+idempotently. Pending evidence retains its exposure. Acceptance reserves the
+tenant's event ID and pins the attempt to those facts. A direct settlement cannot
+take a queued event
 from another attempt or replace pending facts. A reviewed reconciliation can
 resolve them. Retries must preserve the pricing flag even when the numeric
 charge is zero. If an older worker committed a no-charge result before
@@ -184,9 +189,9 @@ reject a retry that sets it.
 
 `NewRecovery` supplies bounded outbox, attempt and loan
 passes. A configured `TrustedRecoveryResolver` can read an already submitted
-native resource; it must never replay provider writes. The managed host uses the
-outbox before releasing terminal data and starts these passes with no native
-resolver by default. See the [operational guide](quotaplex-integration.md).
+native resource; it must never replay provider writes. The managed host settles or
+stores the evidence before it releases terminal data, and starts these passes with
+no native resolver by default. See the [operational guide](quotaplex-integration.md).
 
 Pin a native job/session ID through `RecordProviderResource` as soon as the host
 knows it, before waiting for terminal usage. The pin survives restart, permits an
@@ -194,22 +199,108 @@ identical retry and rejects a changed resource. `GetAttempt.ProviderResource`
 exposes it during active/unknown work; terminal settlement must retain that exact
 ID. Pinning grants no additional dispatch and releases no exposure.
 
+## Open attempts and lost replicas
+
+An attempt is **open** while it holds budget or permits: from its admission until
+it is settled or aborted. Each open attempt has an entry in a list that is
+written in the same transaction as the attempt. Recovery, the
+[inventory of open attempts](quotaplex-administration.md#attempts-in-the-unknown-state)
+and the per-user figures read this list, so their cost follows the number of
+open attempts and not the number of calls ever recorded.
+
+Attempts written by an earlier release are not in the list. The recovery worker
+finds them with an audit that reads all attempt records once, in pages of 200. It
+repeats the audit every 24 hours, or after an hour if it found such an attempt. Until
+the first audit is complete, the figures say that they are a lower bound
+(`unaudited`).
+
+`NewReplica(store, name)` registers a process that dispatches calls, and
+`Engine.SetReplica(id)` stamps its ID on every dispatch claim. The process renews its
+entry every 15 seconds and removes it with `Leave` when it stops. Another replica
+removes an entry that has not changed for 60 to 75 seconds by its own clock, so the
+clocks of the machines never have to agree. The next recovery pass moves the open
+dispatches of a removed replica to `unknown` with the reason `replica_lost`. They
+keep their hold: whether the provider did the work is not known. A replica that was
+removed by mistake, for example because it could not reach the database, enters
+itself again with its next renewal. Terminal evidence of a call that finishes after
+all still settles it.
+
+A dispatch that no process of its own stands for (`ClaimProxiedDispatch`, used by
+the egress callout) carries the time until which its proxy can report the outcome.
+After that time it becomes `unknown` with the reason `dispatch_abandoned`. So does
+a dispatch without a replica, such as one from an earlier release, after 24 hours.
+
+## Partial usage and provisional settlement
+
+`MarkUnknownWithUsage` records what is known when a call ends without terminal
+evidence:
+
+- `Observed` is what the provider reported before the call ended. It is a lower
+  bound of what was consumed.
+- `Estimated` is the caller's own estimate.
+
+Neither settles anything by itself, and neither limits a reviewed correction, which
+books what its author and its approver decide.
+
+Only the first report about an attempt counts, with one exception. If recovery has given
+the attempt up in the meantime (`replica_lost`, `dispatch_abandoned`), that is only an
+assumption, and the report replaces it.
+
+`AwaitResults` records the ID of a job whose usage arrives with its results, such as a
+batch, and makes the attempt wait for them in the same transaction. The loss of a
+process cannot turn accepted work into a call that has been given up.
+
+`Recovery.SetAutoResolution` turns on a time after which an `unknown` attempt is
+settled without terminal evidence. It is off by default. This **provisional
+settlement** takes for each meter the larger of the observed and the estimated
+quantity, and prices the result with the admitted price. The estimate is limited to
+the bound that admission reserved. An observed quantity is not: what the provider
+reported was consumed. A request or a call always counts. The decision keeps the basis
+of each meter (`usage_basis`): `observed`, `estimated`, or `unknown` for a meter
+with neither figure, which is settled as zero. Budget balances show how much of the
+settled amount is estimated.
+
+A provisional settlement is final. Terminal evidence that arrives later is refused
+as a conflict, so choose a time that is longer than the longest call. Attempts that
+wait for batch results, that ended with another model than the admitted one, or
+that have accepted evidence are never settled this way.
+
 ## Storage and module lifecycle
 
 The configured registry store exposes `QuotaStore()` for
 [Firestore](../internal/registry/quota_store.go) and
 [PostgreSQL or SQLite](../internal/registry/sqlstore/quota.go). The adapters preserve
-the tenant-scoped transaction contract; PostgreSQL uses serializable writes with
-bounded retries, while SQLite uses a durable local database file. SQLite is not
-a shared multi-host database deployment. See [storage backends](storage-and-databases.md)
-for selection, transaction behavior and qualification limits.
+the tenant-scoped transaction contract. SQLite uses a durable local database file; it
+is not a shared multi-host database deployment. See
+[storage backends](storage-and-databases.md) for selection, transaction behavior and
+qualification limits.
 
-The Firestore adapter checks stored namespace metadata, stages writes until reads
+**PostgreSQL.** Every transition of a call names its records before it starts, so the
+store locks those rows in a fixed order (`SELECT … FOR UPDATE`) and reads their current
+values. Calls that share a budget wait for each other for the length of one commit
+and do not fail. A replica commits the waiting transitions of a tenant together, up to
+64 at a time, and keeps each one's outcome separate: a refused or failed transition
+leaves the others in the batch intact. A transition that touches no shared counter
+commits on its own. Administration, the audit and the fair scheduler do not know their
+records in advance and keep using serializable transactions with bounded retries.
+If the rows stay locked for 3 seconds or the retries run out, the store returns
+`ErrContention`, nothing is written, and the managed host refuses the call with
+`503 QUOTA_BUSY` before it is sent.
+
+A custom store can offer the same with the optional `KeyedStore` interface
+(`UpdateKeys`). Such a transition names its records before it starts and may not list or
+scan. A record that it did not name is still read and written safely, but takes another
+round trip while the transition holds the others.
+
+**Firestore.** The adapter checks stored namespace metadata, stages writes until reads
 finish, and retries native transactions from clean state. Admission prefetches
 its known control/ledger records in one native batch read, then checks cached
 snapshots. Unused loan indexes do not add reads to accounts
 without borrowed credit. No directory lookup, native provider call or per-token
-durable write is added to the admission transaction.
+durable write is added to the admission transaction. Every call that matches the
+same budget still writes the same document, so the sustained write rate Firestore
+allows for one document bounds the call rate under a tenant-wide limit. Use
+PostgreSQL for such a limit at a high call rate.
 Construction enables no quota policy or enforcement. SDK wire tests cover commit,
 rollback, retry and namespace behavior; they do not prove a production deployment,
 live contention targets, restore procedures or cloud permissions.

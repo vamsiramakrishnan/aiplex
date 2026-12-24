@@ -197,42 +197,44 @@ type MeActiveTopUp struct {
 // MeBudgetWindow reports one window's effective counters for a multi-window budget.
 // Nil limit/spent/held/remaining values mean unknown and are omitted rather than zero.
 type MeBudgetWindow struct {
-	ID              string     `json:"id,omitempty"`
-	Limit           *string    `json:"limit,omitempty"`
-	Spent           *string    `json:"spent,omitempty"`
-	Held            *string    `json:"held,omitempty"`
-	UnknownHeld     *string    `json:"unknown_held,omitempty"`
-	UnknownAttempts int        `json:"unknown_attempts,omitempty"`
-	Remaining       *string    `json:"remaining,omitempty"`
-	OverLimit       bool       `json:"over_limit,omitempty"`
-	WindowStart     *time.Time `json:"window_start,omitempty"`
-	WindowEnd       *time.Time `json:"window_end,omitempty"`
+	ID                string     `json:"id,omitempty"`
+	Limit             *string    `json:"limit,omitempty"`
+	Spent             *string    `json:"spent,omitempty"`
+	Held              *string    `json:"held,omitempty"`
+	UnknownHeld       *string    `json:"unknown_held,omitempty"`
+	UnknownAttempts   int        `json:"unknown_attempts,omitempty"`
+	EstimatedRequests int64      `json:"estimated_requests,omitempty"` // in Spent, but settled with an estimate
+	Remaining         *string    `json:"remaining,omitempty"`
+	OverLimit         bool       `json:"over_limit,omitempty"`
+	WindowStart       *time.Time `json:"window_start,omitempty"`
+	WindowEnd         *time.Time `json:"window_end,omitempty"`
 }
 
 // MeBudget describes one effective direct budget visible to the authenticated principal.
 type MeBudget struct {
-	ID              string           `json:"id"`
-	DisplayName     string           `json:"display_name,omitempty"`
-	TierCategory    string           `json:"tier_category"`
-	Partition       string           `json:"partition,omitempty"`
-	ScopeKey        string           `json:"scope_key,omitempty"`
-	OverrideGroup   string           `json:"override_group,omitempty"`
-	Unit            string           `json:"unit"`
-	Currency        string           `json:"currency,omitempty"`
-	Counters        string           `json:"counters"`
-	Limit           *string          `json:"limit,omitempty"`
-	Spent           *string          `json:"spent,omitempty"`
-	Held            *string          `json:"held,omitempty"`
-	UnknownHeld     *string          `json:"unknown_held,omitempty"`
-	UnknownAttempts int              `json:"unknown_attempts,omitempty"`
-	Remaining       *string          `json:"remaining,omitempty"`
-	OverLimit       bool             `json:"over_limit,omitempty"`
-	WindowID        string           `json:"window_id,omitempty"`
-	WindowStart     *time.Time       `json:"window_start,omitempty"`
-	WindowEnd       *time.Time       `json:"window_end,omitempty"`
-	Windows         []MeBudgetWindow `json:"windows,omitempty"`
-	ActiveTopUps    []MeActiveTopUp  `json:"active_top_ups,omitempty"`
-	CanRequestTopUp bool             `json:"can_request_top_up"`
+	ID                string           `json:"id"`
+	DisplayName       string           `json:"display_name,omitempty"`
+	TierCategory      string           `json:"tier_category"`
+	Partition         string           `json:"partition,omitempty"`
+	ScopeKey          string           `json:"scope_key,omitempty"`
+	OverrideGroup     string           `json:"override_group,omitempty"`
+	Unit              string           `json:"unit"`
+	Currency          string           `json:"currency,omitempty"`
+	Counters          string           `json:"counters"`
+	Limit             *string          `json:"limit,omitempty"`
+	Spent             *string          `json:"spent,omitempty"`
+	Held              *string          `json:"held,omitempty"`
+	UnknownHeld       *string          `json:"unknown_held,omitempty"`
+	UnknownAttempts   int              `json:"unknown_attempts,omitempty"`
+	EstimatedRequests int64            `json:"estimated_requests,omitempty"` // in Spent, but settled with an estimate
+	Remaining         *string          `json:"remaining,omitempty"`
+	OverLimit         bool             `json:"over_limit,omitempty"`
+	WindowID          string           `json:"window_id,omitempty"`
+	WindowStart       *time.Time       `json:"window_start,omitempty"`
+	WindowEnd         *time.Time       `json:"window_end,omitempty"`
+	Windows           []MeBudgetWindow `json:"windows,omitempty"`
+	ActiveTopUps      []MeActiveTopUp  `json:"active_top_ups,omitempty"`
+	CanRequestTopUp   bool             `json:"can_request_top_up"`
 }
 
 // MeBudgetCategoryRollup aggregates effective budgets by (tier_category, unit, currency)
@@ -258,6 +260,9 @@ type MeBudgetsResponse struct {
 	Summary          []MeBudgetCategoryRollup      `json:"summary"`
 	SurveyQuestions  []budgets.TopUpSurveyQuestion `json:"survey_questions,omitempty"`
 	TopUpURL         string                        `json:"top_up_url,omitempty"`
+	// UnknownIncomplete is set when unknown_held and unknown_attempts are lower
+	// bounds because not every open request of the caller could be read.
+	UnknownIncomplete bool `json:"unknown_incomplete,omitempty"`
 }
 
 // GetBudgets handles GET /api/v1/me/budgets.
@@ -305,21 +310,22 @@ func (h *MeHandler) GetBudgets(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if len(heldKeys) > 0 && h.connected != nil {
-		if engine := h.connected.budgetEngine(tenant); engine != nil {
-			if holds, _, uerr := engine.PrincipalUnknownExposure(r.Context(), tenant, identity.PrincipalID, heldKeys); uerr == nil && len(holds) > 0 {
-				applyMeBudgetUnknownHolds(items, effective, windowKeys, scales, holds)
-			}
-		}
+	unknownComplete := true
+	if len(heldKeys) > 0 {
+		// Something is held, so the counters were read and there is an engine.
+		holds, complete, err := h.connected.budgetEngine(tenant).PrincipalUnknownExposure(r.Context(), tenant, identity.PrincipalID, heldKeys)
+		unknownComplete = err == nil && complete
+		applyMeBudgetUnknownHolds(items, effective, windowKeys, scales, holds)
 	}
 	resp := MeBudgetsResponse{
-		PrincipalID:      identity.PrincipalID,
-		PrincipalDisplay: principalDisplay(identity),
-		AsOf:             now,
-		Budgets:          items,
-		Summary:          buildMeBudgetRollups(items),
-		SurveyQuestions:  cloneSurveyQuestions(h.surveyQuestions),
-		TopUpURL:         h.resolveTopUpURL(r.Context(), tenant),
+		PrincipalID:       identity.PrincipalID,
+		PrincipalDisplay:  principalDisplay(identity),
+		AsOf:              now,
+		Budgets:           items,
+		UnknownIncomplete: !unknownComplete,
+		Summary:           buildMeBudgetRollups(items),
+		SurveyQuestions:   cloneSurveyQuestions(h.surveyQuestions),
+		TopUpURL:          h.resolveTopUpURL(r.Context(), tenant),
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, resp)
@@ -585,6 +591,7 @@ func populateMeBudgetCounters(item *MeBudget, b budgets.Budget, bals []quotaplex
 	item.Held = &heldStr
 	item.Remaining = &remStr
 	item.OverLimit = bal.Available < 0
+	item.EstimatedRequests = bal.Estimated
 	item.WindowStart = &ws
 	item.WindowEnd = &we
 
@@ -602,14 +609,15 @@ func populateMeBudgetCounters(item *MeBudget, b budgets.Budget, bals []quotaplex
 		wr := budgetAmount(b, wb.Available, scale)
 		wStart, wEnd := wb.Window.Start.UTC(), wb.Window.End.UTC()
 		item.Windows = append(item.Windows, MeBudgetWindow{
-			ID:          b.Windows[i].ID,
-			Limit:       &wl,
-			Spent:       &wsp,
-			Held:        &wh,
-			Remaining:   &wr,
-			OverLimit:   wb.Available < 0,
-			WindowStart: &wStart,
-			WindowEnd:   &wEnd,
+			ID:                b.Windows[i].ID,
+			Limit:             &wl,
+			Spent:             &wsp,
+			Held:              &wh,
+			Remaining:         &wr,
+			OverLimit:         wb.Available < 0,
+			EstimatedRequests: wb.Estimated,
+			WindowStart:       &wStart,
+			WindowEnd:         &wEnd,
 		})
 	}
 }

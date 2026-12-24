@@ -255,6 +255,21 @@ func TestFirestoreQuotaTransactionsStageWritesAndRetryFreshState(t *testing.T) {
 	}
 }
 
+func TestFirestoreQuotaReportsContention(t *testing.T) {
+	store, _ := quotaWireFixture(t)
+	// The client does not retry read-only transactions, so there is no backoff to
+	// wait for.
+	fail := func(code codes.Code) error {
+		return store.QuotaStore().View(t.Context(), "tenant", func(quotaplex.Tx) error { return status.Error(code, "fixture") })
+	}
+	if err := fail(codes.Aborted); !errors.Is(err, quotaplex.ErrContention) || status.Code(err) != codes.Aborted {
+		t.Fatal(err)
+	}
+	if err := fail(codes.Unavailable); err == nil || errors.Is(err, quotaplex.ErrContention) {
+		t.Fatal(err)
+	}
+}
+
 func TestFirestoreQuotaTransactionsRollbackFailuresAndRejectNamespaceDrift(t *testing.T) {
 	store, backend := quotaWireFixture(t)
 	quota := store.QuotaStore()

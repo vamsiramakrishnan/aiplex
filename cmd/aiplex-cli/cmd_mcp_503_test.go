@@ -211,6 +211,7 @@ func TestGateway503SaysWhetherTheToolCouldHaveRun(t *testing.T) {
 		{"TOOL_EXECUTION_UNAVAILABLE", true},
 		{"HOOK_POLICY_UNAVAILABLE", true},
 		{"QUOTA_UNAVAILABLE", true},
+		{"QUOTA_BUSY", true},
 		{"EXECUTION_UNAVAILABLE", false},
 		{"QUOTA_USAGE_UNACKNOWLEDGED", false},
 		{"QUOTA_DISPATCH_UNCERTAIN", false},

@@ -98,6 +98,7 @@ impl OutboxEntry {
     }
 }
 
+/// What a worker of release 2.2 remembers between its transactions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WorkerFlight {
     pub attempt_idx: usize,
@@ -112,27 +113,56 @@ pub struct QuotaState {
     pub budget_consumed: i64,
     pub concurrency_active: i64,
     pub outbox: [OutboxEntry; 2],
-    pub workers: [Option<WorkerFlight>; 2],
+    pub older_workers: [Option<WorkerFlight>; 2],
     pub ever_settled_on_mismatch: bool,
     pub ever_double_settled: bool,
     pub ever_stale_worker_overwrote: bool,
     pub ever_released_permit_with_active_refs: bool,
     pub ever_crash_recovered_outbox: bool,
+    pub ever_finished_older_work: bool,
     pub ever_parent_settled_before_child: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum QuotaAction {
-    Admit { idx: usize, with_parent: bool },
+    Admit {
+        idx: usize,
+        with_parent: bool,
+    },
     ClaimDispatch(usize),
     MarkUnknown(usize),
     Abort(usize),
-    SettleDirect { idx: usize, model: ModelVer },
-    EnqueueTerminal { idx: usize, model: ModelVer },
-    StartProcessTerminal { worker: usize, idx: usize },
-    WorkerSettle(usize),
-    WorkerAck(usize),
-    WorkerCrashAfterSettle(usize),
+    SettleDirect {
+        idx: usize,
+        model: ModelVer,
+    },
+    /// Accepts evidence without settling it.
+    EnqueueTerminal {
+        idx: usize,
+        model: ModelVer,
+    },
+    /// Accepts evidence and settles it in the same transaction. If that fails,
+    /// a second transaction stores the evidence and when to try again.
+    CompleteTerminal {
+        idx: usize,
+        model: ModelVer,
+        fails: bool,
+    },
+    /// Settles and acknowledges accepted evidence in one transaction, or records
+    /// when to try again.
+    ProcessTerminal {
+        idx: usize,
+        fails: bool,
+    },
+    /// Release 2.2 leased an event, settled it and acknowledged that in three
+    /// transactions. During a rolling upgrade its workers share the outbox.
+    OlderWorkerLease {
+        worker: usize,
+        idx: usize,
+    },
+    OlderWorkerSettle(usize),
+    OlderWorkerAck(usize),
+    OlderWorkerCrashAfterSettle(usize),
     ExpireLease(usize),
     ExpireBackoff(usize),
 }
@@ -201,6 +231,70 @@ impl QuotaModel {
         }
         true
     }
+
+    fn accept(state: &mut QuotaState, idx: usize, model: ModelVer) -> bool {
+        let slot = state.attempts[idx];
+        if state.outbox[idx].status != OutboxStatus::Absent
+            || (slot.state != AttemptState::Dispatching && slot.state != AttemptState::Unknown)
+        {
+            return false;
+        }
+        state.outbox[idx] = OutboxEntry {
+            status: OutboxStatus::Pending,
+            tokens: 3,
+            model,
+            require_model_version: slot.require_model_version,
+            ..OutboxEntry::absent()
+        };
+        true
+    }
+
+    /// An event is due unless it waits for its next try or an older worker's lease.
+    fn due(ob: &OutboxEntry) -> bool {
+        ob.generation < MAX_OUTBOX_GEN
+            && match ob.status {
+                OutboxStatus::Pending => !ob.backoff_active,
+                OutboxStatus::Processing => !ob.lease_active,
+                OutboxStatus::Absent | OutboxStatus::Settled => false,
+            }
+    }
+
+    fn settle_evidence(state: &mut QuotaState, idx: usize) -> bool {
+        let ob = state.outbox[idx];
+        let was_settled = state.attempts[idx].state == AttemptState::Settled;
+        let consumed = state.budget_consumed;
+        let mismatch = Self::model_error(ob.require_model_version, ob.model);
+        let ok = !mismatch && Self::settle_attempt(state, idx, ob.tokens, ob.model);
+        if ok && mismatch {
+            state.ever_settled_on_mismatch = true;
+        }
+        if was_settled && state.budget_consumed != consumed {
+            state.ever_double_settled = true;
+        }
+        ok
+    }
+
+    /// The settlement and its acknowledgement of this version, which commit
+    /// together. The new generation fences an older worker.
+    fn settle_and_acknowledge(state: &mut QuotaState, idx: usize, fails: bool) {
+        let left_by_older_worker = state.outbox[idx].status == OutboxStatus::Processing
+            && state.attempts[idx].state == AttemptState::Settled;
+        let ok = !fails && Self::settle_evidence(state, idx);
+        let ob = &mut state.outbox[idx];
+        ob.generation += 1;
+        ob.attempts += 1;
+        ob.lease_owner = None;
+        ob.lease_active = false;
+        ob.backoff_active = !ok;
+        ob.status = if ok {
+            OutboxStatus::Settled
+        } else {
+            OutboxStatus::Pending
+        };
+        if ok && left_by_older_worker {
+            state.ever_finished_older_work = true;
+        }
+    }
 }
 
 impl Model for QuotaModel {
@@ -217,12 +311,13 @@ impl Model for QuotaModel {
             budget_consumed: 0,
             concurrency_active: 0,
             outbox: [OutboxEntry::absent(), OutboxEntry::absent()],
-            workers: [None, None],
+            older_workers: [None, None],
             ever_settled_on_mismatch: false,
             ever_double_settled: false,
             ever_stale_worker_overwrote: false,
             ever_released_permit_with_active_refs: false,
             ever_crash_recovered_outbox: false,
+            ever_finished_older_work: false,
             ever_parent_settled_before_child: false,
         }]
     }
@@ -259,26 +354,23 @@ impl Model for QuotaModel {
                     model: ModelVer::MismatchV2,
                 });
                 if state.outbox[idx].status == OutboxStatus::Absent {
-                    actions.push(QuotaAction::EnqueueTerminal {
-                        idx,
-                        model: ModelVer::PinnedV1,
-                    });
-                    actions.push(QuotaAction::EnqueueTerminal {
-                        idx,
-                        model: ModelVer::MismatchV2,
-                    });
+                    for model in [ModelVer::PinnedV1, ModelVer::MismatchV2] {
+                        actions.push(QuotaAction::EnqueueTerminal { idx, model });
+                        for fails in [false, true] {
+                            actions.push(QuotaAction::CompleteTerminal { idx, model, fails });
+                        }
+                    }
                 }
             }
 
             let ob = state.outbox[idx];
-            if ob.status != OutboxStatus::Absent && ob.generation < MAX_OUTBOX_GEN {
-                for (worker, slot) in state.workers.iter().enumerate() {
-                    if slot.is_none()
-                        && (ob.status == OutboxStatus::Pending
-                            || (ob.status == OutboxStatus::Processing && !ob.lease_active))
-                        && !ob.backoff_active
-                    {
-                        actions.push(QuotaAction::StartProcessTerminal { worker, idx });
+            if Self::due(&ob) {
+                for fails in [false, true] {
+                    actions.push(QuotaAction::ProcessTerminal { idx, fails });
+                }
+                for (worker, flight) in state.older_workers.iter().enumerate() {
+                    if flight.is_none() {
+                        actions.push(QuotaAction::OlderWorkerLease { worker, idx });
                     }
                 }
             }
@@ -290,14 +382,14 @@ impl Model for QuotaModel {
             }
         }
 
-        for (worker, flight) in state.workers.iter().enumerate() {
+        for (worker, flight) in state.older_workers.iter().enumerate() {
             if let Some(f) = flight {
                 if f.settled_ok.is_none() {
-                    actions.push(QuotaAction::WorkerSettle(worker));
+                    actions.push(QuotaAction::OlderWorkerSettle(worker));
                 } else {
-                    actions.push(QuotaAction::WorkerAck(worker));
+                    actions.push(QuotaAction::OlderWorkerAck(worker));
                     if f.settled_ok == Some(true) {
-                        actions.push(QuotaAction::WorkerCrashAfterSettle(worker));
+                        actions.push(QuotaAction::OlderWorkerCrashAfterSettle(worker));
                     }
                 }
             }
@@ -396,37 +488,25 @@ impl Model for QuotaModel {
                 Some(next)
             }
             QuotaAction::EnqueueTerminal { idx, model } => {
-                if next.outbox[idx].status != OutboxStatus::Absent {
+                Self::accept(&mut next, idx, model).then_some(next)
+            }
+            QuotaAction::CompleteTerminal { idx, model, fails } => {
+                if !Self::accept(&mut next, idx, model) {
                     return None;
                 }
-                let slot = next.attempts[idx];
-                if slot.state != AttemptState::Dispatching && slot.state != AttemptState::Unknown {
-                    return None;
-                }
-                next.outbox[idx] = OutboxEntry {
-                    status: OutboxStatus::Pending,
-                    tokens: 3,
-                    model,
-                    require_model_version: slot.require_model_version,
-                    lease_owner: None,
-                    lease_active: false,
-                    backoff_active: false,
-                    generation: 0,
-                    attempts: 0,
-                };
+                Self::settle_and_acknowledge(&mut next, idx, fails);
                 Some(next)
             }
-            QuotaAction::StartProcessTerminal { worker, idx } => {
-                if next.workers[worker].is_some() {
+            QuotaAction::ProcessTerminal { idx, fails } => {
+                if !Self::due(&next.outbox[idx]) {
                     return None;
                 }
+                Self::settle_and_acknowledge(&mut next, idx, fails);
+                Some(next)
+            }
+            QuotaAction::OlderWorkerLease { worker, idx } => {
                 let ob = &mut next.outbox[idx];
-                if ob.status != OutboxStatus::Pending
-                    && !(ob.status == OutboxStatus::Processing && !ob.lease_active)
-                {
-                    return None;
-                }
-                if ob.backoff_active || ob.generation >= MAX_OUTBOX_GEN {
+                if next.older_workers[worker].is_some() || !Self::due(ob) {
                     return None;
                 }
                 ob.generation += 1;
@@ -434,41 +514,26 @@ impl Model for QuotaModel {
                 ob.status = OutboxStatus::Processing;
                 ob.lease_owner = Some(worker);
                 ob.lease_active = true;
-                next.workers[worker] = Some(WorkerFlight {
+                next.older_workers[worker] = Some(WorkerFlight {
                     attempt_idx: idx,
                     generation: ob.generation,
                     settled_ok: None,
                 });
                 Some(next)
             }
-            QuotaAction::WorkerSettle(worker) => {
-                let mut flight = next.workers[worker]?;
+            QuotaAction::OlderWorkerSettle(worker) => {
+                let mut flight = next.older_workers[worker]?;
                 if flight.settled_ok.is_some() {
                     return None;
                 }
-                let idx = flight.attempt_idx;
-                let ob = next.outbox[idx];
-                let prev_consumed = next.budget_consumed;
-                let was_settled = next.attempts[idx].state == AttemptState::Settled;
-                let ok = if QuotaModel::model_error(ob.require_model_version, ob.model) {
-                    false
-                } else {
-                    Self::settle_attempt(&mut next, idx, ob.tokens, ob.model)
-                };
-                if ok && Self::model_error(ob.require_model_version, ob.model) {
-                    next.ever_settled_on_mismatch = true;
-                }
-                if was_settled && next.budget_consumed != prev_consumed {
-                    next.ever_double_settled = true;
-                }
-                flight.settled_ok = Some(ok);
-                next.workers[worker] = Some(flight);
+                flight.settled_ok = Some(Self::settle_evidence(&mut next, flight.attempt_idx));
+                next.older_workers[worker] = Some(flight);
                 Some(next)
             }
-            QuotaAction::WorkerAck(worker) => {
-                let flight = next.workers[worker]?;
+            QuotaAction::OlderWorkerAck(worker) => {
+                let flight = next.older_workers[worker]?;
                 let ok = flight.settled_ok?;
-                next.workers[worker] = None;
+                next.older_workers[worker] = None;
                 let idx = flight.attempt_idx;
                 let was_attempt_settled = next.attempts[idx].state == AttemptState::Settled;
                 let ob = &mut next.outbox[idx];
@@ -494,12 +559,12 @@ impl Model for QuotaModel {
                 }
                 Some(next)
             }
-            QuotaAction::WorkerCrashAfterSettle(worker) => {
-                let flight = next.workers[worker]?;
+            QuotaAction::OlderWorkerCrashAfterSettle(worker) => {
+                let flight = next.older_workers[worker]?;
                 if flight.settled_ok != Some(true) {
                     return None;
                 }
-                next.workers[worker] = None;
+                next.older_workers[worker] = None;
                 Some(next)
             }
             QuotaAction::ExpireLease(idx) => {
@@ -574,6 +639,10 @@ impl Model for QuotaModel {
                 |_, state| state.ever_crash_recovered_outbox,
             ),
             Property::<Self>::sometimes(
+                "one transaction finishes what an older worker settled but did not acknowledge",
+                |_, state| state.ever_finished_older_work,
+            ),
+            Property::<Self>::sometimes(
                 "parent settles while child keeps shared concurrency permit",
                 |_, state| {
                     state.ever_parent_settled_before_child
@@ -608,7 +677,11 @@ pub struct TraceStep {
     #[serde(default)]
     pub require_model_version: bool,
     #[serde(default)]
-    pub simulate_ack_crash: bool,
+    pub settlement_fails: bool,
+    /// The commit happened but its reply was lost. The engine reads the record
+    /// again, so the step must look like any other success.
+    #[serde(default)]
+    pub lose_commit_reply: bool,
     #[serde(default)]
     pub advance_seconds: i64,
     pub expect_ok: bool,
@@ -761,6 +834,71 @@ impl ConformanceSim {
         slot.actual = Some(tokens);
         slot.settled_model = Some(observed_model.to_string());
         Ok("settled")
+    }
+
+    /// Accepts evidence unless its attempt cannot have ended yet. The same
+    /// evidence may arrive again.
+    fn accept(&mut self, step: &TraceStep) -> Result<(), &'static str> {
+        let a = self.attempts.get(&step.attempt).ok_or("not_found")?;
+        if a.state != AttemptState::Dispatching
+            && a.state != AttemptState::Unknown
+            && a.state != AttemptState::Settled
+        {
+            return Err("invalid_transition");
+        }
+        let require_model_version = step.require_model_version || a.require_model_version;
+        self.outbox
+            .entry(step.event_id.clone())
+            .or_insert(SimOutbox {
+                attempt_id: step.attempt.clone(),
+                tokens: step.actual_tokens,
+                model_version: step.model_version.clone(),
+                require_model_version,
+                status: OutboxStatus::Pending,
+                next_attempt_at: self.now_sec,
+                lease_until: 0,
+                attempts: 0,
+            });
+        Ok(())
+    }
+
+    fn settle_evidence(&mut self, event_id: &str) -> Result<(), &'static str> {
+        let ob = self.outbox.get(event_id).cloned().ok_or("not_found")?;
+        if ob.require_model_version && ob.model_version.is_empty() {
+            return Err("model_version_missing");
+        }
+        self.settle_inner(&ob.attempt_id, ob.tokens, &ob.model_version)
+            .map(|_| ())
+    }
+
+    /// Settles and acknowledges an accepted event in one transaction, or records
+    /// when to try again.
+    fn process(&mut self, event_id: &str, fails: bool) -> Result<(), &'static str> {
+        let ob = self.outbox.get(event_id).ok_or("not_found")?;
+        let waits = match ob.status {
+            OutboxStatus::Settled => return Ok(()),
+            OutboxStatus::Processing => ob.lease_until,
+            OutboxStatus::Absent | OutboxStatus::Pending => ob.next_attempt_at,
+        };
+        if self.now_sec < waits {
+            return Err("recovery_deferred");
+        }
+        let settled = if fails {
+            Err("other")
+        } else {
+            self.settle_evidence(event_id)
+        };
+        let entry = self.outbox.get_mut(event_id).expect("checked");
+        entry.attempts += 1;
+        entry.lease_until = 0;
+        if settled.is_ok() {
+            entry.status = OutboxStatus::Settled;
+        } else {
+            entry.status = OutboxStatus::Pending;
+            entry.next_attempt_at =
+                self.now_sec + (1_i64 << entry.attempts.saturating_sub(1).min(9));
+        }
+        settled
     }
 
     pub fn step(&mut self, idx: usize, step: &TraceStep) -> Result<(), String> {
@@ -933,90 +1071,40 @@ impl ConformanceSim {
                 }
             }
             "enqueue_terminal" => {
-                let Some(a) = self.attempts.get(&step.attempt) else {
-                    return Err(format!("step {idx}: unknown attempt {}", step.attempt));
-                };
-                if a.state != AttemptState::Dispatching
-                    && a.state != AttemptState::Unknown
-                    && a.state != AttemptState::Settled
-                {
+                if let Err(ek) = self.accept(step) {
                     ok = false;
-                    err_kind = "invalid_transition".to_string();
-                } else if !self.outbox.contains_key(&step.event_id) {
-                    let req_mv = step.require_model_version || a.require_model_version;
-                    self.outbox.insert(
-                        step.event_id.clone(),
-                        SimOutbox {
-                            attempt_id: step.attempt.clone(),
-                            tokens: step.actual_tokens,
-                            model_version: step.model_version.clone(),
-                            require_model_version: req_mv,
-                            status: OutboxStatus::Pending,
-                            next_attempt_at: self.now_sec,
-                            lease_until: 0,
-                            attempts: 0,
-                        },
-                    );
+                    err_kind = ek.to_string();
                 }
             }
+            "complete_terminal" => match self.accept(step) {
+                // Accepted evidence is durable whether or not it could be settled.
+                Ok(()) => {
+                    let _ = self.process(&step.event_id, step.settlement_fails);
+                }
+                Err(ek) => {
+                    ok = false;
+                    err_kind = ek.to_string();
+                }
+            },
             "process_terminal" => {
-                let Some(ob) = self.outbox.get(&step.event_id).cloned() else {
+                if let Err(ek) = self.process(&step.event_id, step.settlement_fails) {
+                    ok = false;
+                    err_kind = ek.to_string();
+                }
+            }
+            "older_worker_settles" => {
+                // Release 2.2 leases the event first. The step ends before its
+                // acknowledgement.
+                let lease_until = self.now_sec + 30;
+                let Some(entry) = self.outbox.get_mut(&step.event_id) else {
                     return Err(format!("step {idx}: unknown event {}", step.event_id));
                 };
-                if ob.status != OutboxStatus::Settled {
-                    if (ob.status == OutboxStatus::Processing && self.now_sec < ob.lease_until)
-                        || self.now_sec < ob.next_attempt_at
-                    {
-                        ok = false;
-                        err_kind = "recovery_deferred".to_string();
-                    } else {
-                        let attempt_id = ob.attempt_id.clone();
-                        let tokens = ob.tokens;
-                        let mv = ob.model_version.clone();
-                        let req_mv = ob.require_model_version;
-                        let new_attempts = ob.attempts + 1;
-                        let entry = self.outbox.get_mut(&step.event_id).expect("exists");
-                        entry.attempts = new_attempts;
-                        entry.status = OutboxStatus::Processing;
-                        entry.lease_until = self.now_sec + 30;
-
-                        let pinned = self
-                            .attempts
-                            .get(&attempt_id)
-                            .map(|a| a.pinned_model.clone())
-                            .unwrap_or_default();
-                        let settle_res = if req_mv && mv.is_empty() {
-                            Err("model_version_missing")
-                        } else if !pinned.is_empty() && !mv.is_empty() && pinned != mv {
-                            Err("model_version_mismatch")
-                        } else {
-                            self.settle_inner(&attempt_id, tokens, &mv)
-                        };
-
-                        match settle_res {
-                            Ok(_) => {
-                                if step.simulate_ack_crash {
-                                    // Worker crashed before ack write: Attempt is settled, outbox stays Processing with live lease.
-                                    ok = false;
-                                    err_kind = "ack_lost".to_string();
-                                } else {
-                                    let entry =
-                                        self.outbox.get_mut(&step.event_id).expect("exists");
-                                    entry.status = OutboxStatus::Settled;
-                                    entry.lease_until = 0;
-                                }
-                            }
-                            Err(ek) => {
-                                ok = false;
-                                err_kind = ek.to_string();
-                                let entry = self.outbox.get_mut(&step.event_id).expect("exists");
-                                entry.status = OutboxStatus::Pending;
-                                entry.lease_until = 0;
-                                entry.next_attempt_at = self.now_sec
-                                    + (1_i64 << (new_attempts.saturating_sub(1).min(9)));
-                            }
-                        }
-                    }
+                entry.status = OutboxStatus::Processing;
+                entry.attempts += 1;
+                entry.lease_until = lease_until;
+                if let Err(ek) = self.settle_evidence(&step.event_id) {
+                    ok = false;
+                    err_kind = ek.to_string();
                 }
             }
             other => return Err(format!("step {idx}: unknown op {other}")),

@@ -241,7 +241,7 @@ func TestValidateDrawAndCrossThresholdsPartitionScopeKeyAndDuplicateThresholds(t
 		failures = append(failures, "Engine.Admit accepted demand with duplicate thresholds [50, 50]")
 	}
 
-	crossed := crossThresholds(budgetRecord{Consumed: 60}, BudgetLimit{Limit: 100, Thresholds: []int{50, 50}}, base)
+	crossed := crossThresholds(&budgetRecord{Consumed: 60}, BudgetLimit{Limit: 100, Thresholds: []int{50, 50}}, base)
 	if len(crossed) != 1 || crossed[0].Percent != 50 {
 		failures = append(failures, fmt.Sprintf("crossThresholds failed to deduplicate [50, 50]: %+v", crossed))
 	}

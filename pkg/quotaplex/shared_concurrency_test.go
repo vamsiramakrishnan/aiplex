@@ -8,13 +8,13 @@ import (
 	"time"
 )
 
-func sharedConcurrencyFixture(t *testing.T) (*Engine, time.Time) {
+func sharedConcurrencyFixture(t *testing.T, except ...string) (*Engine, time.Time) {
 	t.Helper()
 	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 	policy := engineFixturePolicy(now)
 	policy.Rates = nil
 	policy.Concurrency[0].Limit = 1
-	engine := engineFixture(t, policy, func() time.Time { return now }, NewMemoryStore())
+	engine := engineFixture(t, policy, func() time.Time { return now }, strictly(NewMemoryStore(), except...))
 	engineActivate(t, engine, "")
 	return engine, now
 }
@@ -91,7 +91,8 @@ func TestSharedConcurrencyPermitSurvivesParentAbort(t *testing.T) {
 
 func TestSharedConcurrencyTracksSiblingsAndNestedOwners(t *testing.T) {
 	ctx := context.Background()
-	engine, now := sharedConcurrencyFixture(t)
+	// Only the parent tells who owns a permit that comes from further up.
+	engine, now := sharedConcurrencyFixture(t, attemptKind)
 	admitSharedConcurrency(t, engine, now, "root")
 	root := claimSharedConcurrency(t, engine, "root")
 	admitSharedConcurrency(t, engine, now, "child", "root")

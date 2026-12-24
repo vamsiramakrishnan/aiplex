@@ -181,6 +181,8 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 				return
 			}
 			switch event {
+			case "contentBlockDelta":
+				run.received(nativePayload{data: message.payload})
 			case "messageStop":
 				var stop struct {
 					Reason string `json:"stopReason"`
@@ -222,6 +224,7 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 			// An id that names a vendor other than Anthropic never reaches
 			// this parser (bedrock_invoke_families.go).
 			if json.Unmarshal(message.payload, &wrapper) == nil && anthropicShaped(wrapper.Bytes) && invokeRouteOf(r.Context()).anthropic {
+				run.received(nativePayload{data: wrapper.Bytes})
 				value, err := g.inspectJSON(r.Context(), owner, op, wrapper.Bytes, false, true)
 				if err != nil {
 					fail(err)

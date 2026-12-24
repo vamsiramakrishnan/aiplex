@@ -21,6 +21,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accounting"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
@@ -360,58 +361,21 @@ func validateQuotaJSON(raw []byte) error {
 	return nil
 }
 
-type quotaRecoveryRunner interface {
-	RunOnce(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error)
-	RecoverAttempts(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error)
-	ReconcileLoans(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error)
-	ReconcileOrganizationAllocations(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error)
-}
-type quotaWorker struct {
-	tenant   string
-	recovery quotaRecoveryRunner
-	cursors  [4]string
-	// scan accumulates the unknown-attempt summary of the current attempts
-	// scan across pages; broken records that a page of it failed. unknown is
-	// the last complete scan (guarded by quotaRuntime.unknownMu).
-	scan    *quotaplex.UnknownExposure
-	broken  bool
-	unknown *quotaplex.UnknownExposure
-	// completedAt is when unknown was published (guarded by unknownMu).
-	completedAt time.Time
-	// Only the recovery loop writes these. Suppress identical warnings, never scans.
-	lastWarning string
-	warnedAt    time.Time
-}
-type quotaFailureWarnKey struct {
-	tenant string
-	kind   int
-}
-
-type quotaFailureWarnState struct {
-	digest   string
-	warnedAt time.Time
-}
-
 type quotaRuntime struct {
-	limits          *declaredProviderLimits
-	limitWarnings   map[quotaTenantKey]string
-	alertSink       alerts.EventSink
-	failureWarnings map[quotaFailureWarnKey]quotaFailureWarnState
-	healthMu        sync.Mutex
-	limitsEvaluated bool
-	expiredLimits   int64
-	expiringLimits  int64
-	pendingFailures map[quotaFailureWarnKey]int64
-	mu              sync.Mutex
-	host            *api.QuotaHost
-	workers         []quotaWorker
-	interval        time.Duration
-	cancel          context.CancelFunc
-	done            chan struct{}
-	running         bool
-	administration  api.QuotaAdminOptions
-	warnAfter       time.Duration
-	unknownMu       sync.Mutex
+	limits         *declaredProviderLimits
+	limitWarnings  map[quotaTenantKey]string
+	alertSink      alerts.EventSink
+	mu             sync.Mutex
+	host           *api.QuotaHost
+	replica        *quotaplex.Replica
+	workers        []quotaWorker
+	interval       time.Duration
+	cancel         context.CancelFunc
+	done           chan struct{}
+	running        bool
+	administration api.QuotaAdminOptions
+	warnAfter      time.Duration
+	figuresMu      sync.Mutex
 	// clock is time.Now unless a test replaces it.
 	clock func() time.Time
 }
@@ -421,18 +385,6 @@ func (m *quotaRuntime) now() time.Time {
 		return m.clock()
 	}
 	return time.Now()
-}
-
-// lastCompleteScanAge is how long ago the tenant's figures were published,
-// or "never". The caller holds no lock.
-func (m *quotaRuntime) lastCompleteScanAge(w *quotaWorker) string {
-	m.unknownMu.Lock()
-	at := w.completedAt
-	m.unknownMu.Unlock()
-	if at.IsZero() {
-		return "never"
-	}
-	return m.now().Sub(at).Round(time.Second).String()
 }
 
 func configureQuota(ctx context.Context, cfg *config.Config, store registry.Store, h *api.ConnectedHandler) (*quotaRuntime, error) {
@@ -521,6 +473,15 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 		}
 		options = append(options, api.WithQuotaAdmissionController(scheduled))
 	}
+	name, err := os.Hostname()
+	if err != nil {
+		name = "unknown"
+	}
+	replica, err := quotaplex.NewReplica(quotaStore, name)
+	if err != nil {
+		return nil, err
+	}
+	options = append(options, api.WithQuotaReplica(replica.ID()))
 	host, err := api.NewQuotaHost(ctx, spec.Host, quotaStore, time.Now, actors, limits, options...)
 	if err != nil {
 		return nil, err
@@ -534,7 +495,7 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 	if h != nil {
 		sink = h.Alerts
 	}
-	runtime := &quotaRuntime{host: host, limits: limits, alertSink: sink, interval: interval, administration: spec.Administration, warnAfter: warnAfter}
+	runtime := &quotaRuntime{host: host, replica: replica, limits: limits, alertSink: sink, interval: interval, administration: spec.Administration, warnAfter: warnAfter}
 	engines := host.Engines()
 	names := make([]string, 0, len(engines))
 	for tenant := range engines {
@@ -588,8 +549,9 @@ func (m *quotaRuntime) Start(ctx context.Context) error {
 	if m.running {
 		return nil
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	// The other replicas would take the calls of an unregistered one for lost.
+	if _, err := m.replica.Renew(ctx); err != nil {
+		return fmt.Errorf("register quota replica: %w", err)
 	}
 	workerCtx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
@@ -618,28 +580,21 @@ func (m *quotaRuntime) Stop(ctx context.Context) error {
 	m.mu.Unlock()
 	select {
 	case <-done:
-		m.mu.Lock()
-		if m.done == done {
-			m.running = false
-		}
-		m.mu.Unlock()
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-func (m *quotaRuntime) run(ctx context.Context, done chan struct{}) {
-	defer close(done)
-	ticker := time.NewTicker(m.interval)
-	defer ticker.Stop()
-	for {
-		m.pass(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.done != done || !m.running {
+		return nil
 	}
+	m.running = false
+	// Calls that are still open now end with the process. The other replicas would
+	// find out by themselves, only later.
+	if err := m.replica.Leave(ctx); err != nil {
+		log.Warn().Str("replica", m.replica.ID()).Str("category", accounting.ClassifyQuotaUnavailableError(err)).Msg("quota replica could not sign off; the others give it up when it stops renewing")
+	}
+	return nil
 }
 
 // A wall-clock boundary invalidates one attestation, never its manifest.
@@ -649,17 +604,13 @@ func (m *quotaRuntime) warnLimitExpiry() {
 		return
 	}
 	now := m.now()
-	var expired, expiring int64
 	for key, e := range m.limits.entries {
 		state := "expires soon"
 		alertState := "expiring"
 		if !now.Before(e.ExpiresAt) {
 			state = "expired"
 			alertState = "expired"
-			expired++
-		} else if e.ExpiresAt.Sub(now) <= 7*24*time.Hour {
-			expiring++
-		} else {
+		} else if e.ExpiresAt.Sub(now) > 7*24*time.Hour {
 			continue
 		}
 		if m.limitWarnings[key] == state {
@@ -673,55 +624,6 @@ func (m *quotaRuntime) warnLimitExpiry() {
 		log.Warn().Str("tenant", e.TenantID).Str("binding", e.BindingID).Time("expires_at", e.ExpiresAt.UTC()).
 			Str("action", "Verify and renew provider_limits in a new policy revision.").Msg("provider limit evidence " + state)
 	}
-	m.healthMu.Lock()
-	m.limitsEvaluated = true
-	m.expiredLimits = expired
-	m.expiringLimits = expiring
-	m.healthMu.Unlock()
-}
-
-func (m *quotaRuntime) recordRecoveryFailures(tenant string, kind int, report quotaplex.RecoveryReport) {
-	key := quotaFailureWarnKey{tenant: tenant, kind: kind}
-	m.healthMu.Lock()
-	if m.pendingFailures == nil {
-		m.pendingFailures = make(map[quotaFailureWarnKey]int64)
-	}
-	if report.Failed <= 0 {
-		delete(m.pendingFailures, key)
-		m.healthMu.Unlock()
-		delete(m.failureWarnings, key)
-		return
-	}
-	m.pendingFailures[key] = int64(report.Failed)
-	m.healthMu.Unlock()
-
-	// RecoveryReport samples at most 16 failures. Only aggregate
-	// known codes. Never log an event ID or provider evidence.
-	versions := make(map[string]int)
-	for _, failure := range report.Failures {
-		switch failure.Code {
-		case "model_version_mismatch", "model_version_missing":
-			versions[failure.Code]++
-		}
-	}
-	digest := quotaDigest(struct {
-		Failed   int            `json:"failed"`
-		Versions map[string]int `json:"versions,omitempty"`
-	}{Failed: report.Failed, Versions: versions})
-	now := m.now()
-	if prev, ok := m.failureWarnings[key]; ok && prev.digest == digest && !now.Before(prev.warnedAt) && now.Sub(prev.warnedAt) < time.Hour {
-		return
-	}
-	if m.failureWarnings == nil {
-		m.failureWarnings = make(map[quotaFailureWarnKey]quotaFailureWarnState)
-	}
-	m.failureWarnings[key] = quotaFailureWarnState{digest: digest, warnedAt: now}
-	warn := log.Warn().Str("tenant", tenant).Int("kind", kind).Int("failed", report.Failed)
-	if len(versions) > 0 {
-		warn.Interface("sampled_version_failures", versions).
-			Str("action", "Run aiplex quota inventory terminal-work and compare model_version with provider evidence. Keep holds pending review and do not replay provider calls.")
-	}
-	warn.Msg("quota recovery has pending failures")
 }
 
 func (m *quotaRuntime) healthMetrics() (telemetry.QuotaHealth, bool) {
@@ -739,16 +641,12 @@ func (m *quotaRuntime) healthMetrics() (telemetry.QuotaHealth, bool) {
 			}
 		}
 	}
-	m.healthMu.Lock()
-	var pending int64
-	for _, n := range m.pendingFailures {
-		pending += n
-	}
-	m.healthMu.Unlock()
+	failures, backlog := m.recoveryHealth()
 	return telemetry.QuotaHealth{
 		ExpiredProviderLimits:   expired,
 		ExpiringProviderLimits:  expiring,
-		PendingRecoveryFailures: pending,
+		PendingRecoveryFailures: failures,
+		Backlog:                 backlog,
 	}, true
 }
 
@@ -765,7 +663,7 @@ func (m *quotaRuntime) Diagnostics(ctx context.Context, tenant string) ([]api.Op
 		return nil, err
 	}
 	out = append(out, quarantineWarnings...)
-	out = append(out, m.unknownAndFailureDiagnostics(ctx, tenant)...)
+	out = append(out, m.recoveryDiagnostics(ctx, tenant)...)
 	return out, nil
 }
 
@@ -837,195 +735,58 @@ func (m *quotaRuntime) quarantineDiagnostics(ctx context.Context, tenant string)
 	return out, nil
 }
 
-func (m *quotaRuntime) unknownAndFailureDiagnostics(ctx context.Context, tenant string) []api.OperatorWarning {
+// recoveryDiagnostics reports what the recovery loop has found but cannot finish.
+func (m *quotaRuntime) recoveryDiagnostics(ctx context.Context, tenant string) []api.OperatorWarning {
+	unknown, backlog, failures := m.recoveryFigures(tenant)
 	var out []api.OperatorWarning
-	var scan *quotaplex.UnknownExposure
-	m.unknownMu.Lock()
-	for i := range m.workers {
-		if m.workers[i].tenant == tenant && m.workers[i].unknown != nil {
-			cp := *m.workers[i].unknown
-			scan = &cp
-			break
-		}
+	if aging := m.unknownDiagnostic(ctx, tenant, unknown); aging != "" {
+		out = append(out, api.OperatorWarning{
+			Code:        "QUOTA_UNKNOWN_ATTEMPTS_AGING",
+			Severity:    "warning",
+			Message:     aging,
+			Remediation: fmt.Sprintf("Run aiplex quota inventory attempts --state unknown --older-than %s and reconcile what is listed. \"Calls without a final usage report\" in the QuotaPlex integration guide describes the settings that end some of them by age.", m.warnAfter),
+		})
 	}
-	m.unknownMu.Unlock()
-	if scan != nil {
-		age, known := scan.OldestAge()
-		if scan.Attempts > 0 && (!known || age > m.warnAfter) {
-			oldest := "unknown"
-			if known {
-				oldest = age.Round(time.Second).String()
-			}
-			out = append(out, api.OperatorWarning{
-				Code:        "QUOTA_UNKNOWN_ATTEMPTS_AGING",
-				Severity:    "warning",
-				Message:     fmt.Sprintf("%d quota attempt(s) remain in the unknown state holding budget (oldest age: %s, threshold: %s).", scan.Attempts, oldest, m.warnAfter),
-				Remediation: fmt.Sprintf("Run aiplex quota inventory attempts --older-than %s and reconcile resolved attempts.", m.warnAfter),
-			})
-		}
-	} else if m.host != nil {
-		if engine := m.host.Engines()[tenant]; engine != nil {
-			if page, err := engine.InventoryUnknown(ctx, tenant, m.warnAfter, "", 20); err == nil && len(page.Records) > 0 {
-				suffix := ""
-				if !page.Done {
-					suffix = "+"
-				}
-				out = append(out, api.OperatorWarning{
-					Code:        "QUOTA_UNKNOWN_ATTEMPTS_AGING",
-					Severity:    "warning",
-					Message:     fmt.Sprintf("%d%s quota attempt(s) in the unknown state exceed %s and continue holding budget.", len(page.Records), suffix, m.warnAfter),
-					Remediation: fmt.Sprintf("Run aiplex quota inventory attempts --older-than %s and reconcile resolved attempts.", m.warnAfter),
-				})
-			}
-		}
+	if backlog != nil && quotaBacklogLate(backlog) {
+		out = append(out, api.OperatorWarning{
+			Code:        "QUOTA_SETTLEMENT_BACKLOG",
+			Severity:    "warning",
+			Message:     fmt.Sprintf("The usage of %d finished call(s) waits to be booked (longest wait: %s); the calls still hold their budget and permits.", backlog.Events, quotaAge(backlog.OldestAge())),
+			Remediation: "Run aiplex quota inventory terminal-pending for the events and the reasons why some fail. If none does, check the load and the latency of the database.",
+		})
 	}
-	m.healthMu.Lock()
-	var pending int64
-	for key, count := range m.pendingFailures {
-		if key.tenant == tenant {
-			pending += count
-		}
-	}
-	m.healthMu.Unlock()
-	if pending > 0 {
+	if failures > 0 {
 		out = append(out, api.OperatorWarning{
 			Code:        "QUOTA_RECOVERY_PENDING_FAILURES",
 			Severity:    "warning",
-			Message:     fmt.Sprintf("Quota recovery reported %d pending failure(s) for tenant %q.", pending, tenant),
-			Remediation: "Run aiplex quota inventory terminal-work to inspect stuck terminal settlements.",
+			Message:     fmt.Sprintf("Quota recovery reported %d pending failure(s) for tenant %q.", failures, tenant),
+			Remediation: "Run aiplex quota inventory terminal-pending for usage that cannot be booked. For the rest, the log line \"quota recovery has pending failures\" names the operation and the error codes.",
 		})
 	}
 	return out
 }
 
-func (m *quotaRuntime) pass(ctx context.Context) {
-	m.warnLimitExpiry()
-	for i := range m.workers {
-		w := &m.workers[i]
-		operations := []func(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error){w.recovery.RunOnce, w.recovery.RecoverAttempts, w.recovery.ReconcileLoans, w.recovery.ReconcileOrganizationAllocations}
-		for kind, operation := range operations {
-			if ctx.Err() != nil {
-				return
-			}
-			bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
-			report, err := operation(bounded, quotaplex.RecoveryPage{TenantID: w.tenant, AfterID: w.cursors[kind], Limit: 32})
-			cancel()
-			if report.Done {
-				w.cursors[kind] = ""
-			} else if report.Scanned > 0 && report.NextAfterID != "" && quotaplex.ValidateStoreCoordinate(w.tenant, "checkpoint", report.NextAfterID) == nil {
-				w.cursors[kind] = report.NextAfterID
-			}
-			if kind == 1 {
-				m.observeUnknown(w, report, err)
-			}
-			m.recordRecoveryFailures(w.tenant, kind, report)
-			if err != nil {
-				log.Error().Str("tenant", w.tenant).Int("kind", kind).Msg("quota recovery pass failed")
-			}
+// unknownDiagnostic describes the attempts that have been unknown for too long, or
+// returns "". Before the first complete scan it looks at the first ones itself.
+func (m *quotaRuntime) unknownDiagnostic(ctx context.Context, tenant string, scan *quotaplex.UnknownExposure) string {
+	if scan != nil {
+		if !m.quotaUnknownAging(scan) {
+			return ""
 		}
+		return fmt.Sprintf("%d quota attempt(s) remain in the unknown state holding budget (oldest age: %s, threshold: %s).", scan.Attempts, quotaAge(scan.OldestAge()), m.warnAfter)
 	}
-}
-
-// observeUnknown accumulates one attempts page into the tenant's scan. When
-// the scan completes it becomes the tenant's published summary and, if the
-// oldest unknown attempt is older than warnAfter (or its age or some records
-// cannot be read), warn on changes and at least hourly while it persists.
-// Do not publish incomplete scans. They could understate the exposure.
-func (m *quotaRuntime) observeUnknown(w *quotaWorker, report quotaplex.RecoveryReport, err error) {
-	if err != nil || report.Unknown == nil {
-		w.broken = true
-		// One warning per failed page, that is at most one per tenant and
-		// pass, so a scan that never completes is not silent.
-		log.Warn().Str("tenant", w.tenant).Str("last_complete_scan", m.lastCompleteScanAge(w)).Msg("quota unknown-attempt scan page failed; the published figures are from the last complete scan")
-	} else if w.scan == nil {
-		summary := *report.Unknown
-		w.scan = &summary
-	} else {
-		w.scan.Merge(*report.Unknown)
+	if m.host == nil || m.host.Engines()[tenant] == nil {
+		return ""
 	}
-	if !report.Done {
-		return
+	page, err := m.host.Engines()[tenant].InventoryUnknown(ctx, tenant, m.warnAfter, "", 20)
+	if err != nil || len(page.Records) == 0 {
+		return ""
 	}
-	scan, broken := w.scan, w.broken
-	w.scan, w.broken = nil, false
-	if broken || scan == nil {
-		if err == nil && report.Unknown != nil {
-			log.Warn().Str("tenant", w.tenant).Str("last_complete_scan", m.lastCompleteScanAge(w)).Msg("quota unknown-attempt scan did not complete; the previous summary is kept")
-		}
-		return
+	more := ""
+	if !page.Done || page.Unaudited {
+		more = "+"
 	}
-	m.unknownMu.Lock()
-	w.unknown, w.completedAt = scan, m.now()
-	m.unknownMu.Unlock()
-	age, known := scan.OldestAge()
-	if (scan.Attempts > 0 && (!known || age > m.warnAfter)) || scan.Unreadable > 0 {
-		snapshot := *scan
-		snapshot.AsOf = time.Time{}
-		signature := quotaDigest(snapshot)
-		now := m.now()
-		if signature == w.lastWarning && !now.Before(w.warnedAt) && now.Sub(w.warnedAt) < time.Hour {
-			return
-		}
-		w.lastWarning, w.warnedAt = signature, now
-	} else {
-		w.lastWarning = ""
-	}
-	switch {
-	case scan.Attempts > 0 && (!known || age > m.warnAfter):
-		oldest := "unknown"
-		if known {
-			oldest = age.Round(time.Second).String()
-		}
-		exposure := make([]string, 0, len(scan.Exposure))
-		for _, e := range scan.Exposure {
-			exposure = append(exposure, e.String())
-		}
-		log.Warn().Str("tenant", w.tenant).Int("attempts", scan.Attempts).Str("oldest_age", oldest).Str("threshold", m.warnAfter.String()).Int("undated", scan.UndatedAttempts).Int("unreadable", scan.Unreadable).Bool("exposure_complete", scan.Complete()).Strs("exposure", exposure).Msg("quota attempts in the unknown state are older than the warning threshold and still hold budget")
-	case scan.Unreadable > 0:
-		log.Warn().Str("tenant", w.tenant).Int("unreadable", scan.Unreadable).Int("attempts", scan.Attempts).Msg("quota attempt records could not be read; unknown attempts and their exposure may be understated")
-	}
-}
-
-// unknownMetrics sums the last complete scan of every tenant. It reports
-// nothing until every tenant has completed one, so a missing tenant is never
-// shown as zero.
-func (m *quotaRuntime) unknownMetrics() (telemetry.QuotaUnknown, bool) {
-	m.unknownMu.Lock()
-	defer m.unknownMu.Unlock()
-	if len(m.workers) == 0 {
-		return telemetry.QuotaUnknown{}, false
-	}
-	var total quotaplex.UnknownExposure
-	for i := range m.workers {
-		if m.workers[i].unknown == nil {
-			return telemetry.QuotaUnknown{}, false
-		}
-		total.Merge(*m.workers[i].unknown)
-	}
-	out := telemetry.QuotaUnknown{Attempts: int64(total.Attempts), Undated: int64(total.UndatedAttempts), Unreadable: int64(total.Unreadable)}
-	// Each tenant's age is taken at its own scan; the oldest is the largest.
-	for i := range m.workers {
-		if age, ok := m.workers[i].unknown.OldestAge(); ok && age > out.OldestAge {
-			out.OldestAge = age
-		}
-	}
-	out.OldestAgeKnown = total.Attempts > 0 && total.UndatedAttempts == 0
-	// The stalest tenant decides how old the figures are.
-	now := m.now()
-	for i := range m.workers {
-		if age := now.Sub(m.workers[i].completedAt); age > out.ScanAge {
-			out.ScanAge = age
-		}
-	}
-	for _, e := range total.Exposure {
-		known := int64(e.Attempts - e.UncomputedAttempts)
-		if known == 0 && e.KnownPart > 0 {
-			// A flagged cost can carry a known lower bound (see attemptExposure).
-			known = 1
-		}
-		out.Exposure = append(out.Exposure, telemetry.QuotaExposure{Meter: e.MeterID, Unit: e.Unit, Currency: e.Currency, Scale: int(e.Scale), KnownPart: e.KnownPart, KnownAttempts: known, Complete: e.Quantity != nil, Uncomputed: int64(e.UncomputedAttempts)})
-	}
-	return out, true
+	return fmt.Sprintf("%d%s quota attempt(s) in the unknown state exceed %s and continue holding budget.", len(page.Records), more, m.warnAfter)
 }
 
 func (m *quotaRuntime) mount(r chi.Router, h *api.ConnectedHandler) {

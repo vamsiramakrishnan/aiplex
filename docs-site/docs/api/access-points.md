@@ -389,7 +389,8 @@ The model wires (chat, responses, messages, GenAI, Bedrock, realtime, live, medi
 | 503 | `ACCESS_POINT_UNAVAILABLE`, `CALLER_UNAVAILABLE` | See the gate |
 | 503 | `SURFACE_UNAVAILABLE` | The model surface cannot be read |
 | 503 | `SURFACE_UNSUPPORTED` | The surface cannot serve this protocol |
-| 503 | `QUOTA_UNAVAILABLE` | The access point has a `qos` block and quota enforcement is not configured |
+| 503 | `QUOTA_UNAVAILABLE` | The access point has a `qos` block and quota enforcement is not configured, or the quota store failed |
+| 503 | `QUOTA_BUSY` | Calls that share a budget waited too long for each other. The call was not sent; repeat it after `Retry-After` seconds. |
 | 503 | `MODEL_ALIAS_UNSUPPORTED` | The model name differs from the native name on a surface that relays bodies verbatim |
 
 Responses that the gateway returns successfully pass through unchanged, including streams.

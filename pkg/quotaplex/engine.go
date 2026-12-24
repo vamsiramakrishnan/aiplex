@@ -43,10 +43,12 @@ const (
 // accept trusted host inputs, not authenticated end-user wire payloads. One
 // compiled combined policy is active per tenant; provider I/O stays outside it.
 type Engine struct {
-	policy *CompiledPolicy
-	store  Store
-	clock  func() time.Time
-	tenant string
+	policy  *CompiledPolicy
+	store   Store
+	clock   func() time.Time
+	tenant  string
+	replica string
+	crossed func(ThresholdCrossing)
 }
 
 func NewEngine(policy *CompiledPolicy, store Store, clock func() time.Time) (*Engine, error) {
@@ -59,6 +61,35 @@ func NewEngine(policy *CompiledPolicy, store Store, clock func() time.Time) (*En
 	return &Engine{policy: policy, store: store, clock: clock, tenant: policy.policy.TenantID}, nil
 }
 
+// SetReplica names the process whose calls this engine accounts for, by its ID in
+// the register of replicas. If the process is lost, the calls it had dispatched
+// through a BoundProvider become unknown instead of staying "dispatching" for
+// ever. Call it before the engine is used.
+func (e *Engine) SetReplica(id string) { e.replica = id }
+
+// ThresholdCrossing is an alert threshold that the consumption of a budget has
+// reached, with the draw of the call that reached it.
+type ThresholdCrossing struct {
+	TenantID string
+	Draw     BudgetDraw
+	Cross    ThresholdCross
+}
+
+// OnThresholdCrossed sets the function that is told when a call settled by this
+// engine reaches an alert threshold. It is told once for each threshold, after the
+// commit, also if the call is settled by a recovery worker or a review. It must not
+// block. Call OnThresholdCrossed before the engine is used.
+func (e *Engine) OnThresholdCrossed(fn func(ThresholdCrossing)) { e.crossed = fn }
+
+func (e *Engine) reportCrossed(crossed []ThresholdCrossing) {
+	if e.crossed == nil {
+		return
+	}
+	for _, crossing := range crossed {
+		e.crossed(crossing)
+	}
+}
+
 type policyRecord struct {
 	Reference PolicyRef `json:"reference"`
 	Policy    Policy    `json:"policy"`
@@ -69,22 +100,30 @@ type lineageRecord struct {
 }
 
 type attemptRecord struct {
-	Organization     string        `json:"organization,omitempty"`
-	Fingerprint      string        `json:"fingerprint"`
-	Demand           Demand        `json:"demand"`
-	Plan             Plan          `json:"plan"`
-	Decision         Decision      `json:"decision"`
-	AdmittedAt       time.Time     `json:"admitted_at"`
-	DispatchClaim    DispatchClaim `json:"dispatch_claim"`
-	DispatchAt       time.Time     `json:"dispatch_at"`
-	UnknownAt        time.Time     `json:"unknown_at,omitzero"`
-	UnknownReason    string        `json:"unknown_reason,omitempty"`
-	ObservedUsage    Vector        `json:"observed_usage,omitempty"`
-	SettlementDigest string        `json:"settlement_digest,omitempty"`
-	Unpriced         bool          `json:"unpriced,omitempty"`
-	Actual           Vector        `json:"actual,omitempty"`
-	GrossActual      Vector        `json:"gross_actual,omitempty"`
-	ProviderResource string        `json:"provider_resource,omitempty"`
+	Organization  string        `json:"organization,omitempty"`
+	Fingerprint   string        `json:"fingerprint"`
+	Demand        Demand        `json:"demand"`
+	Plan          Plan          `json:"plan"`
+	Decision      Decision      `json:"decision"`
+	AdmittedAt    time.Time     `json:"admitted_at"`
+	DispatchClaim DispatchClaim `json:"dispatch_claim"`
+	DispatchAt    time.Time     `json:"dispatch_at"`
+	// DispatchedBy is the replica that makes the call and has to report how it
+	// ended. ReportUntil is set instead for a call that a proxy makes: after it
+	// the proxy cannot report any more.
+	DispatchedBy  string    `json:"dispatched_by,omitempty"`
+	ReportUntil   time.Time `json:"report_until,omitzero"`
+	UnknownAt     time.Time `json:"unknown_at,omitzero"`
+	UnknownReason string    `json:"unknown_reason,omitempty"`
+	ObservedUsage Vector    `json:"observed_usage,omitempty"`
+	// EstimatedUsage and UsageBasis: see PartialUsage and provisionalUsage.
+	EstimatedUsage   Vector            `json:"estimated_usage,omitempty"`
+	UsageBasis       map[string]string `json:"usage_basis,omitempty"`
+	SettlementDigest string            `json:"settlement_digest,omitempty"`
+	Unpriced         bool              `json:"unpriced,omitempty"`
+	Actual           Vector            `json:"actual,omitempty"`
+	GrossActual      Vector            `json:"gross_actual,omitempty"`
+	ProviderResource string            `json:"provider_resource,omitempty"`
 	// ConcurrencyReferences counts live descendants sharing each permit owned
 	// by this attempt. A terminal owner retains its permit until the last child
 	// settles or aborts; unknown children continue to hold their references.
@@ -92,8 +131,9 @@ type attemptRecord struct {
 }
 
 type rollingBucket struct {
-	Start    time.Time `json:"start"`
-	Consumed int64     `json:"consumed"`
+	Start     time.Time `json:"start"`
+	Consumed  int64     `json:"consumed"`
+	Estimated int64     `json:"estimated,omitempty"`
 }
 
 // These records deliberately retain quantities separately: an actual overrun
@@ -113,7 +153,10 @@ type budgetRecord struct {
 	// UnknownCost counts requests admitted under on_unknown_cost
 	// allow_and_flag whose cost could not be computed. Crossed records the
 	// alert thresholds consumption has reached in this window.
-	UnknownCost        int64            `json:"unknown_cost,omitempty"`
+	UnknownCost int64 `json:"unknown_cost,omitempty"`
+	// Estimated counts settled requests whose consumption is provisional because
+	// the provider sent no final report (see PartialUsage).
+	Estimated          int64            `json:"estimated,omitempty"`
 	Crossed            []ThresholdCross `json:"crossed,omitempty"`
 	PeriodKind         string           `json:"period_kind,omitempty"`
 	RollingDuration    time.Duration    `json:"rolling_duration,omitempty"`
@@ -142,33 +185,51 @@ type budgetMutation struct {
 }
 
 type ledgerEntry struct {
-	AttemptID          string           `json:"attempt_id"`
-	Action             string           `json:"action"`
-	At                 time.Time        `json:"at"`
-	Policy             PolicyRef        `json:"policy"`
-	Budgets            []budgetMutation `json:"budgets,omitempty"`
-	Usage              Vector           `json:"usage,omitempty"`
-	EventID            string           `json:"event_id,omitempty"`
-	ProviderResourceID string           `json:"provider_resource_id,omitempty"`
+	AttemptID          string            `json:"attempt_id"`
+	Action             string            `json:"action"`
+	At                 time.Time         `json:"at"`
+	Policy             PolicyRef         `json:"policy"`
+	Budgets            []budgetMutation  `json:"budgets,omitempty"`
+	Usage              Vector            `json:"usage,omitempty"`
+	UsageBasis         map[string]string `json:"usage_basis,omitempty"`
+	EventID            string            `json:"event_id,omitempty"`
+	ProviderResourceID string            `json:"provider_resource_id,omitempty"`
 }
 
 // AttemptInfo is a stored snapshot for authorized recovery workers. Reading an
 // admitted result never creates another dispatch claim or refunds exposure.
 type AttemptInfo struct {
-	Demand                Demand           `json:"demand"`
-	Plan                  Plan             `json:"plan"`
-	Decision              Decision         `json:"decision"`
-	AdmittedAt            time.Time        `json:"admitted_at"`
-	Claim                 DispatchClaim    `json:"claim"`
-	DispatchAt            time.Time        `json:"dispatch_at"`
-	UnknownAt             time.Time        `json:"unknown_at,omitzero"`
-	UnknownReason         string           `json:"unknown_reason,omitempty"`
-	ObservedUsage         Vector           `json:"observed_usage,omitempty"`
-	Unpriced              bool             `json:"unpriced,omitempty"`
-	Actual                Vector           `json:"actual,omitempty"`
-	GrossActual           Vector           `json:"gross_actual,omitempty"`
-	ProviderResource      string           `json:"provider_resource,omitempty"`
-	ConcurrencyReferences map[string]int64 `json:"concurrency_references,omitempty"`
+	Demand        Demand        `json:"demand"`
+	Plan          Plan          `json:"plan"`
+	Decision      Decision      `json:"decision"`
+	AdmittedAt    time.Time     `json:"admitted_at"`
+	Claim         DispatchClaim `json:"claim"`
+	DispatchAt    time.Time     `json:"dispatch_at"`
+	UnknownAt     time.Time     `json:"unknown_at,omitzero"`
+	UnknownReason string        `json:"unknown_reason,omitempty"`
+	ObservedUsage Vector        `json:"observed_usage,omitempty"`
+	// EstimatedUsage is what the call was expected to have consumed when it ended
+	// without a final usage report. It is no evidence.
+	EstimatedUsage Vector `json:"estimated_usage,omitempty"`
+	Unpriced       bool   `json:"unpriced,omitempty"`
+	Actual         Vector `json:"actual,omitempty"`
+	// UsageBasis is set if Actual is provisional, because the provider sent no
+	// final report. It tells for each meter that is not certain whether its
+	// quantity was observed, estimated or is unknown and counted as zero.
+	UsageBasis            map[string]string `json:"usage_basis,omitempty"`
+	GrossActual           Vector            `json:"gross_actual,omitempty"`
+	ProviderResource      string            `json:"provider_resource,omitempty"`
+	ConcurrencyReferences map[string]int64  `json:"concurrency_references,omitempty"`
+}
+
+func (r attemptRecord) info() AttemptInfo {
+	return AttemptInfo{
+		Demand: r.Demand, Plan: r.Plan, Decision: r.Decision, AdmittedAt: r.AdmittedAt,
+		Claim: r.DispatchClaim, DispatchAt: r.DispatchAt, UnknownAt: r.UnknownAt, UnknownReason: r.UnknownReason,
+		ObservedUsage: r.ObservedUsage, EstimatedUsage: r.EstimatedUsage,
+		Unpriced: r.Unpriced, Actual: r.Actual, UsageBasis: r.UsageBasis, GrossActual: r.GrossActual,
+		ProviderResource: r.ProviderResource, ConcurrencyReferences: r.ConcurrencyReferences,
+	}
 }
 
 // BudgetBalance includes the last committed limit snapshot. A newly activated
@@ -186,6 +247,9 @@ type BudgetBalance struct {
 	Debited     int64     `json:"debited"`
 	Available   int64     `json:"available"`
 	UnknownCost int64     `json:"unknown_cost,omitempty"`
+	// Estimated counts settled requests in the window whose consumption is
+	// provisional, because the provider sent no final usage report.
+	Estimated int64 `json:"estimated,omitempty"`
 }
 
 func quotaHash(parts ...any) string {
@@ -242,7 +306,7 @@ func (e *Engine) activateTx(tx Tx, expectedDigest string, policy Policy, referen
 		return err
 	}
 	if p := policy.Organization; p != nil {
-		if err := tx.Put("org-enrollment", "required", p.ID); err != nil {
+		if err := tx.Put(organizationEnrollmentKind, "required", p.ID); err != nil {
 			return err
 		}
 	}
@@ -413,21 +477,64 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		result = dec
 		return nil
 	}
-	// Budget keys are contention hints only. The callback rechecks the policy,
-	// clock and actual plan after waiting, including on transaction retries.
-	if store, ok := e.store.(admissionStore); ok && preErr == nil && len(prePlan.Budgets) > 0 {
-		keys := make([]string, len(prePlan.Budgets))
-		for i, limit := range prePlan.Budgets {
-			keys[i] = limit.Key
-		}
-		err = store.UpdateAdmission(ctx, e.tenant, keys, update)
-	} else {
-		err = e.store.Update(ctx, e.tenant, update)
-	}
+	footprint, err := e.admissionFootprint(ctx, demand, resolveNow, prePlan, hasPrePlan && preErr == nil)
 	if err != nil {
 		return Decision{}, err
 	}
+	if err := updateKeys(ctx, e.store, e.tenant, footprint, update); err != nil {
+		return Decision{}, err
+	}
 	return result, nil
+}
+
+// admissionFootprint lists what the admission will probably use. The callback
+// checks the policy, the clock and the plan again once it holds the records.
+func (e *Engine) admissionFootprint(ctx context.Context, demand Demand, now time.Time, plan Plan, planned bool) (Footprint, error) {
+	footprint := attemptFootprint(demand.AttemptID, "admit")
+	footprint.Own = append(footprint.Own, openAttemptKey(demand.Principal.ID, demand.AttemptID))
+	footprint.Reference = []Key{e.ReadyKey()}
+	if _, keyed := e.store.(KeyedStore); !keyed {
+		return footprint, nil
+	}
+	if grant, ok := e.localGrantKey(now); ok {
+		// The grant is lowered only after checking the budget it limits, so an
+		// admission holds both until it has added to that budget.
+		footprint.Shared = append(footprint.Shared, grant)
+		err := e.store.View(ctx, e.tenant, func(tx Tx) error {
+			_, resolved, err := e.admitResolveInTx(tx, demand, now, now, plan, nil, false)
+			plan, planned = resolved, err == nil
+			var denied *ResolveError
+			if errors.As(err, &denied) {
+				return nil
+			}
+			return err
+		})
+		if err != nil {
+			return Footprint{}, err
+		}
+	}
+	if planned {
+		footprint.Shared = append(footprint.Shared, plan.counterKeys()...)
+	}
+	for _, parent := range demand.ParentAttemptIDs {
+		footprint.Shared = append(footprint.Shared, Key{Kind: attemptKind, ID: parent})
+	}
+	return footprint, nil
+}
+
+// counterKeys are the shared records an attempt with this plan takes from.
+func (p Plan) counterKeys() []Key {
+	keys := make([]Key, 0, len(p.Budgets)+len(p.Rates)+len(p.Concurrency))
+	for _, limit := range p.Budgets {
+		keys = append(keys, Key{Kind: budgetKind, ID: limit.Key})
+	}
+	for _, limit := range p.Rates {
+		keys = append(keys, Key{Kind: rateKind, ID: limit.Key})
+	}
+	for _, limit := range p.Concurrency {
+		keys = append(keys, Key{Kind: concurrencyKind, ID: limit.Key})
+	}
+	return keys
 }
 
 type admissionDenial struct {
@@ -538,19 +645,9 @@ func (e *Engine) admitControls(tx Tx, demand Demand, fingerprint string, plan Pl
 }
 
 func admitPrefetch(tx Tx, demand Demand, plan Plan) error {
-	keys := make([]Key, 0, len(plan.Budgets)+len(plan.Rates)+len(plan.Concurrency)+len(demand.ParentAttemptIDs)+1)
-	keys = append(keys, Key{Kind: ledgerKind, ID: quotaHash(demand.AttemptID, "admit")})
-	for _, pid := range demand.ParentAttemptIDs {
-		keys = append(keys, Key{Kind: attemptKind, ID: pid})
-	}
-	for _, limit := range plan.Budgets {
-		keys = append(keys, Key{Kind: budgetKind, ID: limit.Key})
-	}
-	for _, limit := range plan.Rates {
-		keys = append(keys, Key{Kind: rateKind, ID: limit.Key})
-	}
-	for _, limit := range plan.Concurrency {
-		keys = append(keys, Key{Kind: concurrencyKind, ID: limit.Key})
+	keys := append(plan.counterKeys(), Key{Kind: ledgerKind, ID: quotaHash(demand.AttemptID, "admit")})
+	for _, parent := range demand.ParentAttemptIDs {
+		keys = append(keys, Key{Kind: attemptKind, ID: parent})
 	}
 	return tx.Prefetch(keys)
 }
@@ -734,6 +831,9 @@ func (e *Engine) commitAdmitMutations(tx Tx, demand Demand, fingerprint string, 
 	if err := tx.Create(attemptKind, demand.AttemptID, attemptRecord{Organization: orgID, Fingerprint: fingerprint, Demand: demand, Plan: plan, Decision: decision, AdmittedAt: now}); err != nil {
 		return err
 	}
+	if err := listAttempt(tx, demand.Principal.ID, demand.AttemptID); err != nil {
+		return err
+	}
 	*result = decision
 	return nil
 }
@@ -788,13 +888,15 @@ func pruneRolling(state *budgetRecord, limit BudgetLimit, now time.Time) error {
 		state.RollingDebt = 0
 		state.RollingDebtUntil = time.Time{}
 	}
-	var sum int64
+	var sum, estimated int64
 	for _, b := range state.Rolling {
 		sum, err = checkedAdd(sum, b.Consumed)
 		if err != nil {
 			return err
 		}
+		estimated += b.Estimated
 	}
+	state.Estimated = estimated
 	sum, err = checkedAdd(sum, state.RollingDebt)
 	if err != nil {
 		return err
@@ -998,6 +1100,12 @@ func budgetAvailable(state budgetRecord, limit int64) (int64, error) {
 	return available.Int64(), nil
 }
 
+// maxClockSkew is how far one replica's clock may be behind another's. For a rate
+// that the other has just used, no time has passed then: it gets no refill and its
+// time does not go back. A clock further behind was set back, and what the rate
+// allows is unknown.
+const maxClockSkew = time.Second
+
 // nextRate uses exact rational credit. A denied check returns no staged write;
 // time-based refill is recomputed from the last committed acceptance.
 func nextRate(tx Tx, limit RateLimit, now time.Time) (rateRecord, time.Duration, bool, error) {
@@ -1011,6 +1119,9 @@ func nextRate(tx Tx, limit RateLimit, now time.Time) (rateRecord, time.Duration,
 	}
 	if err != nil {
 		return rateRecord{}, 0, false, err
+	}
+	if behind := state.At.Sub(now); behind > 0 && behind <= maxClockSkew {
+		now = state.At
 	}
 	if state.Shape == limit.Shape && !state.At.IsZero() && now.Equal(state.At) {
 		if avail, parseErr := strconv.ParseInt(state.Available, 10, 64); parseErr == nil && avail >= 0 && avail <= limit.Burst {
@@ -1068,7 +1179,7 @@ func (e *Engine) GetAttempt(ctx context.Context, tenant, attempt string) (Attemp
 	if err != nil {
 		return AttemptInfo{}, err
 	}
-	return AttemptInfo{Demand: record.Demand, Plan: record.Plan, Decision: record.Decision, AdmittedAt: record.AdmittedAt, Claim: record.DispatchClaim, DispatchAt: record.DispatchAt, UnknownAt: record.UnknownAt, UnknownReason: record.UnknownReason, ObservedUsage: CloneVector(record.ObservedUsage), Unpriced: record.Unpriced, Actual: record.Actual, GrossActual: CloneVector(record.GrossActual), ProviderResource: record.ProviderResource, ConcurrencyReferences: record.ConcurrencyReferences}, nil
+	return record.info(), nil
 }
 
 func (e *Engine) BudgetBalance(ctx context.Context, tenant, key string) (BudgetBalance, error) {
@@ -1106,7 +1217,7 @@ func (e *Engine) BudgetBalance(ctx context.Context, tenant, key string) (BudgetB
 	if err != nil {
 		return BudgetBalance{}, err
 	}
-	return BudgetBalance{Key: record.Key, RuleID: record.RuleID, MeterID: record.MeterID, Window: record.Window, Limit: record.Limit, LimitPolicy: record.LimitPolicy, Held: record.Held, Consumed: record.Consumed, Credited: record.Credited, Debited: record.Debited, Available: available, UnknownCost: record.UnknownCost}, nil
+	return BudgetBalance{Key: record.Key, RuleID: record.RuleID, MeterID: record.MeterID, Window: record.Window, Limit: record.Limit, LimitPolicy: record.LimitPolicy, Held: record.Held, Consumed: record.Consumed, Credited: record.Credited, Debited: record.Debited, Available: available, UnknownCost: record.UnknownCost, Estimated: record.Estimated}, nil
 }
 
 func (e *Engine) checkTenant(tenant string) error {

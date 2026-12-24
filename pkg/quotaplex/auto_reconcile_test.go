@@ -36,6 +36,14 @@ func TestRecoveryAutoResolvesClientDisconnectAndReportsPrincipalUnknownExposure(
 		t.Fatalf("unexpected attempt unknown metadata: reason=%q observed=%v unknownAt=%v", info.UnknownReason, info.ObservedUsage, info.UnknownAt)
 	}
 	tokKey := terminalTokenKey(t, info)
+	worker, err := NewRecovery(engine, nil)
+	if err != nil {
+		t.Fatalf("NewRecovery: %v", err)
+	}
+	if _, complete, err := engine.PrincipalUnknownExposure(ctx, "tenant", info.Demand.Context.PrincipalID, map[string]struct{}{tokKey: {}}); err != nil || complete {
+		t.Fatalf("the list of open attempts was called complete before its first audit: %v", err)
+	}
+	auditOpenAttempts(t, worker)
 
 	// PrincipalUnknownExposure must report the held exposure for the owning principal only.
 	holds, complete, err := engine.PrincipalUnknownExposure(ctx, "tenant", info.Demand.Context.PrincipalID, map[string]struct{}{tokKey: {}})
@@ -65,10 +73,6 @@ func TestRecoveryAutoResolvesClientDisconnectAndReportsPrincipalUnknownExposure(
 		t.Fatalf("MarkUnknown stale: %v", err)
 	}
 
-	worker, err := NewRecovery(engine, nil)
-	if err != nil {
-		t.Fatalf("NewRecovery: %v", err)
-	}
 	var autoReasons []string
 	worker.SetAutoResolution(5*time.Minute, 24*time.Hour, func(_ context.Context, reason string) {
 		autoReasons = append(autoReasons, reason)

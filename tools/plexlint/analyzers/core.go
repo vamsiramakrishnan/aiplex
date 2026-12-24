@@ -224,7 +224,7 @@ func (c *checker) discard(stmt ast.Stmt, expr ast.Expr) {
 	case "pkg/accounting", "pkg/execution", "pkg/enforcement", "pkg/quotaplex", "pkg/egresscallout", "pkg/egresscallout/extproc":
 		switch fn.Name() {
 		case "Admit", "BeforeDispatch", "ClaimDispatch", "Observe", "Resource", "RecordProviderResource",
-			"Enqueue", "Cancel", "BeginSettle", "CompleteSettle", "EnqueueTerminal", "ProcessTerminal", "Settle", "SettleTerminal",
+			"Enqueue", "Cancel", "BeginSettle", "CompleteSettle", "EnqueueTerminal", "ProcessTerminal", "CompleteTerminal", "Settle", "SettleTerminal",
 			"SettleTerminalWithModelVersion", "MarkUnknown", "Finish", "Complete", "Abort":
 			c.reportFix(call.Pos(), fmt.Sprintf("QUOTA002 handle the error from %s.%s before continuing", path, fn.Name()), fix())
 		}

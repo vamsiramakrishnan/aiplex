@@ -6,13 +6,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	mathrand "math/rand/v2"
 	"reflect"
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
-const attemptRecoveryKind = "attempt-recovery"
+const (
+	attemptRecoveryKind = "attempt-recovery"
+	// resolverLease keeps two workers from asking a provider about the same
+	// attempt at once. A lease that runs out can be taken over.
+	resolverLease = 30 * time.Second
+	// maxRecoveryFailures bounds the examples in a report. Failed counts them all.
+	maxRecoveryFailures = 16
+)
 
 // TrustedRecoveryResolver may read the status/usage of one already submitted,
 // pinned native resource. It must never replay submission or other provider
@@ -31,9 +41,10 @@ func (f TrustedRecoveryResolverFunc) Resolve(ctx context.Context, attempt Attemp
 	return f(ctx, attempt)
 }
 
-// RecoveryPage is a bounded scan checkpoint. AfterID is the last logical record
-// ID from the preceding page. Pages are different snapshots; reset the cursor
-// after Done and periodically rescan for records inserted before the cursor.
+// RecoveryPage is a bounded scan checkpoint. AfterID is the NextAfterID of the
+// preceding page of the same operation and has no other meaning. Pages are
+// different snapshots; reset the cursor after Done and periodically rescan for
+// records inserted before the cursor.
 type RecoveryPage struct {
 	TenantID string `json:"tenant_id"`
 	AfterID  string `json:"after_id,omitempty"`
@@ -54,6 +65,7 @@ type RecoveryReport struct {
 	Deferred    int               `json:"deferred"`
 	Failed      int               `json:"failed"`
 	Aborted     int               `json:"aborted"`
+	Abandoned   int               `json:"abandoned,omitempty"`
 	Returned    int               `json:"returned"`
 	NextAfterID string            `json:"next_after_id,omitempty"`
 	Done        bool              `json:"done"`
@@ -62,6 +74,102 @@ type RecoveryReport struct {
 	// after this page. Only RecoverAttempts sets it; it is never nil there,
 	// so "none" is distinguishable from "not computed".
 	Unknown *UnknownExposure `json:"unknown,omitempty"`
+	// Backlog summarizes the scanned usage events that still wait to be settled
+	// after this page. Only RunOnce sets it, whenever it could read the page.
+	Backlog *EvidenceBacklog `json:"backlog,omitempty"`
+}
+
+// Progress reports whether the page changed anything, so that going on with the
+// next page at once is worth it.
+func (r RecoveryReport) Progress() bool {
+	return r.Settled+r.Aborted+r.Abandoned+r.Returned > 0
+}
+
+// Merge adds the next page of the same operation, so that the report covers all
+// pages from the first one to NextAfterID.
+func (r *RecoveryReport) Merge(next RecoveryReport) {
+	r.Scanned += next.Scanned
+	r.Settled += next.Settled
+	r.Pending += next.Pending
+	r.Deferred += next.Deferred
+	r.Failed += next.Failed
+	r.Aborted += next.Aborted
+	r.Abandoned += next.Abandoned
+	r.Returned += next.Returned
+	r.NextAfterID, r.Done = next.NextAfterID, next.Done
+	r.Failures = append(r.Failures, next.Failures[:min(len(next.Failures), maxRecoveryFailures-len(r.Failures))]...)
+	if next.Unknown != nil {
+		if r.Unknown == nil {
+			r.Unknown = newUnknownExposure(next.Unknown.AsOf)
+		}
+		r.Unknown.Merge(*next.Unknown)
+	}
+	if next.Backlog != nil {
+		if r.Backlog == nil {
+			r.Backlog = &EvidenceBacklog{}
+		}
+		r.Backlog.Merge(*next.Backlog)
+	}
+}
+
+// EvidenceBacklog summarizes accepted usage that is not settled yet. The calls it
+// belongs to have ended, but still hold their budget and permits.
+type EvidenceBacklog struct {
+	AsOf             time.Time  `json:"as_of"`
+	Events           int        `json:"events"`
+	OldestAcceptedAt *time.Time `json:"oldest_accepted_at,omitempty"`
+	// UndatedEvents were listed by release 2.2, which did not note when. The
+	// oldest age is unknown while there are any.
+	UndatedEvents int `json:"undated_events,omitempty"`
+	// Failing counts the events whose settlement has failed so far, by the code of
+	// the last error. They are tried again after a growing delay.
+	Failing map[string]int `json:"failing,omitempty"`
+}
+
+func (b *EvidenceBacklog) add(event terminalPendingRecord) {
+	b.Events++
+	if event.LastErrorCode != "" {
+		b.fail(event.LastErrorCode, 1)
+	}
+	if !validAccountingTime(event.AcceptedAt) {
+		b.UndatedEvents++
+		return
+	}
+	if at := event.AcceptedAt.UTC(); b.OldestAcceptedAt == nil || at.Before(*b.OldestAcceptedAt) {
+		b.OldestAcceptedAt = &at
+	}
+}
+
+func (b *EvidenceBacklog) fail(code string, events int) {
+	if b.Failing == nil {
+		b.Failing = map[string]int{}
+	}
+	b.Failing[code] += events
+}
+
+// Merge adds a later page or another tenant.
+func (b *EvidenceBacklog) Merge(o EvidenceBacklog) {
+	if o.AsOf.After(b.AsOf) {
+		b.AsOf = o.AsOf
+	}
+	for code, events := range o.Failing {
+		b.fail(code, events)
+	}
+	b.Events += o.Events
+	b.UndatedEvents += o.UndatedEvents
+	if o.OldestAcceptedAt != nil && (b.OldestAcceptedAt == nil || o.OldestAcceptedAt.Before(*b.OldestAcceptedAt)) {
+		at := *o.OldestAcceptedAt
+		b.OldestAcceptedAt = &at
+	}
+}
+
+// OldestAge is how long the oldest event has waited. It is unknown (false) when
+// nothing waits or when an event is undated.
+func (b *EvidenceBacklog) OldestAge() (time.Duration, bool) {
+	if b == nil || b.UndatedEvents > 0 || b.OldestAcceptedAt == nil {
+		return 0, false
+	}
+	return max(0, b.AsOf.Sub(*b.OldestAcceptedAt)), true
 }
 
 // UnknownExposure summarizes attempts that were dispatched and whose outcome
@@ -80,8 +188,11 @@ type UnknownExposure struct {
 	// Unreadable counts scanned attempt records that could not be decoded or
 	// validated. Their state and exposure are unknown, so the summary is
 	// incomplete while it is nonzero.
-	Unreadable int            `json:"unreadable,omitempty"`
-	Exposure   []HeldExposure `json:"exposure"`
+	Unreadable int `json:"unreadable,omitempty"`
+	// Unaudited is set until the first audit after an upgrade has looked for
+	// attempts of the earlier release. Some may be missing here until then.
+	Unaudited bool           `json:"unaudited,omitempty"`
+	Exposure  []HeldExposure `json:"exposure"`
 }
 
 // HeldExposure is the admitted bound (the most the attempts may have
@@ -136,7 +247,7 @@ func (h HeldExposure) key() [4]string {
 
 // Complete reports whether count, age and every exposure amount are known.
 func (u *UnknownExposure) Complete() bool {
-	if u == nil || u.Unreadable > 0 || u.UndatedAttempts > 0 {
+	if u == nil || u.Unaudited || u.Unreadable > 0 || u.UndatedAttempts > 0 {
 		return false
 	}
 	for _, e := range u.Exposure {
@@ -171,6 +282,7 @@ func (u *UnknownExposure) Merge(o UnknownExposure) {
 	u.Attempts += o.Attempts
 	u.UndatedAttempts += o.UndatedAttempts
 	u.Unreadable += o.Unreadable
+	u.Unaudited = u.Unaudited || o.Unaudited
 	if o.OldestDispatchAt != nil && (u.OldestDispatchAt == nil || o.OldestDispatchAt.Before(*u.OldestDispatchAt)) {
 		at := *o.OldestDispatchAt
 		u.OldestDispatchAt = &at
@@ -341,9 +453,11 @@ func NewRecovery(engine *Engine, resolver TrustedRecoveryResolver) (*Recovery, e
 	return &Recovery{engine: engine, resolver: resolver}, nil
 }
 
-// SetAutoResolution configures optional grace windows after which unknown
-// attempts without pending terminal work are automatically settled from their
-// observed lower-bound usage. A zero duration disables that policy (fail closed).
+// SetAutoResolution lets unknown attempts end by age: those whose client
+// disconnected after the first duration, any other after the second. They are
+// settled with what is known about their consumption (see PartialUsage) and marked
+// as provisional. A zero duration disables a rule. Without one, an attempt keeps
+// its hold until evidence or a reviewed reconciliation settles it.
 func (r *Recovery) SetAutoResolution(clientDisconnectAfter, unknownExpireAfter time.Duration, onAutoReconciled func(ctx context.Context, reason string)) {
 	if r == nil {
 		return
@@ -357,12 +471,19 @@ func (r *Recovery) scan(ctx context.Context, page RecoveryPage, kind string) ([]
 	return r.scanNamespace(ctx, page, kind, page.TenantID)
 }
 
-func (r *Recovery) scanNamespace(ctx context.Context, page RecoveryPage, kind, namespace string) ([]Record, RecoveryReport, error) {
+func (r *Recovery) checkPage(page RecoveryPage) error {
 	if err := r.engine.checkTenant(page.TenantID); err != nil {
-		return nil, RecoveryReport{}, err
+		return err
 	}
 	if page.Limit < 1 || page.Limit > MaxTransactionRecords || policyText(page.AfterID, true) != nil {
-		return nil, RecoveryReport{}, fmt.Errorf("bounded recovery page is required")
+		return fmt.Errorf("bounded recovery page is required")
+	}
+	return nil
+}
+
+func (r *Recovery) scanNamespace(ctx context.Context, page RecoveryPage, kind, namespace string) ([]Record, RecoveryReport, error) {
+	if err := r.checkPage(page); err != nil {
+		return nil, RecoveryReport{}, err
 	}
 	var records []Record
 	err := r.engine.store.View(ctx, namespace, func(tx Tx) error {
@@ -380,42 +501,90 @@ func (r *Recovery) scanNamespace(ctx context.Context, page RecoveryPage, kind, n
 func recoveryFailure(report *RecoveryReport, id string, err error) {
 	report.Failed++
 	report.Pending++
-	if len(report.Failures) < 16 {
+	if len(report.Failures) < maxRecoveryFailures {
 		report.Failures = append(report.Failures, RecoveryFailure{ID: id, Code: settlementErrorCode(err)})
 	}
 }
 
-// RunOnce drains one bounded terminal-evidence page. Settlement errors retain
-// immutable evidence and exposure; per-event backoff and cursor advancement keep
-// poison items from starving later work. Callers bound the overall work context.
+// settleWorkers is how many events of a page are settled at the same time, on a
+// store that can commit several settlements together.
+const settleWorkers = 16
+
+// RunOnce settles one page of accepted usage that could not be settled when the
+// call ended. An event that fails keeps its evidence and holds and is due again
+// after a growing delay, so it does not hold up the others. Callers bound the
+// time; what is left when it runs out stays on the list for the next round.
 func (r *Recovery) RunOnce(ctx context.Context, page RecoveryPage) (RecoveryReport, error) {
 	records, report, err := r.scan(ctx, page, terminalPendingKind)
 	if err != nil {
 		return report, err
 	}
+	now := r.engine.clock().UTC()
+	if !validAccountingTime(now) {
+		return report, fmt.Errorf("valid quota clock required")
+	}
+	report.Backlog = &EvidenceBacklog{AsOf: now}
+	due := make([]terminalPendingRecord, 0, len(records))
 	for _, record := range records {
-		if err := ctx.Err(); err != nil {
-			return report, err
-		}
 		report.Scanned++
 		report.NextAfterID = record.ID
-		ack, err := r.engine.ProcessTerminal(ctx, page.TenantID, record.ID)
-		if errors.Is(err, ErrRecoveryDeferred) {
+		var event terminalPendingRecord
+		if err := DecodeStoreValue(record.Value, &event); err != nil || event.EventID != record.ID {
+			event = terminalPendingRecord{EventID: record.ID}
+		}
+		if now.Before(event.NextAttemptAt) {
 			report.Deferred++
 			report.Pending++
+			report.Backlog.add(event)
 			continue
 		}
-		if err != nil {
-			recoveryFailure(&report, record.ID, err)
-			continue
-		}
-		if ack.Status == UsageSettled {
+		due = append(due, event)
+	}
+	for i, outcome := range r.settleEvents(ctx, page.TenantID, due) {
+		switch {
+		case outcome.err == nil && outcome.ack.Status == UsageSettled:
 			report.Settled++
-		} else {
+			continue
+		case errors.Is(outcome.err, ErrRecoveryDeferred):
+			report.Deferred++
+			report.Pending++
+		case outcome.err != nil:
+			due[i].LastErrorCode = settlementErrorCode(outcome.err)
+			recoveryFailure(&report, due[i].EventID, outcome.err)
+		default:
 			report.Pending++
 		}
+		report.Backlog.add(due[i])
 	}
-	return report, nil
+	return report, ctx.Err()
+}
+
+type settledEvent struct {
+	ack UsageAcknowledgement
+	err error
+}
+
+// settleEvents settles the events in random order: replicas that read the same
+// page then rarely wait for each other over the same event.
+func (r *Recovery) settleEvents(ctx context.Context, tenant string, events []terminalPendingRecord) []settledEvent {
+	outcomes := make([]settledEvent, len(events))
+	var group errgroup.Group
+	group.SetLimit(1)
+	if _, keyed := r.engine.store.(KeyedStore); keyed {
+		group.SetLimit(settleWorkers)
+	}
+	for _, i := range mathrand.Perm(len(events)) {
+		group.Go(func() error {
+			if ctx.Err() != nil {
+				outcomes[i].err = ErrRecoveryDeferred
+				return nil
+			}
+			outcomes[i].ack, outcomes[i].err = r.engine.processTerminal(ctx, tenant, events[i])
+			return nil
+		})
+	}
+	_ = group.Wait()
+	return outcomes
 }
 
 type attemptRecoveryRecord struct {
@@ -441,177 +610,203 @@ func (a attemptRecoveryRecord) ownedLease(tx Tx, id string) (attemptRecoveryReco
 	return current, nil
 }
 
-// RecoverAttempts reads already submitted jobs only through the trusted resolver.
-// With no resolver it retains uncertain provider work. The only automatic abort
-// is an undispatched admission whose pinned validity already makes claim
-// acquisition impossible; provider uncertainty is never treated as zero usage.
+// abandonedAfter is longer than any supported call takes. It catches what the other
+// rules of abandon cannot see, such as the calls of release 2.2, which did not
+// record who made them.
+const abandonedAfter = 24 * time.Hour
+
+// RecoverAttempts looks after one page of the attempts that still hold budget or
+// permits. Uncertain provider work is never treated as unused: an attempt whose
+// call was lost becomes unknown and keeps its hold until evidence, a reviewed
+// reconciliation or the configured automatic resolution settles it. Only an
+// admission that was never dispatched, and no longer can be, is released.
 func (r *Recovery) RecoverAttempts(ctx context.Context, page RecoveryPage) (RecoveryReport, error) {
-	records, report, err := r.scan(ctx, page, attemptKind)
-	if err != nil {
-		return report, err
+	if err := r.checkPage(page); err != nil {
+		return RecoveryReport{}, err
 	}
+	open, err := r.engine.openAttempts(ctx, page.TenantID, page.AfterID, page.Limit)
+	if err != nil {
+		return RecoveryReport{}, err
+	}
+	report := RecoveryReport{Done: open.done, NextAfterID: page.AfterID}
 	now := r.engine.clock().UTC()
 	if !validAccountingTime(now) {
 		return report, fmt.Errorf("valid quota clock required")
 	}
 	report.Unknown = newUnknownExposure(now)
-	for _, record := range records {
+	report.Unknown.Unaudited = !open.audited
+	running := r.engine.runningReplicas(ctx, open.attempts)
+	var stale []openAttempt
+	for i := range open.attempts {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
+		attempt := &open.attempts[i]
 		report.Scanned++
-		report.NextAfterID = record.ID
-		var attempt attemptRecord
-		if err := DecodeStoreValue(record.Value, &attempt); err != nil {
+		report.NextAfterID = attempt.entry
+		switch {
+		case attempt.stale():
+			stale = append(stale, *attempt)
+		case attempt.err != nil:
 			report.Unknown.Unreadable++
-			recoveryFailure(&report, record.ID, err)
-			continue
-		}
-		if attempt.Demand.AttemptID != record.ID || attempt.Decision.TenantID != page.TenantID {
-			report.Unknown.Unreadable++
-			recoveryFailure(&report, record.ID, ErrConflict)
-			continue
-		}
-		if !r.recoverAttempt(ctx, page.TenantID, record, attempt, &report) && attempt.Decision.State == "unknown" {
-			report.Unknown.addAttempt(attempt)
+			recoveryFailure(&report, attempt.id, attempt.err)
+		default:
+			r.recoverAttempt(ctx, page.TenantID, attempt, running, &report)
 		}
 	}
-	return report, nil
+	return report, r.engine.relist(ctx, page.TenantID, stale)
 }
 
-// recoverAttempt processes one decoded attempt and reports whether this pass
-// settled it. An attempt that is not settled keeps its exposure.
-func (r *Recovery) recoverAttempt(ctx context.Context, tenant string, record Record, attempt attemptRecord, report *RecoveryReport) bool {
+// recoverAttempt moves one open attempt on if it can. An attempt that stays
+// unknown is counted with its exposure.
+func (r *Recovery) recoverAttempt(ctx context.Context, tenant string, attempt *openAttempt, running replicaSet, report *RecoveryReport) {
+	now := report.Unknown.AsOf
 	switch attempt.Decision.State {
-	case "settled", "aborted", "denied":
-		return false
 	case "admitted":
-		aborted, err := r.abortExpiredAdmission(ctx, tenant, record.ID)
-		if errors.Is(err, ErrInvalidTransition) || errors.Is(err, ErrDispatchClaimed) {
-			report.Pending++
-			return false
-		}
-		if err != nil {
-			recoveryFailure(report, record.ID, err)
-			return false
-		}
-		if aborted {
+		aborted, err := r.abortExpiredAdmission(ctx, tenant, attempt.id)
+		switch {
+		case errors.Is(err, ErrInvalidTransition), errors.Is(err, ErrDispatchClaimed):
+			report.Pending++ // dispatched in the meantime
+		case err != nil:
+			recoveryFailure(report, attempt.id, err)
+		case aborted:
 			report.Aborted++
-		} else {
+		default:
 			report.Pending++
 		}
-		return false
+		return
 	case "dispatching", "unknown":
 	default:
 		report.Unknown.Unreadable++
-		recoveryFailure(report, record.ID, ErrConflict)
-		return false
+		recoveryFailure(report, attempt.id, ErrConflict)
+		return
 	}
-	settledBy := func(ack UsageAcknowledgement, err error) bool {
-		if errors.Is(err, ErrRecoveryDeferred) {
+	settled := false
+	switch {
+	case attempt.evidence != nil:
+		// Accepted usage settles the attempt and nothing else may. RunOnce does
+		// that; doing it here too covers an event that is not on its list.
+		if now.Before(attempt.evidence.NextAttemptAt) {
 			report.Pending++
 			report.Deferred++
-			return false
+			break
 		}
-		if err != nil {
-			recoveryFailure(report, record.ID, err)
-			return false
-		}
-		if ack.Status == UsageSettled {
-			report.Settled++
-			return true
-		}
-		report.Pending++
-		return false
+		ack, err := r.engine.processTerminal(ctx, tenant, *attempt.evidence)
+		settled = report.settled(attempt.id, ack, err)
+	case r.resolver != nil && attempt.ProviderResource != "":
+		ack, err := r.resolveAttempt(ctx, tenant, attempt.id)
+		settled = report.settled(attempt.id, ack, err)
+	case attempt.Decision.State == "dispatching":
+		r.abandon(ctx, attempt, running, report)
+	default:
+		settled = r.expireUnknown(ctx, tenant, attempt, report)
 	}
-	// Prefer existing acknowledged evidence over another status lookup.
-	var canonical terminalAttemptRecord
-	err := r.engine.store.View(ctx, tenant, func(tx Tx) error { return tx.Get(terminalAttemptKind, record.ID, &canonical) })
-	if err == nil {
-		expected := terminalExpectation{attemptID: record.ID, digest: canonical.Digest}
-		return settledBy(r.engine.processTerminal(ctx, tenant, canonical.EventID, &expected))
+	if !settled && attempt.Decision.State == "unknown" {
+		report.Unknown.addAttempt(attempt.attemptRecord)
 	}
-	if !errors.Is(err, ErrNotFound) {
-		recoveryFailure(report, record.ID, err)
-		return false
-	}
-	if r.resolver == nil || attempt.ProviderResource == "" {
-		if settled, handled := r.maybeAutoReconcileUnknown(ctx, tenant, attempt, report); handled {
-			return settled
-		}
-		report.Pending++
-		return false
-	}
-	settled, err := r.resolveAttempt(ctx, tenant, record.ID)
-	ack := UsageAcknowledgement{}
-	if settled {
-		ack.Status = UsageSettled
-	}
-	return settledBy(ack, err)
 }
 
-func (r *Recovery) maybeAutoReconcileUnknown(ctx context.Context, tenant string, attempt attemptRecord, report *RecoveryReport) (bool, bool) {
-	if attempt.Decision.State != "unknown" || attempt.DispatchClaim.Fence == 0 {
-		return false, false
+// settled counts the outcome of a settlement and reports whether it happened.
+func (r *RecoveryReport) settled(attempt string, ack UsageAcknowledgement, err error) bool {
+	switch {
+	case errors.Is(err, ErrRecoveryDeferred):
+		r.Pending++
+		r.Deferred++
+	case err != nil:
+		recoveryFailure(r, attempt, err)
+	case ack.Status == UsageSettled:
+		r.Settled++
+		return true
+	default:
+		r.Pending++
 	}
-	if attempt.UnknownReason == "batch_results_pending" || attempt.UnknownReason == "model_version_mismatch" || attempt.UnknownReason == "model_version_changed" {
-		return false, false
+	return false
+}
+
+// abandon moves a dispatched attempt to unknown if nobody can report its outcome
+// any more: the replica that made the call is gone, or the time in which a proxy
+// may report has passed. The provider may still have done the work, so the hold
+// stays. A report that does arrive later replaces the assumed reason, or settles
+// the attempt.
+func (r *Recovery) abandon(ctx context.Context, attempt *openAttempt, running replicaSet, report *RecoveryReport) {
+	report.Pending++
+	now := report.Unknown.AsOf
+	var reason string
+	switch {
+	case attempt.DispatchedBy != "" && running.lost(attempt.DispatchedBy):
+		reason = unknownReplicaLost
+	case !attempt.ReportUntil.IsZero() && !now.Before(attempt.ReportUntil),
+		now.Sub(attempt.DispatchAt) >= abandonedAfter: // also without a dispatch time
+		reason = unknownAbandoned
+	default:
+		return
 	}
-	if r.clientDisconnectSettleAfter <= 0 && r.unknownAutoExpireAfter <= 0 {
-		return false, false
+	changed, err := r.engine.markUnknown(ctx, attempt.DispatchClaim, reason, PartialUsage{})
+	if errors.Is(err, ErrInvalidTransition) || (err == nil && !changed) {
+		return // it ended, or became unknown, in the meantime
 	}
-	now := r.engine.clock().UTC()
-	if !validAccountingTime(now) {
-		return false, false
+	if err != nil {
+		report.Pending--
+		recoveryFailure(report, attempt.id, err)
+		return
+	}
+	report.Abandoned++
+	attempt.Decision.State, attempt.UnknownAt, attempt.UnknownReason = "unknown", now, reason
+}
+
+// expireUnknown settles an attempt that has been unknown for as long as the
+// operator allows, with what is known about its consumption. It reports whether
+// the attempt is settled.
+func (r *Recovery) expireUnknown(ctx context.Context, tenant string, attempt *openAttempt, report *RecoveryReport) bool {
+	label := r.expired(attempt.attemptRecord, report.Unknown.AsOf)
+	if label == "" {
+		report.Pending++
+		return false
+	}
+	usage, basis := provisionalUsage(attempt.attemptRecord)
+	result, err := r.engine.settle(ctx, Settlement{
+		TenantID:           tenant,
+		AttemptID:          attempt.id,
+		EventID:            quotaHash(attempt.id, "auto-reconcile", label),
+		Claim:              attempt.DispatchClaim,
+		Usage:              usage,
+		ProviderResourceID: attempt.ProviderResource,
+		ModelVersion:       attempt.Demand.Target.ModelVersion,
+	}, settlementTerms{basis: basis})
+	if err != nil {
+		recoveryFailure(report, attempt.id, err)
+		return false
+	}
+	report.Settled++
+	if r.onAutoReconciled != nil && !result.repeated { // else another replica reports it
+		r.onAutoReconciled(ctx, label)
+	}
+	return true
+}
+
+// expired returns the configured rule that ends the wait for this attempt, or "".
+// A batch still waits for its results, and usage of a model that differs from the
+// admitted one has no known price: neither ends by age.
+func (r *Recovery) expired(attempt attemptRecord, now time.Time) string {
+	switch attempt.UnknownReason {
+	case UnknownAwaitingResults, UnknownModelMismatch, UnknownModelChanged:
+		return ""
 	}
 	since := attempt.UnknownAt
 	if since.IsZero() {
 		since = attempt.DispatchAt
 	}
-	if !validAccountingTime(since) {
-		return false, false
+	if attempt.DispatchClaim.Fence == 0 || !validAccountingTime(since) {
+		return ""
 	}
 	age := now.Sub(since)
-	reasonLabel := ""
 	switch {
-	case attempt.UnknownReason == "client_disconnected" && r.clientDisconnectSettleAfter > 0 && age >= r.clientDisconnectSettleAfter:
-		reasonLabel = "client_disconnected"
+	case attempt.UnknownReason == UnknownClientDisconnected && r.clientDisconnectSettleAfter > 0 && age >= r.clientDisconnectSettleAfter:
+		return "client_disconnected"
 	case r.unknownAutoExpireAfter > 0 && age >= r.unknownAutoExpireAfter:
-		reasonLabel = "unknown_expired"
-	default:
-		return false, false
+		return "unknown_expired"
 	}
-	usage := Vector{}
-	for meter := range attempt.Demand.Bounds {
-		if def, ok := attempt.Plan.Meters[meter]; ok && def.Unit == "money" {
-			continue
-		}
-		if v, ok := attempt.ObservedUsage[meter]; ok && v >= 0 {
-			usage[meter] = v
-		} else if meter == "requests" || (attempt.Plan.Meters[meter].Unit == "requests") {
-			usage[meter] = 1
-		} else {
-			usage[meter] = 0
-		}
-	}
-	settlement := Settlement{
-		TenantID:           tenant,
-		AttemptID:          attempt.Demand.AttemptID,
-		EventID:            quotaHash(attempt.Demand.AttemptID, "auto-reconcile", reasonLabel),
-		Claim:              attempt.DispatchClaim,
-		Usage:              usage,
-		ProviderResourceID: attempt.ProviderResource,
-		ModelVersion:       attempt.Demand.Target.ModelVersion,
-	}
-	if _, err := r.engine.Settle(ctx, settlement); err != nil {
-		recoveryFailure(report, attempt.Demand.AttemptID, err)
-		return false, true
-	}
-	report.Settled++
-	if r.onAutoReconciled != nil {
-		r.onAutoReconciled(ctx, reasonLabel)
-	}
-	return true, true
+	return ""
 }
 
 func (r *Recovery) abortExpiredAdmission(ctx context.Context, tenant, id string) (bool, error) {
@@ -673,7 +868,8 @@ func (r *Recovery) acquireAttempt(ctx context.Context, tenant, id string) (attem
 	}
 	var state attemptRecoveryRecord
 	var info AttemptInfo
-	err = r.engine.store.Update(ctx, tenant, func(tx Tx) error {
+	footprint := Footprint{Own: []Key{{Kind: attemptKind, ID: id}, {Kind: attemptRecoveryKind, ID: id}}}
+	err = updateKeys(ctx, r.engine.store, tenant, footprint, func(tx Tx) error {
 		state = attemptRecoveryRecord{}
 		info = AttemptInfo{}
 		var attempt attemptRecord
@@ -706,53 +902,55 @@ func (r *Recovery) acquireAttempt(ctx context.Context, tenant, id string) (attem
 		state.AttemptID = id
 		state.Generation++
 		state.Attempts++
-		state.LeaseOwner, state.LeaseUntil = owner, now.Add(terminalLease)
+		state.LeaseOwner, state.LeaseUntil = owner, now.Add(resolverLease)
 		if err := tx.Put(attemptRecoveryKind, id, state); err != nil {
 			return err
 		}
-		info = AttemptInfo{Demand: attempt.Demand, Plan: attempt.Plan, Decision: attempt.Decision, AdmittedAt: attempt.AdmittedAt, Claim: attempt.DispatchClaim, DispatchAt: attempt.DispatchAt, UnknownAt: attempt.UnknownAt, UnknownReason: attempt.UnknownReason, ObservedUsage: CloneVector(attempt.ObservedUsage), Actual: attempt.Actual, ProviderResource: attempt.ProviderResource, ConcurrencyReferences: attempt.ConcurrencyReferences}
+		info = attempt.info()
 		return nil
 	})
 	return state, info, err
 }
 
-func (r *Recovery) resolveAttempt(ctx context.Context, tenant, id string) (bool, error) {
-	state, info, err := r.acquireAttempt(ctx, tenant, id)
+// resolveAttempt asks the resolver once and books what it learned. The answer
+// counts only while this worker still owns the lease it took before asking.
+func (r *Recovery) resolveAttempt(ctx context.Context, tenant, id string) (UsageAcknowledgement, error) {
+	lease, info, err := r.acquireAttempt(ctx, tenant, id)
 	if err != nil {
-		return false, err
+		return UsageAcknowledgement{}, err
 	}
 	evidence, resolveErr := r.resolver.Resolve(ctx, info)
-	settled := false
+	var ack UsageAcknowledgement
 	if resolveErr == nil && evidence != nil {
 		if evidence.Settlement.TenantID != tenant || evidence.Settlement.AttemptID != id || evidence.Settlement.Claim != info.Claim || evidence.Settlement.ProviderResourceID != info.ProviderResource || evidence.ConfigurationDigest != info.Demand.Target.ConfigurationDigest {
 			resolveErr = ErrConflict
-		} else if _, resolveErr = r.engine.enqueueTerminal(ctx, *evidence, &state); errors.Is(resolveErr, ErrRecoveryLeaseLost) {
-			return false, resolveErr
-		} else if resolveErr == nil {
-			var ack UsageAcknowledgement
-			ack, resolveErr = r.engine.ProcessTerminal(ctx, tenant, evidence.Settlement.EventID)
-			settled = resolveErr == nil && ack.Status == UsageSettled
+		} else if ack, resolveErr = r.engine.completeTerminal(ctx, *evidence, &lease); errors.Is(resolveErr, ErrRecoveryLeaseLost) {
+			return ack, resolveErr
 		}
 	}
-	finished := r.engine.clock().UTC()
-	if !validAccountingTime(finished) {
-		return false, errors.Join(resolveErr, fmt.Errorf("valid quota clock required"))
+	code := ack.LastErrorCode
+	if resolveErr != nil {
+		code = settlementErrorCode(resolveErr)
 	}
-	writeErr := r.engine.store.Update(ctx, tenant, func(tx Tx) error {
-		current, err := state.ownedLease(tx, id)
+	return ack, errors.Join(resolveErr, r.releaseAttempt(ctx, tenant, lease, code))
+}
+
+func (r *Recovery) releaseAttempt(ctx context.Context, tenant string, lease attemptRecoveryRecord, code string) error {
+	now := r.engine.clock().UTC()
+	if !validAccountingTime(now) {
+		return fmt.Errorf("valid quota clock required")
+	}
+	footprint := Footprint{Own: []Key{{Kind: attemptRecoveryKind, ID: lease.AttemptID}}}
+	return updateKeys(ctx, r.engine.store, tenant, footprint, func(tx Tx) error {
+		current, err := lease.ownedLease(tx, lease.AttemptID)
 		if err != nil {
 			return err
 		}
 		current.LeaseOwner, current.LeaseUntil = "", time.Time{}
-		current.NextAttemptAt = finished.Add(terminalBackoff(current.Attempts))
-		if resolveErr != nil {
-			current.LastErrorCode = settlementErrorCode(resolveErr)
-		} else {
-			current.LastErrorCode = ""
-		}
-		return tx.Put(attemptRecoveryKind, id, current)
+		current.NextAttemptAt = now.Add(terminalBackoff(current.Attempts))
+		current.LastErrorCode = code
+		return tx.Put(attemptRecoveryKind, lease.AttemptID, current)
 	})
-	return settled, errors.Join(resolveErr, writeErr)
 }
 
 func randomRecoveryNonce() (string, error) {

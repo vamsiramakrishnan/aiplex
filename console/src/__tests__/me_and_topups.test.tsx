@@ -297,6 +297,23 @@ describe('Self-service /me budgets, usage & top-up workflow', () => {
     expect(within(tierUsageTable).getAllByText('unknown').length).toBeGreaterThanOrEqual(1)
   })
 
+  it('says which part of the spend is an estimate and that held figures can be incomplete', async () => {
+    const reported = routes['GET /api/v1/me/budgets']
+    mount(<Me />)
+    expect(await screen.findByText('1P Included Pool')).toBeInTheDocument()
+    expect(screen.queryByText(/estimated request/)).toBeNull()
+    expect(screen.queryByText(/Not every unresolved request/)).toBeNull()
+    cleanup()
+
+    routes['GET /api/v1/me/budgets'] = (url) => {
+      const body = reported(url).body as { budgets: object[] }
+      return { body: { ...body, unknown_incomplete: true, budgets: [{ ...body.budgets[0], estimated_requests: 3 }] } }
+    }
+    mount(<Me />)
+    expect(await screen.findByText('3 estimated requests')).toBeInTheDocument()
+    expect(screen.getByText(/Not every unresolved request could be read/)).toBeInTheDocument()
+  })
+
   it('keeps a deep-linked top-up closed when budget metadata is unavailable', async () => {
     const budgets = routes['GET /api/v1/me/budgets']
     routes['GET /api/v1/me/budgets'] = () => ({ status: 503, body: { code: 'BUDGETS_UNAVAILABLE' } })

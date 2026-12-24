@@ -58,7 +58,7 @@ The chart fails at render time instead of deploying something that breaks under 
 | `availability.unhealthyPodEvictionPolicy: AlwaysAllow` | A node drain can evict a crash-looping pod instead of blocking on the disruption budget. |
 | `rollout.maxSurge: 25%`, `minReadySeconds: 10` | Surge-only rollouts (`maxUnavailable: 0`) that move faster than one pod at a time. A new pod must stay ready for 10s before the rollout continues. |
 | `goMemLimit: 920MiB` with a 1Gi limit | A soft Go heap limit, about 90% of the container limit. Under memory pressure the garbage collector works harder instead of the kernel OOM-killing in-flight streams. |
-| `drainTimeout: 55s`, `preStopSeconds: 10`, `terminationGracePeriodSeconds: 75` | Long model streams get time to finish during rollouts. |
+| `drainTimeout: 55s`, `preStopSeconds: 10`, `terminationGracePeriodSeconds: 75` | Long model streams get time to finish during rollouts. The 10 seconds that remain are for [booking the calls that are cut off](production-qualification.md#graceful-shutdown-and-drain). |
 
 Probes apply in every profile. A startup probe on `/healthz` allows up to 120s, which covers migrations and the first store ping. Liveness (`/healthz`) checks only the process. Readiness (`/readyz`) flips to 503 when draining starts. Override any of them under `api.probes`.
 

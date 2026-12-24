@@ -42,27 +42,75 @@ route index per scheduler pool. Stream scratch storage belongs to a reader.
 Use the upstream duration and observed concurrency to measure total memory
 with representative frame sizes, slow readers and cancellations.
 
-For PostgreSQL, set `AIPLEX_TEST_POSTGRES_DSN` to a **disposable local**
-database. The test creates and drops a fresh schema. Two pools compete for
-one shared budget. Check admitted requests per second and exhausted retries
-together. Returning an error quickly can make time per attempt misleading.
+### Calls that share one budget
+
+A tenant-wide budget, or a tenant-wide limit on open calls, is one record that every
+call changes: before it is sent, and again when it is booked. On PostgreSQL the calls
+lock that record for the length of one commit. A replica puts the calls that wait for
+the same record into one transaction, at most 64 of them, so a higher rate means larger
+transactions and not a longer queue. What limits the rate is the time of a commit and
+the round trip to the database. The number of callers does not matter.
+
+Before a call is sent there are two transactions: one reserves the budget, one claims the
+right to send the call. They are apart on purpose. If a replica stops between them, the
+call was certainly not sent, and its reservation is released. After a single one nobody
+could tell, and the reservation would have to stay.
+
+`loadtest quota` measures this on your own database. It needs no API and no provider.
+It starts calls at a fixed average rate through several connection pools, one for each
+replica, in a schema that it removes afterwards. It fails if budget stays held or a
+booking is missing.
+
+```bash
+go build -o bin/loadtest ./tools/loadtest
+AIPLEX_LOADTEST_DATABASE_URL='postgres://...' bin/loadtest quota -rate 33 -duration 30s -replicas 4
+```
+
+Measured on 2026-12-24, 8 seconds per rate. All calls ran, and all were booked by the
+replica that sent them.
+
+| Calls per second | Added before the call (p50 / p95 / p99) | Booking after the call (p50 / p95 / p99) |
+| ---: | --- | --- |
+| 33 | 17 / 31 / 48 ms | 14 / 31 / 46 ms |
+| 100 | 43 / 84 / 103 ms | 38 / 75 / 95 ms |
+| 200 | 82 / 164 / 237 ms | 78 / 163 / 224 ms |
+
+For comparison, 2.2.0 under the same load. At 8 calls per second it ran all calls and
+added 68 / 346 / 438 ms. At 33 calls per second it ran 197 of 264 and added 3.6 / 7.7 /
+8.0 s; the worker had to book 49 of them, and 3 were never booked.
+
+The calls took 1.5 seconds on average. They came from 500 callers through four replicas
+and drew from one tenant budget, one budget per caller and one tenant-wide limit on open
+calls. PostgreSQL 16.16 ran on two cores of a 4-core container and the replicas on the
+other two. A proxy added 1 ms to every round trip, and every commit was delayed by 2 ms,
+because a local disk confirms a commit faster than a managed database does.
+
+A [fair scheduler](quotaplex-integration.md#membership-configuration-and-administration-mechanisms)
+carries much less, because every call of a pool also changes the queue of that pool. The
+same setup with `-scheduler`:
+
+| Calls per second | Calls that ran | Added before the call (p50 / p95 / p99) |
+| ---: | ---: | --- |
+| 4 | 32 of 32 | 71 / 256 / 285 ms |
+| 8 | 64 of 64 | 143 / 310 / 432 ms |
+| 16 | 103 of 128 | 1.2 / 3.2 / 3.7 s |
+
+The other 25 calls were refused with `QUOTA_BUSY`.
+
+These figures show how the added time grows with the rate. They are not a capacity claim
+for another database. In production, two [metrics](observability.md) show that the
+database does not keep up: `aiplex_quota_unavailable_errors_total` with the reason
+`serialization_conflict` counts the calls refused with `QUOTA_BUSY`, and
+`aiplex_quota_settlement_backlog` the bookings that wait.
+
+To compare two versions of the code, run the benchmark of two pools that compete for one
+budget. It needs `AIPLEX_TEST_POSTGRES_DSN`, the URL of a **disposable local** database.
+Check its admitted requests per second and its exhausted retries together: an error that
+is returned quickly makes the time per attempt look better.
 
 ```bash
 GOMAXPROCS=2 go test ./internal/registry/sqlstore -run '^TestPostgresQuotaSharedBudget$' -bench '^BenchmarkPostgresSharedQuotaAdmission$' -benchmem -benchtime=400x -count=3
 ```
-
-In six paired 400-attempt runs on local PostgreSQL 17.12 with eight workers,
-1,169 of 2,400 baseline attempts exhausted serialization retries. The
-revised runs had zero such failures. Median allocations fell from 1,042
-to 421 per attempt. Median wall time per attempt increased from 3.49 to
-5.54 ms as more callers waited and committed. Repeat with the deployment's
-own mix of budgets and contention.
-
-Overlapping admissions wait locally before opening a transaction. A waiter
-holds no other permits while blocked. Repeated multi-key contention falls
-back to the database. PostgreSQL remains authoritative across all replicas.
-Serializable retries can still exhaust. Measure queue time, p95 and p99,
-cancellations, pool saturation and the hottest shared budget before rollout.
 
 ## Enterprise acceptance
 
@@ -373,15 +421,26 @@ draining state rather than immediately aborting in-flight work:
    `AIPLEX_DRAIN_TIMEOUT` (default `25s`). Once in-flight attempts finish, the
    HTTP server shuts down cleanly and exits `0`.
 4. If the drain budget expires with attempts still open, the server logs the
-   remaining `open_attempts` count, forces close, and exits non-zero.
-5. A second `SIGTERM` or `SIGINT` during drain forces immediate close, logs
-   remaining `open_attempts`, and exits non-zero.
+   remaining `open_attempts` count and closes their connections. It waits up to
+   5 seconds until these calls have booked what they know. A call that was cut off
+   ends like one whose client left, as
+   [partial usage](quotaplex-core.md#partial-usage-and-provisional-settlement) with the
+   reason `client_disconnected`, not as an open attempt without an owner. Then the
+   server exits non-zero.
+5. A second `SIGTERM` or `SIGINT` during drain does the same at once.
 
 The Helm chart (`deploy/helm/aiplex/templates/api.yaml` and `values.yaml`) and
 raw Kubernetes manifest (`deploy/k8s/aiplex-api.yaml`) configure
 `AIPLEX_DRAIN_TIMEOUT=25s`, a 5-second native `lifecycle.preStop.sleep` pause
 (Kubernetes 1.29+, GA 1.30, requiring no shell in the distroless image), and
-`terminationGracePeriodSeconds: 45` (drain budget + `preStop` + margin).
+`terminationGracePeriodSeconds: 45`. Of these 45 seconds, 15 remain after the pause and
+the drain, for the calls that are cut off and for closing the modules.
+
+A stream that takes longer than the drain budget is cut off by every rollout. Set
+`AIPLEX_DRAIN_TIMEOUT` above your longest stream, and the termination grace period above
+the sum of pause, drain budget and 10 seconds. If a pod is killed before it could book
+its calls, another replica [marks them unknown](quotaplex-core.md#open-attempts-and-lost-replicas)
+about a minute later.
 
 Evidence: hermetic (`internal/apiserver/drain_test.go` and
 `tests/deploy_drain_test.go`). Not done: a live Kubernetes rolling update.

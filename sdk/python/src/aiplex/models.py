@@ -1782,6 +1782,8 @@ class BudgetStatus:
     #: Operator-only; None for a member. Never zero when not reported.
     unknown_cost_requests: int | None = None
     on_unknown_cost: str | None = None
+    #: Operator-only. Requests in ``spent`` that were settled with an estimate.
+    estimated_requests: int | None = None
     thresholds: list[int] = field(default_factory=list)
     threshold_events: list[dict[str, Any]] = field(default_factory=list)
     children: list[dict[str, Any]] = field(default_factory=list)
@@ -1834,6 +1836,7 @@ class BudgetStatus:
             precedence=_opt_int(d, "precedence"),
             unknown_cost_requests=_opt_int(d, "unknown_cost_requests"),
             on_unknown_cost=_opt_str(d, "on_unknown_cost"),
+            estimated_requests=_opt_int(d, "estimated_requests"),
             thresholds=_int_list(d, "thresholds"),
             threshold_events=dicts("threshold_events"),
             children=dicts("children"),

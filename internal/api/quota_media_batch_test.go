@@ -288,29 +288,29 @@ func TestManagedMessageBatchSettlesOnceFromResults(t *testing.T) {
 	}
 }
 
-// Block only the batch settlement worker's claim. Its evidence transaction
-// and the independent quota leases for the results requests can still commit.
-type blockedBatchWorker struct {
+// Refuse only the charge of the batch. Its evidence and the independent quota
+// leases for the results requests can still commit.
+type blockedBatchSettlement struct {
 	quotaplex.Store
 	eventID string
 }
 
-type blockedBatchWorkerTx struct {
+type blockedBatchSettlementTx struct {
 	quotaplex.Tx
 	eventID string
 }
 
-func (s blockedBatchWorker) Update(ctx context.Context, tenant string, fn func(quotaplex.Tx) error) error {
+func (s blockedBatchSettlement) Update(ctx context.Context, tenant string, fn func(quotaplex.Tx) error) error {
 	return s.Store.Update(ctx, tenant, func(tx quotaplex.Tx) error {
-		return fn(blockedBatchWorkerTx{tx, s.eventID})
+		return fn(blockedBatchSettlementTx{tx, s.eventID})
 	})
 }
 
-func (tx blockedBatchWorkerTx) Put(kind, id string, value any) error {
-	if kind == "terminal-work" && id == tx.eventID {
-		return fmt.Errorf("injected unavailable worker")
+func (tx blockedBatchSettlementTx) Create(kind, id string, value any) error {
+	if kind == "usage" && id == tx.eventID {
+		return fmt.Errorf("injected unavailable settlement")
 	}
-	return tx.Tx.Put(kind, id, value)
+	return tx.Tx.Create(kind, id, value)
 }
 
 func TestManagedMessageBatchWaitsForConfirmedSettlement(t *testing.T) {
@@ -322,7 +322,7 @@ func TestManagedMessageBatchWaitsForConfirmedSettlement(t *testing.T) {
 		t.Fatal(err)
 	}
 	normal := m.host.tenants["tenant"]
-	blocked, err := quotaplex.NewEngine(normal.policy, blockedBatchWorker{m.store, id}, m.host.clock)
+	blocked, err := quotaplex.NewEngine(normal.policy, blockedBatchSettlement{m.store, id}, m.host.clock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,10 +348,14 @@ func TestManagedMessageBatchWaitsForConfirmedSettlement(t *testing.T) {
 		}
 	}
 
-	// An independent worker settles after recovery. A later fetch can then
-	// complete the batch record without charging for the job again.
+	// An independent worker settles once the event is due again. A later fetch
+	// can then complete the batch record without charging for the job again.
 	m.host.tenants["tenant"] = normal
-	if ack, err = normal.engine.ProcessTerminal(ctx, "tenant", id); err != nil || ack.Status != quotaplex.UsageSettled {
+	worker, err := quotaplex.NewEngine(normal.policy, m.store, func() time.Time { return ack.NextAttemptAt })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ack, err = worker.ProcessTerminal(ctx, "tenant", id); err != nil || ack.Status != quotaplex.UsageSettled {
 		t.Fatalf("worker recovery: %+v %v", ack, err)
 	}
 	for range 2 {

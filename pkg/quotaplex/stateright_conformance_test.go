@@ -22,7 +22,8 @@ type staterightTraceStep struct {
 	ActualTokens            int64  `json:"actual_tokens,omitempty"`
 	ModelVersion            string `json:"model_version,omitempty"`
 	RequireModelVersion     bool   `json:"require_model_version,omitempty"`
-	SimulateAckCrash        bool   `json:"simulate_ack_crash,omitempty"`
+	SettlementFails         bool   `json:"settlement_fails,omitempty"`
+	LoseCommitReply         bool   `json:"lose_commit_reply,omitempty"`
 	AdvanceSeconds          int64  `json:"advance_seconds,omitempty"`
 	ExpectOK                bool   `json:"expect_ok"`
 	ExpectAllowed           bool   `json:"expect_allowed,omitempty"`
@@ -254,12 +255,11 @@ func TestQuotaPlexStaterightTraceConformance(t *testing.T) {
 		})
 	}
 
-	recordEnqueue := func(scenario, attempt, eventID string, tokens int64, modelVersion string) {
-		demand := engineFixtureDemand(now, attempt, 1)
-		ack, err := engine.EnqueueTerminal(ctx, TerminalEvidence{
+	evidenceOf := func(attempt, eventID string, tokens int64, modelVersion string) TerminalEvidence {
+		return TerminalEvidence{
 			Version:              Version,
 			ProducerID:           "host/native-v1",
-			ConfigurationDigest:  demand.Target.ConfigurationDigest,
+			ConfigurationDigest:  engineFixtureDemand(now, attempt, 1).Target.ConfigurationDigest,
 			ObservedModelVersion: modelVersion,
 			RequireModelVersion:  true,
 			Settlement: Settlement{
@@ -269,7 +269,64 @@ func TestQuotaPlexStaterightTraceConformance(t *testing.T) {
 				Claim:     claims[attempt],
 				Usage:     Vector{"requests": 1, "tokens": tokens},
 			},
+		}
+	}
+
+	recordComplete := func(scenario, attempt, eventID string, tokens int64, modelVersion string, settlementFails bool) {
+		if settlementFails {
+			store.after = false
+			store.failAt.Store(store.calls.Load() + 1)
+		}
+		ack, err := engine.CompleteTerminal(ctx, evidenceOf(attempt, eventID, tokens, modelVersion))
+		held, consumed, active, _ := snapshotMetrics("")
+		st, fence := attemptSnapshot(attempt)
+		steps = append(steps, staterightTraceStep{
+			Scenario:                scenario,
+			Op:                      "complete_terminal",
+			Attempt:                 attempt,
+			EventID:                 eventID,
+			ActualTokens:            tokens,
+			ModelVersion:            modelVersion,
+			RequireModelVersion:     true,
+			SettlementFails:         settlementFails,
+			ExpectOK:                err == nil,
+			ExpectErrorKind:         traceErrorKind(err),
+			ExpectState:             st,
+			ExpectFence:             fence,
+			ExpectOutboxStatus:      ack.Status,
+			ExpectBudgetHeld:        held,
+			ExpectBudgetConsumed:    consumed,
+			ExpectConcurrencyActive: active,
 		})
+	}
+
+	// A worker of release 2.2 leases an event, settles it and acknowledges that,
+	// each in a transaction of its own. This one stops before the last.
+	recordOlderWorker := func(scenario, attempt, eventID string, tokens int64, modelVersion string) {
+		leaseTerminal(t, store, eventID, now.Add(30*time.Second))
+		settlement := evidenceOf(attempt, eventID, tokens, modelVersion).Settlement
+		settlement.ModelVersion = modelVersion
+		_, err := engine.Settle(ctx, settlement)
+		held, consumed, active, _ := snapshotMetrics("")
+		st, fence := attemptSnapshot(attempt)
+		steps = append(steps, staterightTraceStep{
+			Scenario:                scenario,
+			Op:                      "older_worker_settles",
+			Attempt:                 attempt,
+			EventID:                 eventID,
+			ExpectOK:                err == nil,
+			ExpectErrorKind:         traceErrorKind(err),
+			ExpectState:             st,
+			ExpectFence:             fence,
+			ExpectOutboxStatus:      outboxStatus(eventID),
+			ExpectBudgetHeld:        held,
+			ExpectBudgetConsumed:    consumed,
+			ExpectConcurrencyActive: active,
+		})
+	}
+
+	recordEnqueue := func(scenario, attempt, eventID string, tokens int64, modelVersion string) {
+		ack, err := engine.EnqueueTerminal(ctx, evidenceOf(attempt, eventID, tokens, modelVersion))
 		held, consumed, active, _ := snapshotMetrics("")
 		st, fence := attemptSnapshot(attempt)
 		steps = append(steps, staterightTraceStep{
@@ -291,15 +348,12 @@ func TestQuotaPlexStaterightTraceConformance(t *testing.T) {
 		})
 	}
 
-	recordProcess := func(scenario, attempt, eventID string, crashAck bool) {
-		if crashAck {
-			store.failAt.Store(store.calls.Load() + 3) // lease acquire, settle, then fail ack write
+	recordProcess := func(scenario, attempt, eventID string, loseReply bool) {
+		if loseReply {
+			store.after = true
+			store.failAt.Store(store.calls.Load() + 1)
 		}
 		_, err := engine.ProcessTerminal(ctx, "tenant", eventID)
-		errKind := traceErrorKind(err)
-		if crashAck && err != nil {
-			errKind = "ack_lost"
-		}
 		held, consumed, active, _ := snapshotMetrics("")
 		st, fence := attemptSnapshot(attempt)
 		steps = append(steps, staterightTraceStep{
@@ -307,9 +361,9 @@ func TestQuotaPlexStaterightTraceConformance(t *testing.T) {
 			Op:                      "process_terminal",
 			Attempt:                 attempt,
 			EventID:                 eventID,
-			SimulateAckCrash:        crashAck,
+			LoseCommitReply:         loseReply,
 			ExpectOK:                err == nil,
-			ExpectErrorKind:         errKind,
+			ExpectErrorKind:         traceErrorKind(err),
 			ExpectState:             st,
 			ExpectFence:             fence,
 			ExpectOutboxStatus:      outboxStatus(eventID),
@@ -354,29 +408,58 @@ func TestQuotaPlexStaterightTraceConformance(t *testing.T) {
 		t.Fatalf("challenger should succeed after child settles: %+v", d)
 	}
 
-	// Scenario 2: Outbox ack crash recovery, lease deferral, and idempotent settlement.
-	const s2 = "outbox_crash_recovery"
+	// Scenario 2: A finished call settles in the transaction that accepts its
+	// evidence. If that fails, the evidence waits for the worker and holds stay.
+	const s2 = "completion"
 	resetHarness(s2)
 	recordAdmit(s2, "a1", "", 12)
 	recordClaim(s2, "a1")
 	recordClaim(s2, "a1") // duplicate claim must fail with ErrDispatchClaimed
-	recordEnqueue(s2, "a1", "evt-a1", 8, "resolved-v1")
-	recordProcess(s2, "a1", "evt-a1", true)  // Settle commits, ack write fails
-	recordProcess(s2, "a1", "evt-a1", false) // Live lease defers retry
-	recordAdvance(s2, 30)
-	recordProcess(s2, "a1", "evt-a1", false) // Retry converges cleanly with zero double charge
+	recordComplete(s2, "a1", "evt-a1", 8, "resolved-v1", false)
+	recordComplete(s2, "a1", "evt-a1", 8, "resolved-v1", false) // the same facts again
+	recordAdmit(s2, "a2", "", 10)
+	recordClaim(s2, "a2")
+	recordComplete(s2, "a2", "evt-a2", 5, "resolved-v1", true)
+	recordProcess(s2, "a2", "evt-a2", false) // not due yet
+	recordAdvance(s2, 1)
+	recordProcess(s2, "a2", "evt-a2", false)
 
-	// Scenario 3: Model version mismatch never settles and retains hold, plus abort path.
-	const s3 = "model_version_mismatch_and_abort"
+	// Scenario 3: The settlement commits but its reply is lost. The records tell.
+	const s3 = "lost_commit_reply"
 	resetHarness(s3)
-	recordAdmit(s3, "a2", "", 10)
-	recordClaim(s3, "a2")
-	recordEnqueue(s3, "a2", "evt-a2", 5, "wrong-v2")
-	recordProcess(s3, "a2", "evt-a2", false)
-	resetHarness(s3)
-	recordAdmit(s3, "a3", "", 10)
-	recordAbort(s3, "a3")
+	recordAdmit(s3, "a3", "", 12)
 	recordClaim(s3, "a3")
+	recordEnqueue(s3, "a3", "evt-a3", 8, "resolved-v1")
+	recordProcess(s3, "a3", "evt-a3", true)
+	recordProcess(s3, "a3", "evt-a3", false)
+
+	// Scenario 4: During a rolling upgrade, an older worker settles and stops
+	// before its acknowledgement. Its lease is respected, then taken over.
+	const s4 = "takeover_from_older_worker"
+	resetHarness(s4)
+	recordAdmit(s4, "a4", "", 12)
+	recordClaim(s4, "a4")
+	recordEnqueue(s4, "a4", "evt-a4", 8, "resolved-v1")
+	recordOlderWorker(s4, "a4", "evt-a4", 8, "resolved-v1")
+	recordProcess(s4, "a4", "evt-a4", false)
+	recordAdvance(s4, 30)
+	recordProcess(s4, "a4", "evt-a4", false)
+
+	// Scenario 5: Model version mismatch never settles and retains hold, plus abort path.
+	const s5 = "model_version_mismatch_and_abort"
+	resetHarness(s5)
+	recordAdmit(s5, "a5", "", 10)
+	recordClaim(s5, "a5")
+	recordEnqueue(s5, "a5", "evt-a5", 5, "wrong-v2")
+	recordProcess(s5, "a5", "evt-a5", false)
+	resetHarness(s5)
+	recordAdmit(s5, "a6", "", 10)
+	recordClaim(s5, "a6")
+	recordComplete(s5, "a6", "evt-a6", 5, "wrong-v2", false)
+	resetHarness(s5)
+	recordAdmit(s5, "a7", "", 10)
+	recordAbort(s5, "a7")
+	recordClaim(s5, "a7")
 
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

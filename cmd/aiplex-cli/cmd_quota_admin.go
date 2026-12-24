@@ -92,12 +92,12 @@ func printQuotaUnknown(cmd *cobra.Command, olderThan time.Duration, u quotaplex.
 	}
 	out := cmd.OutOrStdout()
 	count := fmt.Sprint(u.Attempts)
-	if truncated || u.Unreadable > 0 {
+	if truncated || u.Unreadable > 0 || u.Unaudited {
 		count = fmt.Sprintf("at least %d", u.Attempts)
 	}
 	fmt.Fprintf(out, "Unknown attempts dispatched at least %s ago: %s\n", olderThan, count)
 	switch {
-	case u.Attempts == 0 && u.Unreadable == 0 && !truncated:
+	case u.Attempts == 0 && u.Unreadable == 0 && !truncated && !u.Unaudited:
 		fmt.Fprintln(out, "Oldest:   none")
 	case ageKnown:
 		fmt.Fprintf(out, "Oldest:   %s (dispatched %s)\n", age.Round(time.Second), u.OldestDispatchAt.UTC().Format(time.RFC3339))
@@ -106,6 +106,9 @@ func printQuotaUnknown(cmd *cobra.Command, olderThan time.Duration, u quotaplex.
 	}
 	if u.UndatedAttempts > 0 {
 		fmt.Fprintf(out, "Undated:  %d attempt(s) without a valid dispatch time\n", u.UndatedAttempts)
+	}
+	if u.Unaudited {
+		fmt.Fprintln(out, "Unaudited: the first audit after an upgrade has not finished; attempts of the earlier release may be missing, so figures are lower bounds")
 	}
 	if u.Unreadable > 0 {
 		fmt.Fprintf(out, "Unreadable: %d attempt record(s) could not be read; figures are lower bounds\n", u.Unreadable)
@@ -157,15 +160,22 @@ func quotaAdminCommands() []*cobra.Command {
 	var after string
 	var limit int
 	var inventoryOlderThan time.Duration
-	inventory := &cobra.Command{Use: "inventory <kind>", Args: cobra.ExactArgs(1), Short: "Read a bounded quota administration page (kinds: budgets, loans, attempts, reconciliations, audit, terminal-work)", RunE: func(cmd *cobra.Command, args []string) error {
-		if cmd.Flags().Changed("older-than") {
+	var inventoryState string
+	inventory := &cobra.Command{Use: "inventory <kind>", Args: cobra.ExactArgs(1), Short: "Read a bounded quota administration page (kinds: budgets, loans, attempts, reconciliations, audit, terminal-work, terminal-pending)", RunE: func(cmd *cobra.Command, args []string) error {
+		if inventoryState != "" || cmd.Flags().Changed("older-than") {
 			if args[0] != "attempts" {
-				return usageError("--older-than applies only to the attempts inventory")
+				return usageError("--state and --older-than apply only to the attempts inventory")
 			}
 			if inventoryOlderThan < 0 {
 				return usageError("--older-than must not be negative")
 			}
-			v, err := newClient().GetQuotaUnknownAttempts(cmd.Context(), inventoryOlderThan, after, limit)
+			var v *quotaplex.AdministrationPage
+			var err error
+			if inventoryState == "" {
+				v, err = newClient().GetQuotaUnknownAttempts(cmd.Context(), inventoryOlderThan, after, limit)
+			} else {
+				v, err = newClient().GetQuotaOpenAttempts(cmd.Context(), inventoryState, inventoryOlderThan, after, limit)
+			}
 			if err == nil && !spStructured(cmd, v) {
 				// Quota commands print JSON by default.
 				enc := json.NewEncoder(cmd.OutOrStdout())
@@ -182,7 +192,8 @@ func quotaAdminCommands() []*cobra.Command {
 	}}
 	inventory.Flags().StringVar(&after, "after", "", "Continue strictly after this record ID")
 	inventory.Flags().IntVar(&limit, "limit", 20, "Page size, 1 to 64")
-	inventory.Flags().DurationVar(&inventoryOlderThan, "older-than", 0, "attempts only: list attempts in the unknown state dispatched at least this long ago (0s lists all of them)")
+	inventory.Flags().StringVar(&inventoryState, "state", "", "attempts only: list the open attempts in this state (admitted, dispatching or unknown)")
+	inventory.Flags().DurationVar(&inventoryOlderThan, "older-than", 0, "attempts only: list open attempts, unknown ones unless --state says otherwise, that are at least this old (0s lists all of them)")
 	var unknownOlderThan time.Duration
 	unknown := &cobra.Command{Use: "unknown", Args: cobra.NoArgs, Short: "Summarize attempts in the unknown state: count, oldest age and the exposure they hold", RunE: func(cmd *cobra.Command, _ []string) error {
 		if unknownOlderThan < 0 {

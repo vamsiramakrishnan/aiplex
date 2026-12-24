@@ -91,42 +91,44 @@ type MeActiveTopUp struct {
 
 // MeBudgetWindow summarizes headroom for one window of a multi-window personal budget.
 type MeBudgetWindow struct {
-	ID              string     `json:"id"`
-	Limit           *string    `json:"limit"`
-	Spent           *string    `json:"spent"`
-	Held            *string    `json:"held"`
-	UnknownHeld     *string    `json:"unknown_held,omitempty"`
-	UnknownAttempts int        `json:"unknown_attempts,omitempty"`
-	Remaining       *string    `json:"remaining"`
-	OverLimit       bool       `json:"over_limit,omitempty"`
-	WindowStart     *time.Time `json:"window_start,omitempty"`
-	WindowEnd       *time.Time `json:"window_end,omitempty"`
+	ID                string     `json:"id"`
+	Limit             *string    `json:"limit"`
+	Spent             *string    `json:"spent"`
+	Held              *string    `json:"held"`
+	UnknownHeld       *string    `json:"unknown_held,omitempty"`
+	UnknownAttempts   int        `json:"unknown_attempts,omitempty"`
+	EstimatedRequests int64      `json:"estimated_requests,omitempty"` // in Spent, but settled with an estimate
+	Remaining         *string    `json:"remaining"`
+	OverLimit         bool       `json:"over_limit,omitempty"`
+	WindowStart       *time.Time `json:"window_start,omitempty"`
+	WindowEnd         *time.Time `json:"window_end,omitempty"`
 }
 
 // MeBudget describes one effective direct budget for the caller.
 type MeBudget struct {
-	ID              string           `json:"id"`
-	DisplayName     string           `json:"display_name,omitempty"`
-	TierCategory    string           `json:"tier_category"`
-	Partition       string           `json:"partition,omitempty"`
-	ScopeKey        string           `json:"scope_key,omitempty"`
-	OverrideGroup   string           `json:"override_group,omitempty"`
-	Unit            string           `json:"unit"`
-	Currency        string           `json:"currency,omitempty"`
-	Counters        string           `json:"counters"`
-	Limit           *string          `json:"limit"`
-	Spent           *string          `json:"spent"`
-	Held            *string          `json:"held"`
-	UnknownHeld     *string          `json:"unknown_held,omitempty"`
-	UnknownAttempts int              `json:"unknown_attempts,omitempty"`
-	Remaining       *string          `json:"remaining"`
-	OverLimit       bool             `json:"over_limit,omitempty"`
-	WindowID        string           `json:"window_id,omitempty"`
-	WindowStart     *time.Time       `json:"window_start,omitempty"`
-	WindowEnd       *time.Time       `json:"window_end,omitempty"`
-	Windows         []MeBudgetWindow `json:"windows,omitempty"`
-	ActiveTopUps    []MeActiveTopUp  `json:"active_top_ups,omitempty"`
-	CanRequestTopUp bool             `json:"can_request_top_up"`
+	ID                string           `json:"id"`
+	DisplayName       string           `json:"display_name,omitempty"`
+	TierCategory      string           `json:"tier_category"`
+	Partition         string           `json:"partition,omitempty"`
+	ScopeKey          string           `json:"scope_key,omitempty"`
+	OverrideGroup     string           `json:"override_group,omitempty"`
+	Unit              string           `json:"unit"`
+	Currency          string           `json:"currency,omitempty"`
+	Counters          string           `json:"counters"`
+	Limit             *string          `json:"limit"`
+	Spent             *string          `json:"spent"`
+	Held              *string          `json:"held"`
+	UnknownHeld       *string          `json:"unknown_held,omitempty"`
+	UnknownAttempts   int              `json:"unknown_attempts,omitempty"`
+	EstimatedRequests int64            `json:"estimated_requests,omitempty"` // in Spent, but settled with an estimate
+	Remaining         *string          `json:"remaining"`
+	OverLimit         bool             `json:"over_limit,omitempty"`
+	WindowID          string           `json:"window_id,omitempty"`
+	WindowStart       *time.Time       `json:"window_start,omitempty"`
+	WindowEnd         *time.Time       `json:"window_end,omitempty"`
+	Windows           []MeBudgetWindow `json:"windows,omitempty"`
+	ActiveTopUps      []MeActiveTopUp  `json:"active_top_ups,omitempty"`
+	CanRequestTopUp   bool             `json:"can_request_top_up"`
 }
 
 // MeBudgetCategoryRollup rolls up caller headroom by tier category, unit, and currency.
@@ -151,6 +153,9 @@ type MeBudgetsResponse struct {
 	Summary          []MeBudgetCategoryRollup `json:"summary"`
 	SurveyQuestions  []TopUpSurveyQuestion    `json:"survey_questions,omitempty"`
 	TopUpURL         string                   `json:"top_up_url,omitempty"`
+	// UnknownIncomplete is set when UnknownHeld and UnknownAttempts are lower
+	// bounds because not every open request of the caller could be read.
+	UnknownIncomplete bool `json:"unknown_incomplete,omitempty"`
 }
 
 // MeUsageQuery filters GET /api/v1/me/usage.

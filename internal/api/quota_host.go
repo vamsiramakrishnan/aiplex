@@ -90,6 +90,15 @@ func WithQuotaAdmissionController(controller QuotaAdmissionController) QuotaHost
 	}
 }
 
+// WithQuotaReplica names this process in the attempts that it dispatches, by its ID
+// in the register of replicas.
+func WithQuotaReplica(id string) QuotaHostOption {
+	return func(h *QuotaHost) error {
+		h.replica = id
+		return nil
+	}
+}
+
 func WithQuotaAlertSink(sink alerts.EventSink) QuotaHostOption {
 	return func(h *QuotaHost) error {
 		h.alertSink = sink
@@ -152,6 +161,7 @@ type QuotaHost struct {
 	store                quotaplex.Store
 	configurationDigests map[string]string
 	alertSink            alerts.EventSink
+	replica              string
 	// budgets resolves a tenant's budget tree; nil means no tenant budgets.
 	budgets BudgetSource
 	// adjustments resolves per-principal / per-actor budget overrides and top-ups.

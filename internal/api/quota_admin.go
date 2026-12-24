@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -125,6 +126,11 @@ func quotaAdminError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, quotaplex.ErrTransactionLimit):
 		status = 413
 		code = "QUOTA_OPERATION_BOUND_EXCEEDED"
+	case errors.Is(err, quotaplex.ErrContention):
+		w.Header().Set("Retry-After", "1")
+		status = 503
+		code = "QUOTA_BUSY"
+		message = "quota records are busy; nothing was changed and the request can be repeated"
 	}
 	Error(w, r, status, code, message)
 }
@@ -205,17 +211,12 @@ func (h *ConnectedHandler) quotaInventory(w http.ResponseWriter, r *http.Request
 	}
 	query := r.URL.Query()
 	var out quotaplex.AdministrationPage
-	var err error
-	if values, filtered := query["older_than"]; filtered {
-		// Only attempts can be filtered by age; a malformed, negative or
-		// repeated duration is refused like a malformed limit.
-		olderThan, parseErr := time.ParseDuration(strings.TrimSpace(query.Get("older_than")))
-		if len(values) != 1 || parseErr != nil || olderThan < 0 || query.Get("kind") != "attempts" {
-			quotaAdminError(w, r, fmt.Errorf("older_than requires kind=attempts and one nonnegative duration"))
-			return
-		}
-		out, err = e.InventoryUnknown(r.Context(), tenant, olderThan, query.Get("after"), limit)
-	} else {
+	state, olderThan, filtered, err := openAttemptFilter(query)
+	switch {
+	case err != nil:
+	case filtered:
+		out, err = e.InventoryOpen(r.Context(), tenant, state, olderThan, query.Get("after"), limit)
+	default:
 		out, err = e.Inventory(r.Context(), tenant, query.Get("kind"), query.Get("after"), limit)
 	}
 	if err != nil {
@@ -223,6 +224,26 @@ func (h *ConnectedHandler) quotaInventory(w http.ResponseWriter, r *http.Request
 		return
 	}
 	JSON(w, 200, out)
+}
+
+// openAttemptFilter reads state and older_than, either of which selects open
+// attempts. The state is unknown if only an age is given.
+func openAttemptFilter(query url.Values) (state string, olderThan time.Duration, filtered bool, err error) {
+	states, ages := query["state"], query["older_than"]
+	if len(states)+len(ages) == 0 {
+		return "", 0, false, nil
+	}
+	if len(states) > 1 || len(ages) > 1 || query.Get("kind") != "attempts" {
+		return "", 0, true, fmt.Errorf("state and older_than require kind=attempts and one value each")
+	}
+	state = "unknown"
+	if len(states) == 1 {
+		state = states[0]
+	}
+	if len(ages) == 1 {
+		olderThan, err = time.ParseDuration(strings.TrimSpace(ages[0]))
+	}
+	return state, olderThan, true, err
 }
 func (h *ConnectedHandler) quotaBalance(w http.ResponseWriter, r *http.Request) {
 	e, tenant, _, ok := h.quotaAdministrator(w, r, "read", false)

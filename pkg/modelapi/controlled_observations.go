@@ -303,6 +303,7 @@ func (s *controlledSSEStream) handleFrame(raw []byte) (bool, error) {
 		return true, s.failStream(execution.Result{Err: err})
 	}
 	if len(payload.data) > 0 {
+		s.run.received(payload)
 		if done, err := s.handlePayload(payload, id); done {
 			return true, err
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,9 @@ func engineFixtureDemand(now time.Time, attempt string, tokens int64) Demand {
 
 func engineFixture(t *testing.T, policy Policy, clock func() time.Time, store Store) *Engine {
 	t.Helper()
+	if memory, ok := store.(*MemoryStore); ok {
+		store = strictly(memory)
+	}
 	compiled, err := Compile(policy)
 	if err != nil {
 		t.Fatal(err)
@@ -290,9 +294,36 @@ func TestEngineFractionalRateCreditHasNoRoundingLeak(t *testing.T) {
 	if got := engineAdmit(t, engine, engineFixtureDemand(base, "ready", 1)); !got.Allowed {
 		t.Fatal(got)
 	}
+	// Another replica's clock may be slightly behind: no time has passed.
 	now = base.Add(-time.Nanosecond)
+	if got := engineAdmit(t, engine, engineFixtureDemand(base, "clock-behind", 1)); got.Allowed || got.Reason != ReasonRateExhausted || got.RetryAfter != 333333334*time.Nanosecond {
+		t.Fatal("a slower clock changed the rate", got)
+	}
+	// A clock that was set back says nothing about the rate.
+	now = base.Add(-maxClockSkew)
 	if _, err := engine.Admit(context.Background(), engineFixtureDemand(base, "clock-regression", 1)); !errors.Is(err, ErrConflict) {
 		t.Fatal("backward time minted capacity", err)
+	}
+}
+
+func TestRateNeverGoesBackWithASlowerClock(t *testing.T) {
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := base
+	policy := engineFixturePolicy(base)
+	policy.Budgets, policy.Concurrency = nil, nil
+	policy.Rates[0].Rate, policy.Rates[0].Burst = 1, 2
+	engine := engineFixture(t, policy, func() time.Time { return now }, NewMemoryStore())
+	engineActivate(t, engine, "")
+	for i, at := range []time.Duration{0, -500 * time.Millisecond} {
+		now = base.Add(at)
+		if got := engineAdmit(t, engine, engineFixtureDemand(base, strconv.Itoa(i), 1)); !got.Allowed {
+			t.Fatal(at, got)
+		}
+	}
+	// Had the slower clock been stored, 1.4 s would have passed since then.
+	now = base.Add(900 * time.Millisecond)
+	if got := engineAdmit(t, engine, engineFixtureDemand(base, "early", 1)); got.Allowed || got.RetryAfter != 100*time.Millisecond {
+		t.Fatal("a slower clock minted capacity", got)
 	}
 }
 

@@ -920,7 +920,7 @@ func entryToRaw(entry memEntry) (json.RawMessage, error) {
 }
 
 func estimateAttemptSize(a attemptRecord) int {
-	return 512 + len(a.Plan.Budgets)*160 + len(a.Demand.Budgets)*160 + len(a.Demand.Principal.Membership.Groups)*48 + (len(a.Actual)+len(a.GrossActual))*32 + len(a.ConcurrencyReferences)*48
+	return 512 + len(a.Plan.Budgets)*160 + len(a.Demand.Budgets)*160 + len(a.Demand.Principal.Membership.Groups)*48 + (len(a.Actual)+len(a.GrossActual)+len(a.ObservedUsage)+len(a.EstimatedUsage)+len(a.UsageBasis))*32 + len(a.ConcurrencyReferences)*48
 }
 
 func estimateBudgetSize(b budgetRecord) int {
@@ -1019,6 +1019,11 @@ func cloneAttemptRecord(a attemptRecord) attemptRecord {
 	a.Plan = clonePlan(a.Plan)
 	a.AdmittedAt = cloneTime(a.AdmittedAt)
 	a.DispatchAt = cloneTime(a.DispatchAt)
+	a.ReportUntil = cloneTime(a.ReportUntil)
+	a.UnknownAt = cloneTime(a.UnknownAt)
+	a.ObservedUsage = maps.Clone(a.ObservedUsage)
+	a.EstimatedUsage = maps.Clone(a.EstimatedUsage)
+	a.UsageBasis = maps.Clone(a.UsageBasis)
 	a.Actual = maps.Clone(a.Actual)
 	a.GrossActual = maps.Clone(a.GrossActual)
 	a.ConcurrencyReferences = maps.Clone(a.ConcurrencyReferences)
@@ -1051,6 +1056,7 @@ func cloneLedgerEntry(l ledgerEntry) ledgerEntry {
 	l.At = cloneTime(l.At)
 	l.Budgets = slices.Clone(l.Budgets)
 	l.Usage = maps.Clone(l.Usage)
+	l.UsageBasis = maps.Clone(l.UsageBasis)
 	return l
 }
 

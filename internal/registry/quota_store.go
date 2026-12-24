@@ -67,7 +67,7 @@ func (s *firestoreQuotaStore) run(ctx context.Context, tenant string, readOnly b
 	if readOnly {
 		opts = append(opts, firestore.ReadOnly)
 	}
-	return s.client.RunTransaction(ctx, func(transactionCtx context.Context, native *firestore.Transaction) error {
+	err := s.client.RunTransaction(ctx, func(transactionCtx context.Context, native *firestore.Transaction) error {
 		// Every callback retry starts from clean staging/cache/limit state.
 		tx := &firestoreQuotaTx{ctx: transactionCtx, store: s, native: native, tenant: tenant, readOnly: readOnly, active: true, cache: map[quotaRecordKey]json.RawMessage{}, loaded: map[quotaRecordKey]bool{}, staged: map[quotaRecordKey]quotaWrite{}}
 		defer func() { tx.active = false }()
@@ -113,6 +113,10 @@ func (s *firestoreQuotaStore) run(ctx context.Context, tenant string, readOnly b
 		}
 		return nil
 	}, opts...)
+	if status.Code(err) == codes.Aborted {
+		return fmt.Errorf("%w: %w", quotaplex.ErrContention, err)
+	}
+	return err
 }
 
 type firestoreQuotaTx struct {

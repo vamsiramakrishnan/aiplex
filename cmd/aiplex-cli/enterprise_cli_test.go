@@ -13,7 +13,7 @@ import (
 func TestEnterpriseMeAndTopUpsCLI(t *testing.T) {
 	var calls []spCall
 	spServer(t, &calls, map[string]string{
-		"GET /api/v1/me/budgets":                                           `{"principal_id":"alice@example.com","as_of":"2026-12-11T00:00:00Z","budgets":[{"id":"eng-seat","tier_category":"standard","unit":"cost","currency":"USD","counters":"0/1","limit":"100.00","spent":"20.00","held":"0.00","remaining":"80.00","can_request_top_up":true}],"summary":[{"tier_category":"standard","unit":"cost","currency":"USD","budget_count":1,"limit":"100.00","spent":"20.00","held":"0.00","remaining":"80.00","has_unknown":false},{"tier_category":"payg","unit":"cost","currency":"USD","budget_count":2,"limit":null,"spent":"5.00","held":"0.00","remaining":null,"has_unknown":true}]}`,
+		"GET /api/v1/me/budgets":                                           `{"principal_id":"alice@example.com","as_of":"2026-12-11T00:00:00Z","budgets":[{"id":"eng-seat","tier_category":"standard","unit":"cost","currency":"USD","counters":"0/1","limit":"100.00","spent":"20.00","held":"0.00","remaining":"80.00","estimated_requests":3,"can_request_top_up":true}],"unknown_incomplete":true,"summary":[{"tier_category":"standard","unit":"cost","currency":"USD","budget_count":1,"limit":"100.00","spent":"20.00","held":"0.00","remaining":"80.00","has_unknown":false},{"tier_category":"payg","unit":"cost","currency":"USD","budget_count":2,"limit":null,"spent":"5.00","held":"0.00","remaining":null,"has_unknown":true}]}`,
 		"GET /api/v1/me/usage":                                             `{"principal_id":"alice@example.com","bucket":"day","by_model":[{"key":{"model_id":"claude-sonnet"},"requests":3,"tokens":{"total":1500},"cost":[{"currency":"USD","basis":"settled","amount":"50000","scale":6,"records":3}]}],"by_billing_tier":[],"by_workflow_loop":[],"by_window":[],"totals":{"key":{},"records":3,"requests":3,"errors":0,"denied":0,"unknown_status":0,"distinct_principals":1,"distinct_workforce_users":1,"distinct_actors":0,"tokens":{"total":1500},"tokens_unknown":{},"unknown_usage_records":0,"cost":[],"unknown_cost_records":0},"completeness":{"complete":true,"known_write_failures":0},"records_scanned":3,"truncated":false}`,
 		"POST /api/v1/me/top-up-requests":                                  `201:{"id":"tur_0123456789abcdef01234567","tenant_id":"t","budget_id":"eng-seat","scope_key":"principal:alice","principal_id":"alice@example.com","unit":"cost","requested_amount":"25.00","justification":"sprint","status":"pending","created_at":"2026-12-11T00:00:00Z","updated_at":"2026-12-11T00:00:00Z","expires_at":"2026-12-12T00:00:00Z"}`,
 		"GET /api/v1/me/top-up-requests":                                   `{"top_up_requests":[{"id":"tur_0123456789abcdef01234567","tenant_id":"t","budget_id":"eng-seat","scope_key":"principal:alice","principal_id":"alice@example.com","unit":"cost","requested_amount":"25.00","justification":"sprint","status":"pending","created_at":"2026-12-11T00:00:00Z","updated_at":"2026-12-11T00:00:00Z","expires_at":"2026-12-12T00:00:00Z"}]}`,
@@ -24,6 +24,9 @@ func TestEnterpriseMeAndTopUpsCLI(t *testing.T) {
 	out, err := runSP(t, "", meCmd(), "budgets")
 	if err != nil || !strings.Contains(out, "eng-seat") || !strings.Contains(out, "80.00") || !strings.Contains(out, "complete") || !strings.Contains(out, "partial (unknown)") {
 		t.Fatalf("me budgets failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "eng-seat: 3 request(s) ended without a usage report") || !strings.Contains(out, "lower bounds") {
+		t.Fatalf("estimates and incomplete figures are not named:\n%s", out)
 	}
 
 	calls = nil

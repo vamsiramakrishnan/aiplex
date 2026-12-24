@@ -443,7 +443,7 @@ If the reference does not resolve, the gateway answers `503` with the plain text
 `aiplex mcp connections test` (and `call`) show the server's text, then say the credential could not be obtained (a secret
 reference with no readable value, or an identity profile that could not produce a token) and where to look; the
 variable hint is printed only when the API URL is loopback. Other `503` answers (for example
-`TOOL_CONFIGURATION_UNAVAILABLE` or `QUOTA_UNAVAILABLE`) are shown with their own code and message and no credential hint.
+`TOOL_CONFIGURATION_UNAVAILABLE`, `QUOTA_UNAVAILABLE` or `QUOTA_BUSY`) are shown with their own code and message and no credential hint.
 The key is never in the message.
 
 ## Credentials in development mode

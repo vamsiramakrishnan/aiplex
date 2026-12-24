@@ -425,6 +425,63 @@ func TestDrainTimeoutExitsNonZeroAndLogsOpenAttempts(t *testing.T) {
 	<-heldDone
 }
 
+// A call that is cut off still has to book what it knows. The server waits for that,
+// also for a WebSocket session, whose connection it no longer controls.
+func TestCutOffCallsFinishTheirBooking(t *testing.T) {
+	for _, session := range []string{"stream", "websocket"} {
+		t.Run(session, func(t *testing.T) {
+			gate := api.NewDrainGate()
+			started, cut, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			app := &server{drain: gate, handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, end, ok := gate.Acquire(r.Context())
+				if !ok {
+					t.Error("refused")
+					return
+				}
+				defer end()
+				if session == "websocket" {
+					conn, _, err := http.NewResponseController(w).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+				}
+				close(started)
+				<-r.Context().Done()
+				close(cut)
+				<-release // the call is booked, and the database is slow
+			})}
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				done <- serveAndDrain(ctx, &config.Config{}, app, RunOptions{Listener: ln, DrainTimeout: 20 * time.Millisecond})
+			}()
+			go func() {
+				if resp, err := http.Get("http://" + ln.Addr().String()); err == nil {
+					resp.Body.Close()
+				}
+			}()
+			<-started
+			stop()
+			<-cut
+			select {
+			case err := <-done:
+				t.Fatal("the server has ended before the call was booked", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(release)
+			if err := <-done; !errors.Is(err, api.ErrDrainTimeout) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestDrainSecondSignalForcesImmediateClose(t *testing.T) {
 	h := startDrainHarness(t, 30*time.Second)
 	defer h.cleanup()

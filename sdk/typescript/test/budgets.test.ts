@@ -40,16 +40,18 @@ describe("budgets", () => {
   it("reads member and operator status views; operator fields are null, not zero", async () => {
     api.route("GET", "/api/v1/budgets/team/status", { json: MEMBER });
     api.route("GET", "/api/v1/budgets/org/status", {
-      json: { ...MEMBER, unknown_cost_requests: 3, children: [{ id: "c" }] },
+      json: { ...MEMBER, unknown_cost_requests: 3, estimated_requests: 2, children: [{ id: "c" }] },
     });
     const member = await client.getBudgetStatus("team");
     expect(member.spent).toBe("12.500000");
     expect(member.remaining).toBe("236.500000");
     expect(member.windowEnd).toBe("2026-12-01T00:00:00Z");
     expect(member.unknownCostRequests).toBeNull();
+    expect(member.estimatedRequests).toBeNull();
     expect(member.children).toEqual([]);
     const op = await client.getBudgetStatus("org");
     expect(op.unknownCostRequests).toBe(3);
+    expect(op.estimatedRequests).toBe(2);
     expect(op.children).toEqual([{ id: "c" }]);
     await expect(client.getBudgetStatus("")).rejects.toThrow();
   });

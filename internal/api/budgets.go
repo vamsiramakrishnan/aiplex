@@ -455,6 +455,7 @@ type BudgetStatus struct {
 	OverrideGroup           string                 `json:"override_group,omitempty"`
 	Precedence              int                    `json:"precedence,omitempty"`
 	UnknownCostRequests     *int64                 `json:"unknown_cost_requests,omitempty"`
+	EstimatedRequests       *int64                 `json:"estimated_requests,omitempty"` // in Spent, but settled with an estimate
 	OnUnknownCost           string                 `json:"on_unknown_cost,omitempty"`
 	Thresholds              []int                  `json:"thresholds,omitempty"`
 	ThresholdEvents         []BudgetThresholdEvent `json:"threshold_events,omitempty"`
@@ -628,12 +629,11 @@ func (h *ConnectedHandler) budgetStatusForModelImpl(ctx context.Context, tenant 
 	}
 	st.OverrideGroup = b.OverrideGroup
 	st.Precedence = b.Precedence
-	unknown := bal.UnknownCost
+	unknown, estimated := bal.UnknownCost, bal.Estimated
 	spendersWin := bal.Window
 	for _, wb := range bals[1:] {
-		if wb.UnknownCost > unknown {
-			unknown = wb.UnknownCost
-		}
+		unknown = max(unknown, wb.UnknownCost)
+		estimated = max(estimated, wb.Estimated)
 		if wb.Window.Start.Before(spendersWin.Start) {
 			spendersWin.Start = wb.Window.Start
 		}
@@ -645,6 +645,7 @@ func (h *ConnectedHandler) budgetStatusForModelImpl(ctx context.Context, tenant 
 		st.UnknownCostRequests = &unknown
 		st.OnUnknownCost = b.EffectiveOnUnknownCost()
 	}
+	st.EstimatedRequests = &estimated
 	st.Thresholds = b.EffectiveThresholds()
 	type crossedKey struct {
 		percent int

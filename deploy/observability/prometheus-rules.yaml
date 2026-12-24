@@ -53,7 +53,19 @@ spec:
             severity: warning
           annotations:
             summary: "QuotaPlex unknown-attempt metrics are absent while aiplex-api is up"
-            description: "aiplex-api is being scraped, but the aiplex_quota_unknown_* gauge family has been absent for 10m. Absent metrics mean unknown exposure, not zero; verify QuotaPlex recovery scans are completing."
+            description: "aiplex-api is being scraped, but the aiplex_quota_unknown_* gauge family has been absent for 10m. Absent metrics mean unknown exposure, not zero; verify QuotaPlex recovery scans are completing. After an upgrade from 2.2 they stay absent until every recorded attempt has been read once; the log line 'quota attempt audit is complete' ends that."
+
+        # Bookings normally follow a call at once. The second part covers a backlog whose age is unknown.
+        - alert: AIPlexQuotaSettlementBacklog
+          expr: |
+            aiplex_quota_settlement_oldest_age_seconds > 60
+            or (aiplex_quota_settlement_backlog > 0 unless aiplex_quota_settlement_oldest_age_seconds)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Usage of finished calls has waited more than 1m to be booked"
+            description: "The calls have ended but still hold their budget and concurrency permits, so new calls can be refused. Run `aiplex quota inventory terminal-pending` for the events and the reasons why some fail; if none does, check the load and latency of the database."
 
         - alert: AIPlexUnknownCostSpike
           expr: sum(increase(aiplex_usage_unknown_cost_total[15m])) > 25

@@ -150,4 +150,24 @@ func TestQuotaObservabilityCountersAndHealthGauges(t *testing.T) {
 	if lines := metricLines(text, "aiplex_quota_recovery_pending_failures"); len(lines) != 1 || !strings.HasSuffix(lines[0], " 1") {
 		t.Fatalf("recovery pending failures gauge: %v\n%s", lines, text)
 	}
+	// The names are those that deploy/observability/prometheus-rules.yaml uses.
+	const waiting, longest = "aiplex_quota_settlement_backlog ", "aiplex_quota_settlement_oldest_age_seconds "
+	for _, test := range []struct {
+		backlog              *QuotaBacklog
+		wantEvents, wantWait string
+	}{
+		{nil, "", ""}, // unknown is not zero
+		{&QuotaBacklog{OldestAgeKnown: true}, " 0", ""},
+		{&QuotaBacklog{Events: 4}, " 4", ""},
+		{&QuotaBacklog{Events: 4, OldestAge: 90 * time.Second, OldestAgeKnown: true}, " 4", " 90"},
+	} {
+		health.Backlog = test.backlog
+		text := prometheusText(t, tel)
+		for name, want := range map[string]string{waiting: test.wantEvents, longest: test.wantWait} {
+			lines := metricLines(text, name)
+			if (want == "" && len(lines) != 0) || (want != "" && (len(lines) != 1 || !strings.HasSuffix(lines[0], want))) {
+				t.Errorf("%+v: %s is %v, want %q", test.backlog, name, lines, want)
+			}
+		}
+	}
 }

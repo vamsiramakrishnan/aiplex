@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -136,6 +137,7 @@ type AtomicScheduler struct {
 	digest string
 	shape  string
 	shared ProtectedRate
+	turn   sync.Mutex // see Admit
 }
 
 func NewAtomicScheduler(engine *Engine, config SchedulerConfig) (*AtomicScheduler, error) {

@@ -24,7 +24,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // stable across runs.
 func quotaStoreDump(t *testing.T, store quotaplex.Store) []byte {
 	t.Helper()
-	kinds := []string{"attempt", "budget", "rate", "concurrency", "ledger", "usage", "terminal-evidence", "terminal-work", "terminal-attempt", "terminal-pending", "attempt-recovery", "quota-binding-quarantine", "quota-host-config", "policy", "policy-head", "lineage", "price-book"}
+	kinds := []string{"attempt", "budget", "rate", "concurrency", "ledger", "usage", "terminal-evidence", "terminal-work", "terminal-attempt", "terminal-pending", "attempt-open", "attempt-recovery", "quota-binding-quarantine", "quota-host-config", "policy", "policy-head", "lineage", "price-book"}
 	out := map[string][]quotaplex.Record{}
 	err := store.View(context.Background(), "tenant", func(tx quotaplex.Tx) error {
 		for _, kind := range kinds {

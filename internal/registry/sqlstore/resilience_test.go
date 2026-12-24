@@ -25,8 +25,8 @@ func TestPostgresResilience(t *testing.T) {
 	qualifyQuotaRecovery(t, DialectPostgres, postgresTestDSN(t))
 }
 
-// Two independent pools, one budget. An accepted provider result must survive
-// loss of its acknowledgement, including a complete restart of both pools.
+// Two independent pools, one budget. An accepted provider result must survive a
+// failed settlement and a complete restart of both pools.
 func qualifyQuotaRecovery(t *testing.T, dialect Dialect, dsn string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -115,8 +115,8 @@ func qualifyQuotaRecovery(t *testing.T, dialect Dialect, dsn string) {
 	}
 	checkBalance(second, 0)
 
-	// Reject the last write *after* the ledger transaction commits. A failed
-	// update must also roll back the removal of the terminal-pending marker.
+	// Refuse only the acknowledgement. The charge, the release of the hold and
+	// the removal from the pending list must all roll back with it.
 	block := `CREATE TRIGGER fail_ack BEFORE UPDATE ON quota_records
 		WHEN NEW.kind='terminal-work' AND json_extract(NEW.value_json, '$.ack.status')='settled'
 		BEGIN SELECT RAISE(ABORT, 'fail_ack'); END`
@@ -132,7 +132,7 @@ func qualifyQuotaRecovery(t *testing.T, dialect Dialect, dsn string) {
 	if _, err := second.ProcessTerminal(ctx, "tenant", event); err == nil || !strings.Contains(err.Error(), "fail_ack") {
 		t.Fatalf("missing injected acknowledgement error: %v", err)
 	}
-	checkBalance(first, 1)
+	checkBalance(first, 0)
 	if _, err := a.db.ExecContext(ctx, unblock); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func qualifyQuotaRecovery(t *testing.T, dialect Dialect, dsn string) {
 
 	_, restarted := open()
 	if _, err := restarted.ProcessTerminal(ctx, "tenant", event); !errors.Is(err, quotaplex.ErrRecoveryDeferred) {
-		t.Fatalf("active lease ignored: %v", err)
+		t.Fatalf("delay before the next attempt ignored: %v", err)
 	}
 	now = now.Add(time.Minute)
 	worker, err := quotaplex.NewRecovery(restarted, nil)
@@ -164,7 +164,7 @@ func qualifyQuotaRecovery(t *testing.T, dialect Dialect, dsn string) {
 			t.Fatalf("dispatch replay %s: %v", id, err)
 		}
 	}
-	t.Log("24 attempts, 10 grants, 14 budget denials, 1 interrupted acknowledgement, 10 settled, no duplicate dispatch")
+	t.Log("24 attempts, 10 grants, 14 budget denials, 1 interrupted settlement, 10 settled, no duplicate dispatch")
 }
 
 func TestSQLiteResilienceCancelBehindWriter(t *testing.T) {

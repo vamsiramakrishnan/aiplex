@@ -59,11 +59,15 @@ const SPECS: Record<string, { columns: Field[]; detail: Field[] }> = {
   },
   attempts: {
     columns: [f('Resource', 'demand.target.resource_id'), f('Operation', 'demand.target.operation'), f('State', 'decision.state'), f('Dispatched', 'dispatch_at', 'time'), f('Admitted', 'admitted_at', 'time')],
-    detail: [f('Resource', 'demand.target.resource_id'), f('Operation', 'demand.target.operation'), f('Access point', 'demand.target.access_point_id'), f('State', 'decision.state'), f('Reason', 'decision.reason'), f('Payer', 'decision.payer_id'), f('Admitted', 'admitted_at', 'time'), f('Dispatched', 'dispatch_at', 'time'), f('Principal', 'demand.principal.id', 'id'), f('Request', 'demand.context.request_id')],
+    detail: [f('Resource', 'demand.target.resource_id'), f('Operation', 'demand.target.operation'), f('Access point', 'demand.target.access_point_id'), f('State', 'decision.state'), f('Reason', 'decision.reason'), f('Unknown because', 'unknown_reason'), f('Payer', 'decision.payer_id'), f('Admitted', 'admitted_at', 'time'), f('Dispatched', 'dispatch_at', 'time'), f('Dispatched by', 'dispatched_by'), f('Principal', 'demand.principal.id', 'id'), f('Request', 'demand.context.request_id')],
   },
   'terminal-work': {
     columns: [f('Attempt', 'ack.attempt_id', 'id'), f('Status', 'ack.status'), f('Last error', 'ack.last_error_code'), f('Tries', 'ack.attempts', 'count'), f('Settled', 'ack.settled_at', 'time')],
     detail: [f('Attempt', 'ack.attempt_id', 'id'), f('Status', 'ack.status'), f('Last error', 'ack.last_error_code'), f('Reason', 'ack.decision.reason'), f('Tries', 'ack.attempts', 'count'), f('Accepted', 'ack.accepted_at', 'time'), f('Settled', 'ack.settled_at', 'time'), f('Next try', 'ack.next_attempt_at', 'time'), f('Payer', 'ack.decision.payer_id')],
+  },
+  'terminal-pending': {
+    columns: [f('Attempt', 'attempt_id', 'id'), f('Last error', 'last_error_code'), f('Accepted', 'accepted_at', 'time'), f('Next try', 'next_attempt_at', 'time')],
+    detail: [f('Attempt', 'attempt_id', 'id'), f('Last error', 'last_error_code'), f('Accepted', 'accepted_at', 'time'), f('Next try', 'next_attempt_at', 'time'), f('Digest', 'digest', 'id')],
   },
   reconciliations: {
     columns: [f('Attempt', 'attempt_id', 'id'), f('Reason', 'reason'), f('Expires', 'expires_at', 'time'), f('Independent approval', 'independent_approval', 'yes-no')],
@@ -93,14 +97,19 @@ function RecordDetails({ opened, meters }: { opened: Opened; meters: Meters }) {
     <details><summary className="cursor-pointer text-sm text-fg">Raw record</summary><div className="mt-2">{raw}</div></details>
   </div>
 }
-const KINDS = ['budgets', 'loans', 'attempts', 'terminal-work', 'reconciliations', 'schedulers', 'scheduled-jobs', 'audit']
-const KIND_LABEL: Record<string, string> = { budgets: 'Budgets', loans: 'Loans', attempts: 'Attempts', 'terminal-work': 'Terminal work', reconciliations: 'Reconciliations', schedulers: 'Schedulers', 'scheduled-jobs': 'Scheduled jobs', audit: 'Audit' }
-const OLDER_THAN_OPTIONS: { value: string; label: string }[] = [
-  { value: '', label: 'All attempts' },
-  { value: '0s', label: 'All unknown attempts' },
-  { value: '5m', label: 'Unknown > 5m' },
-  { value: '1h', label: 'Unknown > 1h' },
-  { value: '24h', label: 'Unknown > 24h' },
+const KINDS = ['budgets', 'loans', 'attempts', 'terminal-pending', 'terminal-work', 'reconciliations', 'schedulers', 'scheduled-jobs', 'audit']
+const KIND_LABEL: Record<string, string> = { budgets: 'Budgets', loans: 'Loans', attempts: 'Attempts', 'terminal-pending': 'Waiting settlements', 'terminal-work': 'All settlements', reconciliations: 'Reconciliations', schedulers: 'Schedulers', 'scheduled-jobs': 'Scheduled jobs', audit: 'Audit' }
+const ATTEMPT_STATES: { value: string; label: string }[] = [
+  { value: '', label: 'All, finished included' },
+  { value: 'admitted', label: 'Admitted' },
+  { value: 'dispatching', label: 'Dispatching' },
+  { value: 'unknown', label: 'Unknown' },
+]
+const AGES: { value: string; label: string }[] = [
+  { value: '0s', label: 'Any age' },
+  { value: '5m', label: 'Over 5 minutes' },
+  { value: '1h', label: 'Over 1 hour' },
+  { value: '24h', label: 'Over 24 hours' },
 ]
 const BUSY = 'Another operation is in progress.'
 const NO_POLICY = 'The active policy has not loaded.'
@@ -113,7 +122,8 @@ export default function QuotaPlex() {
   const [policy, setPolicy] = useState<api.QuotaPolicy | null>(null)
   const meters = metersOf(policy)
   const [kind, setKind] = useState('budgets')
-  const [olderThan, setOlderThan] = useState('')
+  const [attemptState, setAttemptState] = useState('')
+  const [olderThan, setOlderThan] = useState('0s')
   const [page, setPage] = useState<api.Inventory | null>(null)
   // The cursors of the pages visited, so the list can go back: the last one is the page shown.
   const [afters, setAfters] = useState<string[]>([''])
@@ -148,15 +158,15 @@ export default function QuotaPlex() {
     if (!canRead) return
     let active = true
     setPage(null); setLoadError(null)
-    const invReq = kind === 'attempts' && olderThan
-      ? api.quotaInventory(kind, after, olderThan)
+    const invReq = kind === 'attempts' && attemptState
+      ? api.quotaInventory(kind, after, { state: attemptState, olderThan })
       : api.quotaInventory(kind, after)
     Promise.all([api.quotaPolicy(), invReq]).then(([p, rows]) => {
       if (!active) return
       setPolicy(p); setPage(rows); setLoadError(null)
     }).catch(e => { if (active) setLoadError(String(e instanceof Error ? e.message : e)) })
     return () => { active = false }
-  }, [canRead, kind, after, olderThan, revision])
+  }, [canRead, kind, after, attemptState, olderThan, revision])
   const operationOwner = JSON.stringify([user?.sub, user?.actor_id, policy?.policy.tenant_id])
   useEffect(() => { try { setOperationNonce(sessionStorage.getItem(`aiplex-quota-nonce:${operationOwner}`) ?? 'initial') } catch { setError('Browser operation storage is unavailable. Use the CLI for quota changes.') } }, [operationOwner])
   const operationScope = JSON.stringify([operationOwner, operationNonce])
@@ -193,11 +203,13 @@ export default function QuotaPlex() {
     {canRead && <Section title="Records" description="Inspect what QuotaPlex holds for your tenant, one page at a time.">
       <div className="flex flex-wrap items-end gap-3">
         <Field label="Inventory" className="w-56">{c => <select {...c} className={selectClass} value={kind} onChange={e => { setKind(e.target.value); setAfters(['']) }}>{KINDS.map(k => <option key={k} value={k}>{KIND_LABEL[k] ?? k}</option>)}</select>}</Field>
-        {kind === 'attempts' && <Field label="Unknown age filter" className="w-52">{c => <select {...c} className={selectClass} value={olderThan} onChange={e => { setOlderThan(e.target.value); setAfters(['']) }}>{OLDER_THAN_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>}</Field>}
+        {kind === 'attempts' && <Field label="State" className="w-52">{c => <select {...c} className={selectClass} value={attemptState} onChange={e => { setAttemptState(e.target.value); setAfters(['']) }}>{ATTEMPT_STATES.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>}</Field>}
+        {kind === 'attempts' && attemptState && <Field label="Age" className="w-44">{c => <select {...c} className={selectClass} value={olderThan} onChange={e => { setOlderThan(e.target.value); setAfters(['']) }}>{AGES.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>}</Field>}
         <ReloadButton onClick={() => setRevision(v => v + 1)} fetching={busy} />
       </div>
       {!page ? (loadError !== null ? <LoadError what="quota inventory" error={loadError} onRetry={() => setRevision(v => v + 1)} /> : <Loading label="Loading quota inventory" />) : <>
         <p className="text-xs text-muted">As of <Time value={page.as_of} /></p>
+        {page.unaudited && <Notice tone="unknown">The first audit after an upgrade has not finished. Attempts that the earlier release left open may be missing here.</Notice>}
         {page.records.length === 0 ? <EmptyState>{!page.done ? 'No records on this page; choose Next to see more.' : afters.length > 1 ? 'No more records.' : 'No records of this kind.'}</EmptyState> : <Table caption="Quota records">
           <thead><tr><Th>Record</Th>{SPECS[kind]?.columns.map(c => <Th key={c.label} align={isNumeric(c) ? 'right' : undefined}>{c.label}</Th>)}</tr></thead>
           <tbody>{page.records.map(record => <tr key={record.id}>
@@ -250,7 +262,7 @@ export default function QuotaPlex() {
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Attempt">{c => <input {...c} className={inputClass} value={attemptID} onChange={e => setAttemptID(e.target.value)} />}</Field>
           <Field label="Evidence reference">{c => <input {...c} className={inputClass} value={evidence} onChange={e => setEvidence(e.target.value)} />}</Field>
-          <Field label="Observed model version">{c => <input {...c} className={inputClass} value={version} onChange={e => setVersion(e.target.value)} />}</Field>
+          <Field label="Admitted model version" hint="The version the call was admitted for, also if another one answered.">{c => <input {...c} className={inputClass} value={version} onChange={e => setVersion(e.target.value)} />}</Field>
           <Field label="Provider resource ID">{c => <input {...c} className={inputClass} value={resourceID} onChange={e => setResourceID(e.target.value)} />}</Field>
           <Field label="Plan expiry">{c => <input {...c} className={inputClass} type="datetime-local" value={expires} onChange={e => setExpires(e.target.value)} />}</Field>
           <Field label="Reason">{c => <input {...c} className={inputClass} value={reason} onChange={e => setReason(e.target.value)} />}</Field>

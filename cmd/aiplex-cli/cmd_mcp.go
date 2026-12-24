@@ -842,7 +842,7 @@ func explainGateway503(what, id string, apiErr *aiplex.Error) error {
 // this CLI does not know included, may follow a dispatch.
 func refusedBeforeToolDispatch(code string) bool {
 	switch code {
-	case "TOOL_CONFIGURATION_UNAVAILABLE", "TOOL_EXECUTION_UNAVAILABLE", "HOOK_POLICY_UNAVAILABLE", "QUOTA_UNAVAILABLE":
+	case "TOOL_CONFIGURATION_UNAVAILABLE", "TOOL_EXECUTION_UNAVAILABLE", "HOOK_POLICY_UNAVAILABLE", "QUOTA_UNAVAILABLE", "QUOTA_BUSY":
 		return true
 	}
 	return false

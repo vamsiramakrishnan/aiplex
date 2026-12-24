@@ -3,6 +3,7 @@ package quotaplex
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -61,6 +62,18 @@ func TestTerminalEvidenceAcknowledgementIsDurableBeforeSettlement(t *testing.T) 
 	store := &terminalFailStore{Store: NewMemoryStore()}
 	engine := engineFixture(t, engineFixturePolicy(now), func() time.Time { return now }, store)
 	engineActivate(t, engine, "")
+	waiting := func() string {
+		t.Helper()
+		page, err := engine.Inventory(ctx, "tenant", "terminal-pending", "", 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var events []string
+		for _, record := range page.Records {
+			events = append(events, record.ID+" "+string(record.Value))
+		}
+		return strings.Join(events, "\n")
+	}
 	evidence := terminalEvidenceFixture(t, engine, now, "attempt", "event", 7)
 	ack, err := engine.EnqueueTerminal(ctx, evidence)
 	if err != nil || ack.Status != UsagePending || ack.AcceptedAt != now {
@@ -68,10 +81,13 @@ func TestTerminalEvidenceAcknowledgementIsDurableBeforeSettlement(t *testing.T) 
 	}
 	// Caller mutation cannot change the acknowledged immutable facts.
 	evidence.Settlement.Usage["tokens"] = 999
-	store.failAt.Store(store.calls.Load() + 2) // lease succeeds, settlement fails
+	store.failAt.Store(store.calls.Load() + 1) // the settlement fails, recording that succeeds
 	ack, err = engine.ProcessTerminal(ctx, "tenant", "event")
 	if err == nil || ack.Status != UsagePending || ack.LastErrorCode != "settlement_unavailable" || ack.Attempts != 1 {
 		t.Fatal(ack, err)
+	}
+	if got := waiting(); !strings.HasPrefix(got, "event ") || !strings.Contains(got, `"attempt_id":"attempt"`) || !strings.Contains(got, `"last_error_code":"settlement_unavailable"`) {
+		t.Fatal("operators cannot see what waits:", got)
 	}
 	info, err := engine.GetAttempt(ctx, "tenant", "attempt")
 	if err != nil || info.Decision.State != "dispatching" {
@@ -99,6 +115,9 @@ func TestTerminalEvidenceAcknowledgementIsDurableBeforeSettlement(t *testing.T) 
 	info, err = restarted.GetAttempt(ctx, "tenant", "attempt")
 	if err != nil || info.Actual["tokens"] != 7 || info.Actual["usd"] != 11 {
 		t.Fatal(info, err)
+	}
+	if got := waiting(); got != "" {
+		t.Fatal("a settled event is still listed:", got)
 	}
 	if report, err = worker.RunOnce(ctx, RecoveryPage{TenantID: "tenant", Limit: 16}); err != nil || report.Scanned != 0 {
 		t.Fatal("settled history stayed on active queue", report, err)
@@ -179,37 +198,12 @@ func TestTerminalEvidenceCommitAmbiguityAndCancelledClient(t *testing.T) {
 	}
 }
 
-func TestTerminalSettlementAfterWorkerAckFailureIsNotChargedTwice(t *testing.T) {
-	ctx := context.Background()
-	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	store := &terminalFailStore{Store: NewMemoryStore()}
-	engine := engineFixture(t, engineFixturePolicy(now), func() time.Time { return now }, store)
-	engineActivate(t, engine, "")
-	evidence := terminalEvidenceFixture(t, engine, now, "attempt", "event", 4)
-	if _, err := engine.EnqueueTerminal(ctx, evidence); err != nil {
-		t.Fatal(err)
-	}
-	store.failAt.Store(store.calls.Load() + 3) // acquire, settle, then lost worker ack
-	if _, err := engine.ProcessTerminal(ctx, "tenant", "event"); err == nil {
-		t.Fatal("expected worker acknowledgement failure")
-	}
-	info, err := engine.GetAttempt(ctx, "tenant", "attempt")
-	if err != nil || info.Decision.State != "settled" {
-		t.Fatal(info, err)
-	}
-	if _, err = engine.ProcessTerminal(ctx, "tenant", "event"); !errors.Is(err, ErrRecoveryDeferred) {
-		t.Fatal("live worker lease ignored", err)
-	}
-	now = now.Add(terminalLease)
-	if ack, err := engine.ProcessTerminal(ctx, "tenant", "event"); err != nil || ack.Status != UsageSettled {
-		t.Fatal(ack, err)
-	}
-	info, err = engine.GetAttempt(ctx, "tenant", "attempt")
-	if err != nil || info.Actual["tokens"] != 4 {
-		t.Fatal(info, err)
-	}
-	var consumes int
-	if err = store.View(ctx, "tenant", func(tx Tx) error {
+// consumptions counts how often the ledger consumed usage.
+func consumptions(t *testing.T, store Store) int {
+	t.Helper()
+	count := 0
+	if err := store.View(t.Context(), "tenant", func(tx Tx) error {
+		count = 0
 		entries, err := tx.List(ledgerKind)
 		if err != nil {
 			return err
@@ -220,12 +214,172 @@ func TestTerminalSettlementAfterWorkerAckFailureIsNotChargedTwice(t *testing.T) 
 				return err
 			}
 			if ledger.Action == "consume" {
-				consumes++
+				count++
 			}
 		}
 		return nil
-	}); err != nil || consumes != 1 {
-		t.Fatal(consumes, err)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func TestCompleteTerminalSettlesInOneTransaction(t *testing.T) {
+	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+	store := &terminalFailStore{Store: NewMemoryStore()}
+	engine := engineFixture(t, engineFixturePolicy(now), func() time.Time { return now }, store)
+	engineActivate(t, engine, "")
+	evidence := terminalEvidenceFixture(t, engine, now, "attempt", "event", 7)
+	before := store.calls.Load()
+	ack, err := engine.CompleteTerminal(t.Context(), evidence)
+	if err != nil || ack.Status != UsageSettled || ack.Decision == nil || ack.Attempts != 1 || !ack.AcceptedAt.Equal(now) || !ack.SettledAt.Equal(now) {
+		t.Fatalf("%+v %v", ack, err)
+	}
+	if calls := store.calls.Load() - before; calls != 1 {
+		t.Fatalf("completion took %d transactions", calls)
+	}
+	info, err := engine.GetAttempt(t.Context(), "tenant", "attempt")
+	if err != nil || info.Decision.State != "settled" || info.Actual["tokens"] != 7 {
+		t.Fatal(info, err)
+	}
+	if balance, err := engine.BudgetBalance(t.Context(), "tenant", terminalTokenKey(t, info)); err != nil || balance.Held != 0 || balance.Consumed != 7 {
+		t.Fatal(balance, err)
+	}
+	// Delivering the same facts again changes nothing; other facts conflict.
+	if replay, err := engine.CompleteTerminal(t.Context(), evidence); err != nil || replay.EvidenceDigest != ack.EvidenceDigest || replay.Attempts != 1 {
+		t.Fatalf("%+v %v", replay, err)
+	}
+	evidence.Settlement.Usage = Vector{"requests": 1, "tokens": 8}
+	if _, err := engine.CompleteTerminal(t.Context(), evidence); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	if n := consumptions(t, store); n != 1 {
+		t.Fatalf("usage was consumed %d times", n)
+	}
+}
+
+func TestCompleteTerminalKeepsEvidenceWhenItCannotSettle(t *testing.T) {
+	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+	unpriced := engineFixturePolicy(now)
+	unpriced.Meters["rows"] = Meter{ID: "rows", Unit: "rows", Billable: true}
+	for name, test := range map[string]struct {
+		policy  Policy
+		prepare func(*terminalFailStore, *TerminalEvidence) context.Context
+		code    string
+	}{
+		"store unavailable": {engineFixturePolicy(now), func(store *terminalFailStore, _ *TerminalEvidence) context.Context {
+			store.failAt.Store(store.calls.Load() + 1)
+			return t.Context()
+		}, "settlement_unavailable"},
+		"price missing": {unpriced, func(_ *terminalFailStore, evidence *TerminalEvidence) context.Context {
+			evidence.Settlement.Usage["rows"] = 1
+			return t.Context()
+		}, "price_unavailable"},
+		"other model": {engineFixturePolicy(now), func(_ *terminalFailStore, evidence *TerminalEvidence) context.Context {
+			evidence.ObservedModelVersion = "resolved-v2"
+			return t.Context()
+		}, "model_version_mismatch"},
+		"caller out of time": {engineFixturePolicy(now), func(*terminalFailStore, *TerminalEvidence) context.Context {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			return ctx
+		}, "settlement_interrupted"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &terminalFailStore{Store: NewMemoryStore()}
+			engine := engineFixture(t, test.policy, func() time.Time { return now }, store)
+			engineActivate(t, engine, "")
+			evidence := terminalEvidenceFixture(t, engine, now, "attempt", "event", 7)
+			ack, err := engine.CompleteTerminal(test.prepare(store, &evidence), evidence)
+			if err != nil || ack.Status != UsagePending || ack.LastErrorCode != test.code || ack.Attempts != 1 || !ack.NextAttemptAt.Equal(now.Add(time.Second)) {
+				t.Fatalf("%+v %v", ack, err)
+			}
+			info, err := engine.GetAttempt(t.Context(), "tenant", "attempt")
+			if err != nil || info.Decision.State != "dispatching" {
+				t.Fatal("unsettled evidence released the attempt", info.Decision, err)
+			}
+			if balance, err := engine.BudgetBalance(t.Context(), "tenant", terminalTokenKey(t, info)); err != nil || balance.Held != 10 || balance.Consumed != 0 {
+				t.Fatal(balance, err)
+			}
+		})
+	}
+}
+
+// The reply to a commit can get lost. The records then tell what happened, so
+// neither a second charge nor another worker is needed.
+func TestTerminalSettlementSurvivesALostCommitReply(t *testing.T) {
+	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+	store := &terminalFailStore{Store: NewMemoryStore(), after: true}
+	engine := engineFixture(t, engineFixturePolicy(now), func() time.Time { return now }, store)
+	engineActivate(t, engine, "")
+	direct := terminalEvidenceFixture(t, engine, now, "direct", "direct-event", 4)
+	store.failAt.Store(store.calls.Load() + 1)
+	if ack, err := engine.CompleteTerminal(t.Context(), direct); err != nil || ack.Status != UsageSettled {
+		t.Fatalf("%+v %v", ack, err)
+	}
+	queued := terminalEvidenceFixture(t, engine, now, "queued", "queued-event", 5)
+	if _, err := engine.EnqueueTerminal(t.Context(), queued); err != nil {
+		t.Fatal(err)
+	}
+	store.failAt.Store(store.calls.Load() + 1)
+	if ack, err := engine.ProcessTerminal(t.Context(), "tenant", "queued-event"); err != nil || ack.Status != UsageSettled {
+		t.Fatalf("%+v %v", ack, err)
+	}
+	if n := consumptions(t, store); n != 2 {
+		t.Fatalf("two attempts consumed usage %d times", n)
+	}
+}
+
+// leaseTerminal leaves an event as a worker of release 2.2 does while it settles:
+// it leased the event in one transaction, settles in a second one and
+// acknowledges in a third.
+func leaseTerminal(t *testing.T, store Store, event string, until time.Time) {
+	t.Helper()
+	if err := store.Update(t.Context(), "tenant", func(tx Tx) error {
+		var work terminalWorkRecord
+		if err := tx.Get(terminalWorkKind, event, &work); err != nil {
+			return err
+		}
+		work.Generation++
+		work.Ack.Attempts++
+		work.Ack.Status, work.LeaseOwner, work.LeaseUntil = UsageProcessing, "worker of release 2.2", until
+		return tx.Put(terminalWorkKind, event, work)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTerminalSettlementTakesOverFromAnOlderWorker(t *testing.T) {
+	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+	store := NewMemoryStore()
+	engine := engineFixture(t, engineFixturePolicy(now), func() time.Time { return now }, store)
+	engineActivate(t, engine, "")
+	for name, settled := range map[string]bool{"stopped after settling": true, "stopped before settling": false} {
+		evidence := terminalEvidenceFixture(t, engine, now, name, name, 4)
+		if _, err := engine.EnqueueTerminal(t.Context(), evidence); err != nil {
+			t.Fatal(err)
+		}
+		leaseTerminal(t, store, name, now.Add(30*time.Second))
+		if settled {
+			if _, err := engine.Settle(t.Context(), evidence.Settlement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if ack, err := engine.ProcessTerminal(t.Context(), "tenant", name); !errors.Is(err, ErrRecoveryDeferred) {
+			t.Fatalf("%s: a live lease was ignored: %+v %v", name, ack, err)
+		}
+		if ack, err := engine.CompleteTerminal(t.Context(), evidence); err != nil || ack.Status != UsageProcessing {
+			t.Fatalf("%s: a live lease was ignored: %+v %v", name, ack, err)
+		}
+	}
+	now = now.Add(30 * time.Second)
+	for _, event := range []string{"stopped after settling", "stopped before settling"} {
+		if ack, err := engine.ProcessTerminal(t.Context(), "tenant", event); err != nil || ack.Status != UsageSettled || ack.Attempts != 2 {
+			t.Fatalf("%s: %+v %v", event, ack, err)
+		}
+	}
+	if n := consumptions(t, store); n != 2 {
+		t.Fatalf("two attempts consumed usage %d times", n)
 	}
 }
 

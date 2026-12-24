@@ -34,6 +34,8 @@ export interface MeBudgetWindow {
   held?: string | null
   unknown_held?: string | null
   unknown_attempts?: number
+  /** Requests in `spent` that ended without a complete usage report and were settled with an estimate. */
+  estimated_requests?: number
   remaining?: string | null
   over_limit?: boolean
   window_start?: string
@@ -55,6 +57,8 @@ export interface MeBudget {
   held?: string | null
   unknown_held?: string | null
   unknown_attempts?: number
+  /** Requests in `spent` that ended without a complete usage report and were settled with an estimate. */
+  estimated_requests?: number
   remaining?: string | null
   over_limit?: boolean
   window_id?: string
@@ -92,6 +96,8 @@ export interface MeBudgetsResponse {
   summary: MeBudgetCategoryRollup[]
   survey_questions?: TopUpSurveyQuestion[]
   top_up_url?: string
+  /** Set when `unknown_held` and `unknown_attempts` are lower bounds. */
+  unknown_incomplete?: boolean
 }
 
 export interface MeUsageFilter {

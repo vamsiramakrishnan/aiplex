@@ -2,8 +2,6 @@ package quotaplex
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -15,9 +13,13 @@ const (
 	terminalAttemptKind  = "terminal-attempt"
 	terminalPendingKind  = "terminal-pending"
 	UsagePending         = "pending"
-	UsageProcessing      = "processing"
-	UsageSettled         = "settled"
-	terminalLease        = 30 * time.Second
+	// UsageProcessing is a lease on an event. Release 2.2 and earlier settled
+	// an event in several transactions and took one; this version only respects it.
+	UsageProcessing = "processing"
+	UsageSettled    = "settled"
+
+	// evidenceTimeout bounds storing evidence whose settlement failed.
+	evidenceTimeout = 5 * time.Second
 )
 
 var ErrRecoveryDeferred = errors.New("quota recovery is deferred")
@@ -40,9 +42,8 @@ type TerminalEvidence struct {
 }
 
 // UsageAcknowledgement acknowledges immutable terminal evidence after commit.
-// Pending/processing means settlement acknowledgement is incomplete: the ledger
-// may already have committed before the worker recorded its acknowledgement.
-// Only ledger settlement releases holds; settled confirms it also completed.
+// Settled means that the ledger consumed it and released the attempt's holds in
+// the same transaction. Until then the holds stay.
 type UsageAcknowledgement struct {
 	TenantID       string    `json:"tenant_id"`
 	AttemptID      string    `json:"attempt_id"`
@@ -73,6 +74,19 @@ type terminalWorkRecord struct {
 type terminalAttemptRecord struct {
 	EventID string `json:"event_id"`
 	Digest  string `json:"digest"`
+}
+
+// terminalPendingRecord lists an event that is not settled yet. It repeats what
+// a worker needs to pick its next event without reading the event itself.
+// Records of release 2.2 have only the first two fields.
+type terminalPendingRecord struct {
+	EventID       string    `json:"event_id"`
+	Digest        string    `json:"digest"`
+	AttemptID     string    `json:"attempt_id,omitempty"`
+	AcceptedAt    time.Time `json:"accepted_at,omitzero"`
+	NextAttemptAt time.Time `json:"next_attempt_at,omitzero"`
+	// LastErrorCode is set once a settlement of the event has failed.
+	LastErrorCode string `json:"last_error_code,omitempty"`
 }
 
 func evidenceShape(evidence TerminalEvidence) error {
@@ -243,127 +257,203 @@ func restoreUnpricedSettlement(tx Tx, attempt *attemptRecord, prior terminalEvid
 // that can outlive the client context. Unknown pricing or later settlement errors
 // retain both the immutable evidence and outstanding exposure for reconciliation.
 func (e *Engine) EnqueueTerminal(ctx context.Context, evidence TerminalEvidence) (UsageAcknowledgement, error) {
-	return e.enqueueTerminal(ctx, evidence, nil)
+	evidence, err := e.terminalFacts(evidence)
+	if err != nil {
+		return UsageAcknowledgement{}, err
+	}
+	return e.storeTerminal(ctx, evidence, nil, nil)
 }
 
-func (e *Engine) enqueueTerminal(ctx context.Context, evidence TerminalEvidence, resolver *attemptRecoveryRecord) (UsageAcknowledgement, error) {
-	if err := e.checkTenant(evidence.Settlement.TenantID); err != nil {
-		return UsageAcknowledgement{}, err
-	}
-	var err error
-	evidence, err = normalizeTerminalModelProof(evidence)
+// CompleteTerminal accepts terminal usage and settles it in one transaction, so
+// that a finished call frees its budget and permits at once. If that transaction
+// cannot commit, the evidence is stored without it and the recovery worker
+// settles it later: what a call consumed must not be forgotten because a budget
+// was busy or a price was missing. The settlement may have used up the caller's
+// time by then, so storing the evidence has a few seconds of its own.
+//
+// Without an error the evidence is durable; the status says whether it is settled.
+func (e *Engine) CompleteTerminal(ctx context.Context, evidence TerminalEvidence) (UsageAcknowledgement, error) {
+	return e.completeTerminal(ctx, evidence, nil)
+}
+
+func (e *Engine) completeTerminal(ctx context.Context, evidence TerminalEvidence, resolver *attemptRecoveryRecord) (UsageAcknowledgement, error) {
+	evidence, err := e.terminalFacts(evidence)
 	if err != nil {
 		return UsageAcknowledgement{}, err
+	}
+	ack, settleErr := e.settleTerminal(ctx, evidence, resolver)
+	if settleErr == nil {
+		return ack, nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), evidenceTimeout)
+	defer cancel()
+	return e.storeTerminal(ctx, evidence, resolver, settleErr)
+}
+
+// terminalFacts checks evidence and detaches it from the caller's maps, so that
+// a repeated transaction sees the same facts.
+func (e *Engine) terminalFacts(evidence TerminalEvidence) (TerminalEvidence, error) {
+	if err := e.checkTenant(evidence.Settlement.TenantID); err != nil {
+		return TerminalEvidence{}, err
+	}
+	evidence, err := normalizeTerminalModelProof(evidence)
+	if err != nil {
+		return TerminalEvidence{}, err
 	}
 	if err := evidenceShape(evidence); err != nil {
-		return UsageAcknowledgement{}, err
+		return TerminalEvidence{}, err
 	}
-	// Snapshot caller-owned maps before entering a retryable transaction.
 	raw, err := EncodeStoreValue(evidence)
+	if err != nil {
+		return TerminalEvidence{}, err
+	}
+	err = DecodeStoreValue(raw, &evidence)
+	return evidence, err
+}
+
+func terminalFootprint(attempt, eventID string) Footprint {
+	footprint := attemptFootprint(attempt, "settle")
+	footprint.Own = append(footprint.Own, Key{Kind: terminalAttemptKind, ID: attempt})
+	for _, kind := range []string{terminalEvidenceKind, terminalWorkKind, terminalPendingKind, usageKind} {
+		footprint.Own = append(footprint.Own, Key{Kind: kind, ID: eventID})
+	}
+	return footprint
+}
+
+// acceptFootprint covers acceptTerminal.
+func acceptFootprint(s Settlement, resolver *attemptRecoveryRecord) Footprint {
+	footprint := terminalFootprint(s.AttemptID, s.EventID)
+	if resolver == nil {
+		return footprint
+	}
+	footprint.Own = append(footprint.Own, Key{Kind: attemptRecoveryKind, ID: s.AttemptID})
+	return footprint
+}
+
+// settleTerminal accepts and settles evidence, or changes nothing.
+func (e *Engine) settleTerminal(ctx context.Context, evidence TerminalEvidence, resolver *attemptRecoveryRecord) (UsageAcknowledgement, error) {
+	s := evidence.Settlement
+	footprint, err := e.closing(ctx, s.TenantID, s.AttemptID, acceptFootprint(s, resolver))
 	if err != nil {
 		return UsageAcknowledgement{}, err
 	}
-	if err = DecodeStoreValue(raw, &evidence); err != nil {
-		return UsageAcknowledgement{}, err
-	}
-	now := e.clock().UTC()
-	if !validAccountingTime(now) {
-		return UsageAcknowledgement{}, fmt.Errorf("valid quota clock required")
-	}
+	return e.updateTerminal(ctx, s.TenantID, footprint, func(tx Tx, now time.Time) (*terminalJob, error) {
+		job, err := acceptTerminal(tx, evidence, resolver, now)
+		if err != nil || !job.due(now) {
+			return job, err
+		}
+		return job, job.settle(tx, now)
+	})
+}
+
+// storeTerminal keeps evidence for the recovery worker. settleErr is why a first
+// settlement failed, or nil if none was tried.
+func (e *Engine) storeTerminal(ctx context.Context, evidence TerminalEvidence, resolver *attemptRecoveryRecord, settleErr error) (UsageAcknowledgement, error) {
 	s := evidence.Settlement
-	var result UsageAcknowledgement
-	err = e.store.Update(ctx, s.TenantID, func(tx Tx) error {
-		result = UsageAcknowledgement{}
-		attempt, err := readTerminalAttempt(tx, s, resolver)
-		if err != nil {
-			return err
+	return e.updateTerminal(ctx, s.TenantID, acceptFootprint(s, resolver), func(tx Tx, now time.Time) (*terminalJob, error) {
+		job, err := acceptTerminal(tx, evidence, resolver, now)
+		if err != nil || settleErr == nil || !job.due(now) {
+			return job, err
 		}
-		// Admission is authoritative: a terminal producer cannot accidentally
-		// downgrade the original model-proof requirement.
-		normalized := evidence
-		normalized.RequireModelVersion = normalized.RequireModelVersion || attempt.Demand.RequireModelVersion
-		if err := validateEvidenceAttempt(normalized, attempt); err != nil {
-			return err
+		return job, job.defers(tx, settleErr, now)
+	})
+}
+
+// updateTerminal runs a transition of one event and returns the acknowledgement
+// it committed. The clock is read inside the transaction, so that waiting for the
+// records cannot backdate a settlement or shorten a delay.
+func (e *Engine) updateTerminal(ctx context.Context, tenant string, footprint Footprint, transition func(Tx, time.Time) (*terminalJob, error)) (UsageAcknowledgement, error) {
+	var job *terminalJob
+	err := updateKeys(ctx, e.store, tenant, footprint, func(tx Tx) error {
+		now := e.clock().UTC()
+		if !validAccountingTime(now) {
+			return fmt.Errorf("valid quota clock required")
 		}
-		digest := quotaHash(normalized)
-		prior, err := existingTerminal(tx, s, digest)
-		if err != nil {
-			return err
-		}
-		if prior != nil {
-			result = *prior
-			return nil
-		}
-		ack := UsageAcknowledgement{TenantID: s.TenantID, AttemptID: s.AttemptID, EventID: s.EventID, EvidenceDigest: digest, Status: UsagePending, AcceptedAt: now, NextAttemptAt: now}
-		// Reject conflicts even if the producer used a fresh event ID. Otherwise
-		// immutable work would be queued that can never settle.
-		eventDigest, settlementDigest := settlementDigests(normalized.Settlement)
-		if attempt.Decision.State == "settled" && (attempt.Unpriced != s.Unpriced || attempt.SettlementDigest != settlementDigest) {
-			return ErrConflict
-		}
-		// A direct prior settlement may already own this tenant-global event ID.
-		var priorUsage usageRecord
-		if err := tx.Get(usageKind, s.EventID, &priorUsage); err == nil {
-			if priorUsage.AttemptID != s.AttemptID || priorUsage.Digest != eventDigest || attempt.Decision.State != "settled" {
-				return ErrConflict
-			}
-			if terminalModelError(normalized, attempt) == nil {
-				decision := attempt.Decision
-				ack.Status, ack.SettledAt, ack.NextAttemptAt, ack.Decision = UsageSettled, now, time.Time{}, &decision
-			}
-		} else if !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		if err := tx.Create(terminalEvidenceKind, s.EventID, terminalEvidenceRecord{Evidence: normalized, Digest: digest}); err != nil {
-			return err
-		}
-		if err := tx.Create(terminalAttemptKind, s.AttemptID, terminalAttemptRecord{EventID: s.EventID, Digest: digest}); err != nil {
-			return err
-		}
-		if err := tx.Create(terminalWorkKind, s.EventID, terminalWorkRecord{Ack: ack}); err != nil {
-			return err
-		}
-		if ack.Status != UsageSettled {
-			if err := tx.Create(terminalPendingKind, s.EventID, terminalAttemptRecord{EventID: s.EventID, Digest: digest}); err != nil {
-				return err
-			}
-		}
-		result = ack
-		return nil
+		var err error
+		job, err = transition(tx, now)
+		return err
 	})
 	if err != nil {
 		return UsageAcknowledgement{}, err
 	}
-	return result, nil
+	e.reportCrossed(job.crossed)
+	return job.work.Ack, nil
 }
 
-// The first accepted event pins the attempt. Fence a returning resolver
-// in the evidence transaction, including on every store retry.
-func readTerminalAttempt(tx Tx, s Settlement, resolver *attemptRecoveryRecord) (attemptRecord, error) {
-	keys := []Key{
-		{Kind: terminalAttemptKind, ID: s.AttemptID}, {Kind: attemptKind, ID: s.AttemptID},
-		{Kind: terminalEvidenceKind, ID: s.EventID}, {Kind: terminalWorkKind, ID: s.EventID},
-		{Kind: terminalPendingKind, ID: s.EventID}, {Kind: usageKind, ID: s.EventID},
-	}
-	if resolver != nil {
-		keys = append(keys, Key{Kind: attemptRecoveryKind, ID: s.AttemptID})
-	}
-	if err := tx.Prefetch(keys); err != nil {
-		return attemptRecord{}, err
-	}
+// terminalJob is one accepted event inside a transaction.
+type terminalJob struct {
+	evidence terminalEvidenceRecord
+	work     terminalWorkRecord
+	crossed  []ThresholdCrossing // by its settlement
+}
+
+// acceptTerminal stores the evidence, or finds the event that an earlier
+// delivery of the same evidence created. The first accepted event pins the
+// attempt. A returning resolver is fenced here, on every store retry.
+func acceptTerminal(tx Tx, evidence TerminalEvidence, resolver *attemptRecoveryRecord, now time.Time) (*terminalJob, error) {
+	s := evidence.Settlement
 	if resolver != nil {
 		if _, err := resolver.ownedLease(tx, s.AttemptID); err != nil {
-			return attemptRecord{}, err
+			return nil, err
 		}
 	}
 	var attempt attemptRecord
-	err := tx.Get(attemptKind, s.AttemptID, &attempt)
-	return attempt, err
+	if err := tx.Get(attemptKind, s.AttemptID, &attempt); err != nil {
+		return nil, err
+	}
+	// Admission is authoritative: a terminal producer cannot accidentally
+	// downgrade the original model-proof requirement.
+	evidence.RequireModelVersion = evidence.RequireModelVersion || attempt.Demand.RequireModelVersion
+	if err := validateEvidenceAttempt(evidence, attempt); err != nil {
+		return nil, err
+	}
+	digest := quotaHash(evidence)
+	if prior, err := existingTerminal(tx, s, digest); prior != nil || err != nil {
+		return prior, err
+	}
+	job := &terminalJob{
+		evidence: terminalEvidenceRecord{Evidence: evidence, Digest: digest},
+		work: terminalWorkRecord{Ack: UsageAcknowledgement{
+			TenantID: s.TenantID, AttemptID: s.AttemptID, EventID: s.EventID, EvidenceDigest: digest,
+			Status: UsagePending, AcceptedAt: now, NextAttemptAt: now,
+		}},
+	}
+	// Reject conflicts even if the producer used a fresh event ID. Otherwise
+	// immutable work would be queued that can never settle.
+	eventDigest, settlementDigest := settlementDigests(s)
+	if attempt.Decision.State == "settled" && (attempt.Unpriced != s.Unpriced || attempt.SettlementDigest != settlementDigest) {
+		return nil, ErrConflict
+	}
+	// A direct prior settlement may already own this tenant-global event ID.
+	var usage usageRecord
+	if err := tx.Get(usageKind, s.EventID, &usage); err == nil {
+		if usage.AttemptID != s.AttemptID || usage.Digest != eventDigest || attempt.Decision.State != "settled" {
+			return nil, ErrConflict
+		}
+		if terminalModelError(evidence, attempt) == nil {
+			job.work.Ack.settled(attempt.Decision, now)
+		}
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	if err := tx.Create(terminalEvidenceKind, s.EventID, job.evidence); err != nil {
+		return nil, err
+	}
+	if err := tx.Create(terminalAttemptKind, s.AttemptID, terminalAttemptRecord{EventID: s.EventID, Digest: digest}); err != nil {
+		return nil, err
+	}
+	// Every transition that decides how an attempt ends writes the attempt itself,
+	// even unchanged as here. A 2.2 replica only notices what it reads and writes:
+	// if it releases the attempt by age at this moment, this makes it start over.
+	if err := tx.Put(attemptKind, s.AttemptID, attempt); err != nil {
+		return nil, err
+	}
+	return job, job.save(tx)
 }
 
 // existingTerminal returns nil only when neither coordinate has been
 // claimed. A partial or mismatched event can never be treated as new.
-func existingTerminal(tx Tx, s Settlement, digest string) (*UsageAcknowledgement, error) {
+func existingTerminal(tx Tx, s Settlement, digest string) (*terminalJob, error) {
 	var canonical terminalAttemptRecord
 	indexErr := tx.Get(terminalAttemptKind, s.AttemptID, &canonical)
 	if indexErr == nil && (canonical.EventID != s.EventID || canonical.Digest != digest) {
@@ -372,8 +462,7 @@ func existingTerminal(tx Tx, s Settlement, digest string) (*UsageAcknowledgement
 	if indexErr != nil && !errors.Is(indexErr, ErrNotFound) {
 		return nil, indexErr
 	}
-	var prior terminalEvidenceRecord
-	err := tx.Get(terminalEvidenceKind, s.EventID, &prior)
+	job, err := readTerminalJob(tx, s.EventID)
 	if errors.Is(err, ErrNotFound) {
 		if indexErr == nil {
 			return nil, ErrConflict
@@ -383,48 +472,123 @@ func existingTerminal(tx Tx, s Settlement, digest string) (*UsageAcknowledgement
 	if err != nil {
 		return nil, err
 	}
-	if prior.Digest != digest || indexErr != nil {
+	if job.evidence.Digest != digest || indexErr != nil {
 		return nil, ErrConflict
 	}
-	var work terminalWorkRecord
-	if err := tx.Get(terminalWorkKind, s.EventID, &work); err != nil {
+	return job, nil
+}
+
+// readTerminalJob returns ErrNotFound only if the event was never accepted.
+func readTerminalJob(tx Tx, eventID string) (*terminalJob, error) {
+	var job terminalJob
+	if err := tx.Get(terminalEvidenceKind, eventID, &job.evidence); err != nil {
 		return nil, err
 	}
-	if err := validateTerminalRecords(s.EventID, prior, work); err != nil {
+	if err := tx.Get(terminalWorkKind, eventID, &job.work); errors.Is(err, ErrNotFound) {
+		return nil, fmt.Errorf("terminal evidence has no work record: %w", ErrConflict)
+	} else if err != nil {
 		return nil, err
 	}
-	return &work.Ack, nil
+	if err := validateTerminalRecords(eventID, job.evidence, job.work); err != nil {
+		return nil, err
+	}
+	return &job, nil
+}
+
+// due reports whether the event may be settled now.
+func (j *terminalJob) due(now time.Time) bool {
+	switch j.work.Ack.Status {
+	case UsageSettled:
+		return false
+	case UsageProcessing:
+		return !now.Before(j.work.LeaseUntil)
+	}
+	return !now.Before(j.work.Ack.NextAttemptAt)
+}
+
+// settle consumes the accepted usage, releases what the attempt holds and
+// acknowledges both. Usage of another model than the admitted one is never
+// priced: its evidence and the attempt's holds stay for a reviewed decision.
+func (j *terminalJob) settle(tx Tx, now time.Time) error {
+	evidence := j.evidence.Evidence
+	var attempt attemptRecord
+	if err := tx.Get(attemptKind, evidence.Settlement.AttemptID, &attempt); err != nil {
+		return err
+	}
+	if err := validateEvidenceAttempt(evidence, attempt); err != nil {
+		return err
+	}
+	if err := terminalModelError(evidence, attempt); err != nil {
+		return err
+	}
+	result, err := settleTx(tx, evidence.Settlement, settlementTerms{}, now)
+	if err != nil {
+		return err
+	}
+	if err := j.tried(); err != nil {
+		return err
+	}
+	j.crossed = result.crossed
+	j.work.Ack.settled(result.decision, now)
+	return j.save(tx)
+}
+
+// defers records why the event could not be settled and when to try again.
+func (j *terminalJob) defers(tx Tx, cause error, now time.Time) error {
+	if err := j.tried(); err != nil {
+		return err
+	}
+	ack := &j.work.Ack
+	ack.Status, ack.LastErrorCode = UsagePending, settlementErrorCode(cause)
+	ack.NextAttemptAt = now.Add(terminalBackoff(ack.Attempts))
+	return j.save(tx)
+}
+
+// resolve acknowledges an event whose attempt was settled with the reviewed usage
+// of a reconciliation instead of this evidence.
+func (j *terminalJob) resolve(tx Tx, decision Decision, reconciliation string, now time.Time) error {
+	j.work.LeaseOwner, j.work.LeaseUntil = "", time.Time{}
+	j.work.Ack.settled(decision, now)
+	j.work.Ack.ResolutionID = reconciliation
+	return j.save(tx)
+}
+
+// tried counts an attempt to settle. The new generation fences a worker of an
+// earlier release whose lease has expired.
+func (j *terminalJob) tried() error {
+	if j.work.Generation == ^uint64(0) || j.work.Ack.Attempts == ^uint64(0) {
+		return ErrQuantityOverflow
+	}
+	j.work.Generation++
+	j.work.Ack.Attempts++
+	j.work.LeaseOwner, j.work.LeaseUntil = "", time.Time{}
+	return nil
+}
+
+func (a *UsageAcknowledgement) settled(decision Decision, now time.Time) {
+	a.Status, a.SettledAt, a.NextAttemptAt, a.LastErrorCode, a.Decision = UsageSettled, now, time.Time{}, "", &decision
+}
+
+// save writes the work record and keeps the list of pending events in step.
+func (j *terminalJob) save(tx Tx) error {
+	ack := j.work.Ack
+	if err := tx.Put(terminalWorkKind, ack.EventID, j.work); err != nil {
+		return err
+	}
+	if ack.Status != UsageSettled {
+		return tx.Put(terminalPendingKind, ack.EventID, terminalPendingRecord{EventID: ack.EventID, Digest: ack.EvidenceDigest, AttemptID: ack.AttemptID, AcceptedAt: ack.AcceptedAt, NextAttemptAt: ack.NextAttemptAt, LastErrorCode: ack.LastErrorCode})
+	}
+	if err := tx.Delete(terminalPendingKind, ack.EventID); !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return nil
 }
 
 // GetUsageAcknowledgement reads durable acceptance/settlement state. It does not
 // authenticate the caller or supply permission to execute the attempt again.
 func (e *Engine) GetUsageAcknowledgement(ctx context.Context, tenant, eventID string) (UsageAcknowledgement, error) {
-	if err := e.checkTenant(tenant); err != nil {
-		return UsageAcknowledgement{}, err
-	}
-	var result UsageAcknowledgement
-	err := e.store.View(ctx, tenant, func(tx Tx) error {
-		if err := tx.Prefetch([]Key{{Kind: terminalEvidenceKind, ID: eventID}, {Kind: terminalWorkKind, ID: eventID}}); err != nil {
-			return err
-		}
-		var evidence terminalEvidenceRecord
-		var work terminalWorkRecord
-		if err := tx.Get(terminalEvidenceKind, eventID, &evidence); err != nil {
-			return err
-		}
-		if err := tx.Get(terminalWorkKind, eventID, &work); err != nil {
-			return err
-		}
-		if err := validateTerminalRecords(eventID, evidence, work); err != nil {
-			return err
-		}
-		result = work.Ack
-		return nil
-	})
-	if err != nil {
-		return UsageAcknowledgement{}, err
-	}
-	return result, nil
+	_, ack, err := e.GetTerminalEvidence(ctx, tenant, eventID)
+	return ack, err
 }
 
 func settlementErrorCode(err error) string {
@@ -439,6 +603,8 @@ func settlementErrorCode(err error) string {
 		return "quantity_overflow"
 	case errors.Is(err, ErrConflict), errors.Is(err, ErrInvalidTransition):
 		return "settlement_conflict"
+	case errors.Is(err, ErrContention):
+		return "records_busy"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "settlement_interrupted"
 	default:
@@ -456,168 +622,69 @@ func terminalBackoff(attempt uint64) time.Duration {
 	return time.Second * time.Duration(uint64(1)<<(attempt-1))
 }
 
-// ProcessTerminal retries only the pinned settlement transaction. Its lease is
-// worker coordination, never an execution/spend lease: expiry cannot release
-// exposure or authorize another provider dispatch. A crash after settlement and
-// before work acknowledgement safely retries the same idempotent settlement.
+// ProcessTerminal settles an accepted event. It authorizes no other provider
+// dispatch and releases nothing without settling. When the settlement fails, the
+// event keeps its evidence and holds and is due again after a growing delay.
 func (e *Engine) ProcessTerminal(ctx context.Context, tenant, eventID string) (UsageAcknowledgement, error) {
-	return e.processTerminal(ctx, tenant, eventID, nil)
+	return e.processTerminal(ctx, tenant, terminalPendingRecord{EventID: eventID})
 }
 
-// Live receipts and attempt scans pin both the attempt and its evidence.
-// An event scan addresses the authoritative outbox record directly.
-type terminalExpectation struct {
-	attemptID string
-	digest    string
-}
-
-func (e *Engine) processTerminal(ctx context.Context, tenant, eventID string, expected *terminalExpectation) (UsageAcknowledgement, error) {
+// processTerminal settles the event only if it matches the attempt and digest
+// that the caller expects, as far as those are given.
+func (e *Engine) processTerminal(ctx context.Context, tenant string, expected terminalPendingRecord) (UsageAcknowledgement, error) {
 	if err := e.checkTenant(tenant); err != nil {
 		return UsageAcknowledgement{}, err
 	}
-	if policyText(eventID, false) != nil {
+	if policyText(expected.EventID, false) != nil {
 		return UsageAcknowledgement{}, fmt.Errorf("bounded event ID required")
 	}
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return UsageAcknowledgement{}, err
+	if expected.AttemptID == "" { // listed by release 2.2, or named by a caller
+		ack, err := e.GetUsageAcknowledgement(ctx, tenant, expected.EventID)
+		if err != nil || ack.Status == UsageSettled {
+			return ack, err
+		}
+		expected.AttemptID = ack.AttemptID
 	}
-	owner := hex.EncodeToString(nonce[:])
-	claim, err := e.acquireTerminal(ctx, tenant, eventID, expected, owner)
+	own := terminalFootprint(expected.AttemptID, expected.EventID)
+	all, err := e.closing(ctx, tenant, expected.AttemptID, own)
 	if err != nil {
 		return UsageAcknowledgement{}, err
 	}
-	if claim.work.Ack.Status == UsageSettled {
-		return claim.work.Ack, nil
-	}
-	var decision Decision
-	settleErr := claim.modelErr
-	if settleErr == nil {
-		decision, settleErr = e.Settle(ctx, claim.settlement)
-	}
-	return e.finishTerminal(ctx, tenant, eventID, claim.work, decision, settleErr)
-}
-
-type terminalClaim struct {
-	work       terminalWorkRecord
-	settlement Settlement
-	modelErr   error
-}
-
-// Model drift is a settlement failure, not a lease failure. Acquire the job
-// so the normal retry path records the reason and backs off.
-func (e *Engine) acquireTerminal(ctx context.Context, tenant, eventID string, expected *terminalExpectation, owner string) (terminalClaim, error) {
-	var claim terminalClaim
-	err := e.store.Update(ctx, tenant, func(tx Tx) error {
-		claim = terminalClaim{}
-		if err := tx.Prefetch([]Key{{Kind: terminalEvidenceKind, ID: eventID}, {Kind: terminalWorkKind, ID: eventID}, {Kind: terminalPendingKind, ID: eventID}}); err != nil {
-			return err
+	ack, settleErr := e.updateTerminal(ctx, tenant, all, func(tx Tx, now time.Time) (*terminalJob, error) {
+		job, err := expected.job(tx)
+		if err != nil || job.work.Ack.Status == UsageSettled {
+			return job, err
 		}
-		var evidence terminalEvidenceRecord
-		var work terminalWorkRecord
-		if err := tx.Get(terminalEvidenceKind, eventID, &evidence); err != nil {
-			return err
+		if !job.due(now) {
+			return nil, ErrRecoveryDeferred
 		}
-		if err := tx.Get(terminalWorkKind, eventID, &work); err != nil {
-			return err
-		}
-		if err := validateTerminalRecords(eventID, evidence, work); err != nil {
-			return err
-		}
-		if expected != nil && (expected.digest != evidence.Digest || expected.attemptID != work.Ack.AttemptID) {
-			return ErrConflict
-		}
-		// Start the lease from this snapshot, after any transaction wait.
-		now := e.clock().UTC()
-		if !validAccountingTime(now) {
-			return fmt.Errorf("valid quota clock required")
-		}
-		if work.Ack.Status == UsageSettled {
-			claim.work = work
-			return nil
-		}
-		var pending terminalAttemptRecord
-		if err := tx.Get(terminalPendingKind, eventID, &pending); err != nil {
-			return err
-		}
-		if pending.EventID != eventID || pending.Digest != evidence.Digest {
-			return ErrConflict
-		}
-		var attempt attemptRecord
-		if err := tx.Get(attemptKind, evidence.Evidence.Settlement.AttemptID, &attempt); err != nil {
-			return err
-		}
-		if err := validateEvidenceAttempt(evidence.Evidence, attempt); err != nil {
-			return err
-		}
-		claim.modelErr = terminalModelError(evidence.Evidence, attempt)
-		if (work.Ack.Status == UsageProcessing && now.Before(work.LeaseUntil)) || now.Before(work.Ack.NextAttemptAt) {
-			claim.work = work
-			return ErrRecoveryDeferred
-		}
-		if work.Generation == ^uint64(0) || work.Ack.Attempts == ^uint64(0) {
-			return ErrQuantityOverflow
-		}
-		work.Generation++
-		work.Ack.Attempts++
-		work.Ack.Status = UsageProcessing
-		work.LeaseOwner, work.LeaseUntil = owner, now.Add(terminalLease)
-		if err := tx.Put(terminalWorkKind, eventID, work); err != nil {
-			return err
-		}
-		claim.settlement, claim.work = evidence.Evidence.Settlement, work
-		return nil
+		return job, job.settle(tx, now)
 	})
-	return claim, err
+	if settleErr == nil || errors.Is(settleErr, ErrRecoveryDeferred) {
+		return ack, settleErr
+	}
+	// Nothing was settled, unless only the reply to the commit was lost. The
+	// record tells which.
+	ack, err = e.updateTerminal(ctx, tenant, own, func(tx Tx, now time.Time) (*terminalJob, error) {
+		job, err := expected.job(tx)
+		if err != nil || !job.due(now) {
+			return job, err
+		}
+		return job, job.defers(tx, settleErr, now)
+	})
+	if err == nil && ack.Status == UsageSettled {
+		return ack, nil
+	}
+	return ack, errors.Join(settleErr, err)
 }
 
-// A worker can acknowledge only the generation it acquired. Losing that
-// race cannot undo a settlement that has already committed.
-func (e *Engine) finishTerminal(ctx context.Context, tenant, eventID string, acquired terminalWorkRecord, decision Decision, settleErr error) (UsageAcknowledgement, error) {
-	finished := e.clock().UTC()
-	if !validAccountingTime(finished) {
-		return acquired.Ack, fmt.Errorf("valid quota clock required")
+func (r terminalPendingRecord) job(tx Tx) (*terminalJob, error) {
+	job, err := readTerminalJob(tx, r.EventID)
+	if err != nil {
+		return nil, err
 	}
-	var result UsageAcknowledgement
-	writeErr := e.store.Update(ctx, tenant, func(tx Tx) error {
-		result = UsageAcknowledgement{}
-		if err := tx.Prefetch([]Key{{Kind: terminalWorkKind, ID: eventID}, {Kind: terminalPendingKind, ID: eventID}}); err != nil {
-			return err
-		}
-		var work terminalWorkRecord
-		if err := tx.Get(terminalWorkKind, eventID, &work); err != nil {
-			return err
-		}
-		if work.Ack.EvidenceDigest != acquired.Ack.EvidenceDigest {
-			return ErrConflict
-		}
-		if work.Ack.Status == UsageSettled {
-			result = work.Ack
-			return nil
-		}
-		if work.LeaseOwner != acquired.LeaseOwner || work.Generation != acquired.Generation {
-			return ErrRecoveryLeaseLost
-		}
-		work.LeaseOwner, work.LeaseUntil = "", time.Time{}
-		if settleErr == nil {
-			work.Ack.Status, work.Ack.SettledAt, work.Ack.NextAttemptAt, work.Ack.LastErrorCode = UsageSettled, finished, time.Time{}, ""
-			work.Ack.Decision = &decision
-			if err := tx.Delete(terminalPendingKind, eventID); err != nil {
-				return err
-			}
-		} else {
-			work.Ack.Status = UsagePending
-			work.Ack.LastErrorCode = settlementErrorCode(settleErr)
-			work.Ack.NextAttemptAt = finished.Add(terminalBackoff(work.Ack.Attempts))
-		}
-		if err := tx.Put(terminalWorkKind, eventID, work); err != nil {
-			return err
-		}
-		result = work.Ack
-		return nil
-	})
-	if writeErr != nil {
-		return acquired.Ack, errors.Join(settleErr, writeErr)
+	if r.AttemptID != job.work.Ack.AttemptID || (r.Digest != "" && r.Digest != job.evidence.Digest) {
+		return nil, ErrConflict
 	}
-	return result, settleErr
+	return job, nil
 }

@@ -219,6 +219,8 @@ class MeBudgetWindow:
     window_end: str | None = None
     unknown_held: str | None = None
     unknown_attempts: int | None = None
+    #: Requests in ``spent`` that were settled with an estimate.
+    estimated_requests: int | None = None
     raw: dict[str, Any] = _raw_field()
 
     @classmethod
@@ -235,6 +237,7 @@ class MeBudgetWindow:
             window_end=_opt_str(d, "window_end"),
             unknown_held=_opt_str(d, "unknown_held"),
             unknown_attempts=_opt_int(d, "unknown_attempts"),
+            estimated_requests=_opt_int(d, "estimated_requests"),
             raw=copy.deepcopy(d),
         )
 
@@ -263,6 +266,8 @@ class MeBudget:
     window_end: str | None = None
     unknown_held: str | None = None
     unknown_attempts: int | None = None
+    #: Requests in ``spent`` that were settled with an estimate.
+    estimated_requests: int | None = None
     windows: list[MeBudgetWindow] = field(default_factory=list)
     active_top_ups: list[MeActiveTopUp] = field(default_factory=list)
     raw: dict[str, Any] = _raw_field()
@@ -306,6 +311,7 @@ class MeBudget:
             window_end=_opt_str(d, "window_end"),
             unknown_held=_opt_str(d, "unknown_held"),
             unknown_attempts=_opt_int(d, "unknown_attempts"),
+            estimated_requests=_opt_int(d, "estimated_requests"),
             windows=windows,
             active_top_ups=top_ups,
             raw=copy.deepcopy(d),
@@ -380,6 +386,8 @@ class MeBudgetsResponse:
     summary: list[MeBudgetCategoryRollup] = field(default_factory=list)
     survey_questions: list[TopUpSurveyQuestion] = field(default_factory=list)
     top_up_url: str | None = None
+    #: True when ``unknown_held`` and ``unknown_attempts`` are lower bounds.
+    unknown_incomplete: bool = False
     raw: dict[str, Any] = _raw_field()
 
     @classmethod
@@ -408,6 +416,7 @@ class MeBudgetsResponse:
                 else [TopUpSurveyQuestion.from_wire(x) for x in _expect_list(questions_raw, "survey_questions")]
             ),
             top_up_url=_opt_str(d, "top_up_url"),
+            unknown_incomplete=bool(_opt_bool(d, "unknown_incomplete")),
             raw=copy.deepcopy(d),
         )
 

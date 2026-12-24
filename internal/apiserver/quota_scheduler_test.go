@@ -211,41 +211,6 @@ func TestQuotaScheduledAdmissionCancelledQueuedWorkNeverCreatesHold(t *testing.T
 	}
 }
 
-func TestQuotaScheduledCleanupOnlyReleasesUndispatchedGrants(t *testing.T) {
-	controller, engine, _ := schedulingFixture(t, nil)
-	entry := controller.entries[schedulerCoordinate("tenant", "tool-capacity")]
-	ctx := context.Background()
-	d := schedulingDemand(time.Now().UTC(), "no-enqueue")
-	if err := entry.cancelUnfinished(ctx, engine, d); !errors.Is(err, quotaplex.ErrNotFound) {
-		t.Fatalf("missing queue record was silently accepted: %v", err)
-	}
-	for _, tc := range []struct {
-		id, want string
-		claimed  bool
-	}{
-		{"lost-ack", "aborted", false},
-		{"already-claimed", "dispatching", true},
-	} {
-		d := schedulingDemand(time.Now().UTC(), tc.id)
-		if !schedulingAdmit(t, controller, engine, d).Allowed {
-			t.Fatalf("expected grant for %s", tc.id)
-		}
-		if tc.claimed {
-			if _, err := engine.ClaimDispatch(ctx, "tenant", tc.id); err != nil {
-				t.Fatal(err)
-			}
-		}
-		err := entry.cancelUnfinished(ctx, engine, d)
-		if tc.claimed && !errors.Is(err, quotaplex.ErrInvalidTransition) || !tc.claimed && err != nil {
-			t.Fatalf("unexpected cleanup result for %s: %v", tc.id, err)
-		}
-		info, err := engine.GetAttempt(ctx, "tenant", tc.id)
-		if err != nil || info.Decision.State != tc.want {
-			t.Fatalf("cleanup of %s: %+v %v", tc.id, info, err)
-		}
-	}
-}
-
 func TestQuotaScheduledConfigurationOwnsManifestSnapshots(t *testing.T) {
 	now := time.Now().UTC()
 	manifest := []quotaSchedulingDeployment{schedulingDeployment(now)}

@@ -32,9 +32,9 @@ func (c *Client) PreviewQuota(ctx context.Context, demand quotaplex.Demand) (*qu
 }
 func (c *Client) GetQuotaInventory(ctx context.Context, kind, after string, limit int) (*quotaplex.AdministrationPage, error) {
 	switch kind {
-	case "budgets", "loans", "attempts", "reconciliations", "audit", "terminal-work":
+	case "budgets", "loans", "attempts", "reconciliations", "audit", "terminal-work", "terminal-pending":
 	default:
-		return nil, fmt.Errorf("quota inventory kind %q is not one of budgets, loans, attempts, reconciliations, audit, terminal-work", kind)
+		return nil, fmt.Errorf("quota inventory kind %q is not one of budgets, loans, attempts, reconciliations, audit, terminal-work, terminal-pending", kind)
 	}
 	if limit < 1 || limit > 64 {
 		return nil, fmt.Errorf("quota inventory limit must be in [1,64]")
@@ -56,24 +56,54 @@ func (c *Client) GetQuotaInventory(ctx context.Context, kind, after string, limi
 // of every page (UnknownExposure.Merge) for the whole tenant; a page can
 // hold no match and still not be done.
 func (c *Client) GetQuotaUnknownAttempts(ctx context.Context, olderThan time.Duration, after string, limit int) (*quotaplex.AdministrationPage, error) {
-	if olderThan < 0 {
-		return nil, fmt.Errorf("older_than must not be negative")
-	}
-	if limit < 1 || limit > 64 {
-		return nil, fmt.Errorf("quota inventory limit must be in [1,64]")
-	}
-	query := url.Values{"kind": []string{"attempts"}, "limit": []string{strconv.Itoa(limit)}, "older_than": []string{olderThan.String()}}
-	if after != "" {
-		query.Set("after", after)
-	}
-	var out quotaplex.AdministrationPage
-	if err := c.do(ctx, http.MethodGet, "/api/v1/quota/inventory?"+query.Encode(), nil, &out); err != nil {
+	out, err := c.openQuotaAttempts(ctx, "", olderThan, after, limit)
+	if err != nil {
 		return nil, err
 	}
 	if out.Unknown == nil {
 		// A server that ignored the filter returned an unfiltered page;
 		// treating it as "no unknown attempts" would report unknown as zero.
 		return nil, fmt.Errorf("the server did not apply older_than (no unknown-attempt summary in the response)")
+	}
+	return out, nil
+}
+
+// GetQuotaOpenAttempts reads one page of the attempts that still hold budget or
+// permits in one state: admitted, dispatching (sent, no result yet) or unknown.
+// It selects those that entered the state, or for unknown ones were dispatched,
+// at least olderThan ago (0 selects all of them). A page can hold no match and
+// still not be done.
+func (c *Client) GetQuotaOpenAttempts(ctx context.Context, state string, olderThan time.Duration, after string, limit int) (*quotaplex.AdministrationPage, error) {
+	if state == "" {
+		return nil, fmt.Errorf("an open quota state is required")
+	}
+	out, err := c.openQuotaAttempts(ctx, state, olderThan, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	if out.State != state {
+		return nil, fmt.Errorf("the server did not apply the state filter; it may be an earlier release")
+	}
+	return out, nil
+}
+
+func (c *Client) openQuotaAttempts(ctx context.Context, state string, olderThan time.Duration, after string, limit int) (*quotaplex.AdministrationPage, error) {
+	if olderThan < 0 {
+		return nil, fmt.Errorf("older_than must not be negative")
+	}
+	if limit < 1 || limit > 64 {
+		return nil, fmt.Errorf("quota inventory limit must be in [1,64]")
+	}
+	query := url.Values{"kind": {"attempts"}, "limit": {strconv.Itoa(limit)}, "older_than": {olderThan.String()}}
+	if state != "" {
+		query.Set("state", state)
+	}
+	if after != "" {
+		query.Set("after", after)
+	}
+	var out quotaplex.AdministrationPage
+	if err := c.do(ctx, http.MethodGet, "/api/v1/quota/inventory?"+query.Encode(), nil, &out); err != nil {
+		return nil, err
 	}
 	return &out, nil
 }

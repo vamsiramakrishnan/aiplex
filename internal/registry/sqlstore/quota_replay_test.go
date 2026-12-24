@@ -73,7 +73,7 @@ func replaySQLiteQuota(t *testing.T, seed, prefix uint64) {
 	}
 
 	// Partition one full budget into an uncertain dispatch, a charge whose
-	// acknowledgement is interrupted and an undispatched reservation. Compute
+	// settlement is interrupted and an undispatched reservation. Compute
 	// expected balances solely from inputs, never from stored decisions.
 	const limit = 10
 	rng := rand.New(rand.NewPCG(seed, 1))
@@ -99,6 +99,7 @@ func replaySQLiteQuota(t *testing.T, seed, prefix uint64) {
 				t.Fatalf("replica %d: want held=%d consumed=%d available=%d, got %+v %v", i, held, consumed, limit-held-consumed, b, err)
 			}
 		}
+		checkOpenList(t, pools[actor].QuotaStore())
 	}
 	t.Cleanup(func() {
 		if t.Failed() && step > 0 && (prefix == 0 || prefix <= step) {
@@ -172,7 +173,9 @@ func replaySQLiteQuota(t *testing.T, seed, prefix uint64) {
 		}
 	}
 	admit("denied", 1)
-	run("lose acknowledgement after settlement", func(e *quotaplex.Engine) {
+	// The charge and its acknowledgement commit together, so refusing the one
+	// must undo the other: run checks that the balances stay as they were.
+	run("refuse the acknowledgement", func(e *quotaplex.Engine) {
 		const block = `CREATE TRIGGER lose_ack BEFORE UPDATE ON quota_records
 			WHEN NEW.kind='terminal-work' AND json_extract(NEW.value_json, '$.ack.status')='settled'
 			BEGIN SELECT RAISE(ABORT, 'lose_ack'); END`
@@ -186,20 +189,12 @@ func replaySQLiteQuota(t *testing.T, seed, prefix uint64) {
 		if _, err := db.ExecContext(ctx, "DROP TRIGGER lose_ack"); err != nil {
 			t.Fatal(err)
 		}
-		held -= charge
-		consumed += used
 	})
 	run("restart both replicas", func(*quotaplex.Engine) {
 		if err := errors.Join(pools[0].Close(), pools[1].Close()); err != nil {
 			t.Fatal(err)
 		}
 		open()
-	})
-	run("replay denial after capacity returned", func(e *quotaplex.Engine) {
-		d, err := e.Admit(ctx, sqliteLinDemand(start, "denied", "lender", 1))
-		if err != nil || d.Allowed || d.Reason != quotaplex.ReasonBudgetExhausted {
-			t.Fatalf("denial changed: %+v %v", d, err)
-		}
 	})
 	run("reject duplicate dispatch", func(e *quotaplex.Engine) {
 		for _, id := range []string{"denied", "late", "lost"} {
@@ -209,16 +204,16 @@ func replaySQLiteQuota(t *testing.T, seed, prefix uint64) {
 		}
 	})
 	page := quotaplex.RecoveryPage{TenantID: "tenant", Limit: 16}
-	// The outstanding lease must hold until exactly 30 seconds. Once a
-	// restarted worker completes the acknowledgement, the queue must drain.
+	// The failed settlement is due again after exactly one second. A restarted
+	// worker must then complete it once and drain the queue.
 	for _, sweep := range []struct {
 		at                time.Duration
 		deferred, settled int
 		status            string
 		attempts          uint64
 	}{
-		{30*time.Second - time.Nanosecond, 1, 0, quotaplex.UsageProcessing, 1},
-		{30 * time.Second, 0, 1, quotaplex.UsageSettled, 2},
+		{time.Second - time.Nanosecond, 1, 0, quotaplex.UsagePending, 1},
+		{time.Second, 0, 1, quotaplex.UsageSettled, 2},
 		{time.Minute, 0, 0, quotaplex.UsageSettled, 2},
 	} {
 		run("recover at "+sweep.at.String(), func(e *quotaplex.Engine) {
@@ -235,8 +230,18 @@ func replaySQLiteQuota(t *testing.T, seed, prefix uint64) {
 			if err != nil || ack.Status != sweep.status || ack.Attempts != sweep.attempts {
 				t.Fatalf("acknowledgement: %+v %v", ack, err)
 			}
+			if sweep.settled == 1 {
+				held -= charge
+				consumed += used
+			}
 		})
 	}
+	run("replay denial after capacity returned", func(e *quotaplex.Engine) {
+		d, err := e.Admit(ctx, sqliteLinDemand(start, "denied", "lender", 1))
+		if err != nil || d.Allowed || d.Reason != quotaplex.ReasonBudgetExhausted {
+			t.Fatalf("denial changed: %+v %v", d, err)
+		}
+	})
 	run("reject changed evidence", func(e *quotaplex.Engine) {
 		if _, err := e.EnqueueTerminal(ctx, evidence(lost, used+1)); !errors.Is(err, quotaplex.ErrConflict) {
 			t.Fatalf("changed evidence: %v", err)

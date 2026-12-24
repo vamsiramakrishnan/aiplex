@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -97,19 +98,33 @@ func TestQuotaRuntimeDiagnosticsAndLimitExpiryAlert(t *testing.T) {
 		t.Fatalf("unexpected health metrics: ok=%v %+v", ok, health)
 	}
 
-	// Pending failures should be counted in healthMetrics and deduplicated within 1 hour.
-	rt.recordRecoveryFailures("tenant-a", 0, quotaplex.RecoveryReport{
-		Failed:   2,
-		Failures: []quotaplex.RecoveryFailure{{ID: "ev-1", Code: "model_version_mismatch"}},
-	})
-	firstWarned := rt.failureWarnings[quotaFailureWarnKey{tenant: "tenant-a", kind: 0}].warnedAt
-	now = base.Add(10 * time.Minute)
-	rt.recordRecoveryFailures("tenant-a", 0, quotaplex.RecoveryReport{
-		Failed:   2,
-		Failures: []quotaplex.RecoveryFailure{{ID: "ev-1", Code: "model_version_mismatch"}},
-	})
-	if got := rt.failureWarnings[quotaFailureWarnKey{tenant: "tenant-a", kind: 0}].warnedAt; !got.Equal(firstWarned) {
-		t.Fatalf("expected identical failure within 1h to be deduplicated, warnedAt changed %v -> %v", firstWarned, got)
+	// Pending failures should be counted in healthMetrics and logged once an hour,
+	// however many there are.
+	logs := captureLog(t)
+	fake := &scriptedRecovery{}
+	rt.workers = []quotaWorker{{tenant: "tenant-a", recovery: fake}}
+	failing := func(failed int) map[string][]scriptedPage {
+		return map[string][]scriptedPage{"loans": {{report: quotaplex.RecoveryReport{
+			Done: true, Failed: failed, Failures: []quotaplex.RecoveryFailure{{ID: "loan-1", Code: "settlement_conflict"}},
+		}}}}
+	}
+	for _, scan := range []struct {
+		at     time.Duration
+		failed int
+	}{{0, 1}, {10 * time.Minute, 3}, {65 * time.Minute, 2}} {
+		now, fake.script = base.Add(scan.at), failing(scan.failed)
+		rt.pass(t.Context())
+	}
+	if n := strings.Count(logs.String(), "quota recovery has pending failures"); n != 2 || !strings.Contains(logs.String(), `"codes":{"settlement_conflict":1}`) || strings.Contains(logs.String(), "loan-1") {
+		t.Fatalf("%d warnings in 65 minutes: %s", n, logs)
+	}
+	// A failure that was gone in between is a new one, also within the hour.
+	for _, script := range []map[string][]scriptedPage{nil, failing(2)} {
+		fake.script = script
+		rt.pass(t.Context())
+	}
+	if n := strings.Count(logs.String(), "quota recovery has pending failures"); n != 3 {
+		t.Fatalf("%d warnings after the failure came back: %s", n, logs)
 	}
 
 	health, _ = rt.healthMetrics()
@@ -132,7 +147,7 @@ func TestQuotaRuntimeDiagnosticsAndLimitExpiryAlert(t *testing.T) {
 	}
 
 	// Clearing failures resets count and diagnostic warning.
-	rt.recordRecoveryFailures("tenant-a", 0, quotaplex.RecoveryReport{Failed: 0})
+	rt.pass(t.Context())
 	warnings, err = rt.Diagnostics(context.Background(), "tenant-a")
 	if err != nil {
 		t.Fatalf("Diagnostics after clear: %v", err)
