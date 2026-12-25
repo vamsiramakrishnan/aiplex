@@ -3,14 +3,11 @@
 package e2e
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -214,7 +210,7 @@ func TestVersionSkewSharedDatabase(t *testing.T) {
 	}
 
 	// Every call succeeds while the current release starts and migrates.
-	current, stop := startReplica(e, cliBin)
+	current, stop := startReplica(e, cliBin, "serve")
 	eventually(t, time.Minute, func() error {
 		expect(old, ran)
 		resp, err := http.Get(current + "/readyz")
@@ -263,7 +259,7 @@ func TestVersionSkewSharedDatabase(t *testing.T) {
 	expect(old, exhausted)
 
 	// Rollback: the previous release starts on the migrated database.
-	stop()
+	stop(syscall.SIGTERM)
 	if err := e.stack.Restart(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -291,53 +287,4 @@ func createRequestBudget(e *env, id string, requests int) {
 	anchor := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
 	e.mustCLI("budgets", "create", id, "--unit", "requests", "--amount", strconv.Itoa(requests),
 		"--window", "6h", "--anchor", anchor, "--group", devstack.DevGroup)
-}
-
-// emptySchema returns the address of an empty schema in the PostgreSQL test database.
-func emptySchema(t *testing.T) string {
-	t.Helper()
-	address, err := url.Parse(os.Getenv("AIPLEX_TEST_POSTGRES_DSN"))
-	if err != nil || address.Host == "" {
-		t.Fatal("set AIPLEX_TEST_POSTGRES_DSN to the URL of a disposable PostgreSQL database")
-	}
-	db, err := sql.Open("pgx", address.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema := "version_skew_" + strconv.Itoa(os.Getpid())
-	if _, err := db.Exec("CREATE SCHEMA " + schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := db.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
-			t.Error(err)
-		}
-		_ = db.Close()
-	})
-	query := address.Query()
-	query.Set("search_path", schema)
-	address.RawQuery = query.Encode()
-	return address.String()
-}
-
-// startReplica starts another API process of the same installation. stop ends it
-// the way a cluster does.
-func startReplica(e *env, binary string) (address string, stop func()) {
-	e.t.Helper()
-	port, err := devstack.FreePort()
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	cmd := exec.Command(binary, "serve")
-	cmd.Dir, cmd.Stdout, cmd.Stderr = e.stack.Dir, e.log, e.log
-	cmd.Env = append(e.stack.Environment(), "PORT="+strconv.Itoa(port))
-	if err := cmd.Start(); err != nil {
-		e.t.Fatal(err)
-	}
-	stop = sync.OnceFunc(func() {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		_ = cmd.Wait()
-	})
-	e.t.Cleanup(stop)
-	return "http://127.0.0.1:" + strconv.Itoa(port), stop
 }

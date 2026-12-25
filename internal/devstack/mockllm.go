@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
@@ -38,6 +39,8 @@ type MockModels struct {
 	requests []MockRequest
 	// HangLimit bounds how long a "hang" model holds a request (default 10m).
 	HangLimit time.Duration
+	// Delay is how long each answer takes, in nanoseconds. It may change while calls run.
+	Delay atomic.Int64
 	// Name labels this mock in replies ("" for the default mock), so a test
 	// can tell which of two mock backends answered.
 	Name        string
@@ -269,6 +272,13 @@ func (m *MockModels) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // behaviour applies the name-selected test behaviours. It returns true when
 // the response has been written.
 func (m *MockModels) behaviour(w http.ResponseWriter, r *http.Request, model string, rateLimited func()) bool {
+	if delay := m.Delay.Load(); delay > 0 {
+		select {
+		case <-r.Context().Done():
+			return true
+		case <-time.After(time.Duration(delay)):
+		}
+	}
 	if m.fault(w, r, model) {
 		return true
 	}

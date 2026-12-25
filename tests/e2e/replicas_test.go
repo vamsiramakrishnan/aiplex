@@ -6,9 +6,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
@@ -72,4 +78,57 @@ func dropSchemas(database, prefix string) error {
 // circuit breakers, cached answers and everything in the memory store.
 func oneProcess(o *devstack.Options) {
 	o.Env = append(o.Env, "AIPLEX_STORAGE_BACKEND=memory")
+}
+
+// emptySchema returns the address of an empty schema in the PostgreSQL test database.
+func emptySchema(t *testing.T) string {
+	t.Helper()
+	address, err := url.Parse(os.Getenv("AIPLEX_TEST_POSTGRES_DSN"))
+	if err != nil || address.Host == "" {
+		t.Fatal("set AIPLEX_TEST_POSTGRES_DSN to the URL of a disposable PostgreSQL database")
+	}
+	db, err := sql.Open("pgx", address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("e2e_%d_%s", os.Getpid(), strings.ToLower(t.Name()))
+	if _, err := db.Exec("CREATE SCHEMA " + schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+		_ = db.Close()
+	})
+	query := address.Query()
+	query.Set("search_path", schema)
+	query.Set("application_name", schema)
+	address.RawQuery = query.Encode()
+	return address.String()
+}
+
+// startReplica starts another API process of the same installation. stop sends it a
+// signal and waits until it has ended: SIGTERM ends it the way a cluster does.
+func startReplica(e *env, binary string, args ...string) (address string, stop func(os.Signal)) {
+	e.t.Helper()
+	port, err := devstack.FreePort()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	cmd := exec.Command(binary, args...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = e.stack.Dir, e.log, e.log
+	cmd.Env = append(e.stack.Environment(), "PORT="+strconv.Itoa(port))
+	if err := cmd.Start(); err != nil {
+		e.t.Fatal(err)
+	}
+	var once sync.Once
+	stop = func(how os.Signal) {
+		once.Do(func() {
+			_ = cmd.Process.Signal(how)
+			_ = cmd.Wait()
+		})
+	}
+	e.t.Cleanup(func() { stop(syscall.SIGTERM) })
+	return "http://127.0.0.1:" + strconv.Itoa(port), stop
 }
