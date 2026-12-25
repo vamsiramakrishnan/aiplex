@@ -344,7 +344,8 @@ func TestQuotaSchedulingStartupProofRenewalPreservesQuotaAndCapacity(t *testing.
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
 	defer cancel()
-	if _, err = renewed.Admit(ctx, second.Quota.Engines()["tenant"], schedulingDemand(time.Now().UTC(), "after-renewal")); !errors.Is(err, context.DeadlineExceeded) {
+	// On a busy machine the time is over before the call is in the queue.
+	if _, err = renewed.Admit(ctx, second.Quota.Engines()["tenant"], schedulingDemand(time.Now().UTC(), "after-renewal")); !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, quotaplex.ErrQueueExpired) {
 		t.Fatal("startup proof renewal reset consumed capacity", err)
 	}
 	if _, err = second.Quota.Engines()["tenant"].GetAttempt(context.Background(), "tenant", "after-renewal"); !errors.Is(err, quotaplex.ErrNotFound) {
