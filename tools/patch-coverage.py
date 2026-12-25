@@ -5,6 +5,7 @@ Usage:
   python3 -B tools/patch-coverage.py --profile cover.out --base origin/main
   python3 -B tools/patch-coverage.py --profile cover.out --base HEAD^1 \
       --measured-elsewhere internal/registry/sqlstore --measured-elsewhere internal/api
+  python3 -B tools/patch-coverage.py --profile api.out --base HEAD^1 --only internal/api
 
 The script diffs the merge base of --base and HEAD against HEAD, keeps the
 added and modified lines of non-test .go files, and looks each line up in a
@@ -22,8 +23,8 @@ covered. Each is printed with its reason:
                   so the measured build did not compile it; excluded.
   no-statements   the file's package is in the profile but the file is not:
                   it declares no executable statements; excluded.
-  elsewhere       the package matches --measured-elsewhere (another CI job
-                  tests it); excluded.
+  elsewhere       the package matches --measured-elsewhere; excluded. Another
+                  CI job runs this script for it, with --only.
   unmeasured      the package has no coverage data at all. This FAILS the gate
                   unless --allow-unmeasured is given: a package nobody
                   measures is not evidence of coverage.
@@ -127,6 +128,8 @@ def main() -> int:
     ap.add_argument("--threshold", type=float, default=60.0, help="minimum percent of changed executable lines covered")
     ap.add_argument("--measured-elsewhere", action="append", default=[], metavar="DIR",
                     help="package directory (and below) that another job measures; excluded, not failed")
+    ap.add_argument("--only", action="append", default=[], metavar="DIR",
+                    help="package directory (and below) to judge; the default is every package")
     ap.add_argument("--allow-unmeasured", action="store_true",
                     help="report packages with no coverage data instead of failing")
     ap.add_argument("--max-print", type=int, default=200, help="maximum uncovered lines to print")
@@ -135,6 +138,8 @@ def main() -> int:
     module = module_path()
     blocks, packages = load_profiles(args.profile, module)
     changes = changed_lines(args.base, args.head)
+    if args.only:
+        changes = {path: lines for path, lines in changes.items() if under(path, args.only)}
 
     covered = executable = 0
     uncovered: list[str] = []

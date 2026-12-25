@@ -88,6 +88,8 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2 # and the base, for the patch coverage gate
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
@@ -133,7 +135,10 @@ jobs:
       - name: Go test (-race, sqlstore on PostgreSQL and SQLite)
         env:
           AIPLEX_TEST_POSTGRES_DSN: postgres://aiplex_test:local-test-only@127.0.0.1:5432/aiplex_test?sslmode=disable
-        run: go test -race ./internal/registry/sqlstore -count=1 -shuffle=on -v
+        run: go test -race ./internal/registry/sqlstore -count=1 -shuffle=on -covermode=atomic -coverprofile="$RUNNER_TEMP/cover.out" -v
+      - name: Patch coverage of the SQL store (pull requests)
+        if: github.event_name == 'pull_request'
+        run: python3 -B tools/patch-coverage.py --profile "$RUNNER_TEMP/cover.out" --base HEAD^1 --only internal/registry/sqlstore
 
   envoy-ingress:
     name: Envoy ingress and inspection
@@ -322,6 +327,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2 # and the base, for the patch coverage gate
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -345,7 +352,11 @@ jobs:
           echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
 
       - name: Go test (-race, api)
-        run: go test -race -count=1 -shuffle=on -v ./internal/api
+        run: go test -race -count=1 -shuffle=on -covermode=atomic -coverprofile="$RUNNER_TEMP/cover.out" -v ./internal/api
+
+      - name: Patch coverage of the API handlers (pull requests)
+        if: github.event_name == 'pull_request'
+        run: python3 -B tools/patch-coverage.py --profile "$RUNNER_TEMP/cover.out" --base HEAD^1 --only internal/api
 
   e2e-race:
     name: End-to-end (race)
