@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -155,6 +156,45 @@ func TestPostgresMigrationLockCancellation(t *testing.T) {
 	defer cancel()
 	if _, err = Open(ctx, DialectPostgres, dsn); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("lock ignored cancellation: %v", err)
+	}
+}
+
+// Replicas that start together wait for each other's migrations. One that was
+// too late once must not lose five seconds, the pause that goose has by default.
+func TestPostgresMigrationLockIsTakenSoon(t *testing.T) {
+	dsn := postgresTestDSN(t)
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	first, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if _, err = first.ExecContext(t.Context(), `SELECT pg_advisory_lock($1)`, int64(0x4149504c4558)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	opened := make(chan error, 1)
+	go func() {
+		second, err := Open(ctx, DialectPostgres, dsn+"&application_name="+t.Name())
+		if err == nil {
+			err = second.Close()
+		}
+		opened <- err
+	}()
+	wait.UntilErr(t, 4*time.Second, "the second replica to be refused once", func() error {
+		return db.QueryRowContext(ctx, `SELECT 1 FROM pg_stat_activity
+			WHERE application_name = $1 AND state = 'idle' AND query LIKE '%pg_try_advisory_lock%'`, t.Name()).Scan(new(int))
+	})
+	if _, err = first.ExecContext(t.Context(), `SELECT pg_advisory_unlock($1)`, int64(0x4149504c4558)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-opened; err != nil {
+		t.Fatalf("the second replica did not start in time: %v", err)
 	}
 }
 

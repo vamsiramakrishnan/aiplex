@@ -182,7 +182,9 @@ func (s *Store) migrationProvider(source fs.FS) (*goose.Provider, error) {
 	dialect := goose.DialectSQLite3
 	if s.dialect == DialectPostgres {
 		dialect = goose.DialectPostgres
-		locker, err := lock.NewPostgresSessionLocker(lock.WithLockID(0x4149504c4558))
+		// Replicas that start together take turns. Each asks once a second, for
+		// at most five minutes.
+		locker, err := lock.NewPostgresSessionLocker(lock.WithLockID(0x4149504c4558), lock.WithLockTimeout(1, 300))
 		if err != nil {
 			return nil, err
 		}

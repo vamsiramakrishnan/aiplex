@@ -37,9 +37,10 @@ needs no schema change. A database that has a higher version but lacks a lower
 one is refused, so new files are merged in the order of their numbers.
 
 PostgreSQL migrations hold a session advisory lock for the complete sequence.
-SQLite startup holds an exclusive portable file lock on the resolved database
-filename plus `.migration.lock`; named in-memory databases are serialized within
-the process. The lock is acquired before the first driver connection, including
+Replicas that start together take turns: each asks for the lock once a second, for at
+most five minutes. SQLite startup holds an exclusive portable file lock on the
+resolved database filename plus `.migration.lock`; named in-memory databases are
+serialized within the process. The lock is acquired before the first driver connection, including
 ping and connection-string PRAGMAs, and remains held through migration completion.
 Plain paths and local `file:` URIs resolve their lock identity without opening the
 database. Repeated URI `mode` parameters, NULs and dangling final symlinks are
