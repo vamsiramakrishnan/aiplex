@@ -280,6 +280,12 @@ as unknown. Show in every balance how many requests were booked with an
 estimate. The booking is final. A report that arrives later is refused and
 cannot charge the call again.
 
+However a call ends, on whichever replica, and whatever that replica can reach
+at that moment, the budget agrees with the provider: it holds the whole
+reservation, or it has booked what the provider served, or it has booked an
+estimate that says so. `FuzzCallEndings` ends generated calls in every way, kills
+replicas and cuts them off from their database, and compares after every step.
+
 ### `spend.overrun` A discredited limit cannot authorize another dispatch
 
 Record actual usage when known. Recheck exposure before dispatch, including

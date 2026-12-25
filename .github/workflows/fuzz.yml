@@ -52,6 +52,8 @@ jobs:
             target: FuzzQuotaPriceParity
           - package: ./pkg/quotaplex
             target: FuzzQuotaSettlementHistory
+          - package: ./pkg/accounting
+            target: FuzzCallEndings
           - package: ./pkg/modelapi
             target: FuzzBatchUsageParity
           - package: ./pkg/modelapi

@@ -199,6 +199,7 @@ CONTRACTS = {
             "TestProvisionalUsageTakesTheBestKnownQuantity", "TestProvisionalSettlementIsFinal",
             "TestEstimateFromTheDispatchIsKeptUnlessReplaced",
         ),
+        "pkg/accounting": ("FuzzCallEndings",),
         "pkg/modelapi": ("TestLeaseReceivesTheSizeOfTheGeneratedText", "TestLeaseReceivesTheSizeOfACompleteAnswer"),
     },
     "spend.overrun": {
