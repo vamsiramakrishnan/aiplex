@@ -5,11 +5,11 @@ import (
 	"io"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
 // Text and utility operations on provider surfaces: client-facing paths
@@ -192,12 +192,8 @@ func (h *ConnectedHandler) AccessPointResource(protocol string) http.HandlerFunc
 			return
 		}
 		identity := GetWIFIdentity(r.Context())
-		type candidate struct {
-			ref string
-			id  string
-			op  modelapi.Operation
-		}
-		var candidates, owned []candidate
+		var surfaces []resources.Record // those that serve the operation
+		var named modelapi.Resource     // in the path, and so the same for each of them
 		seen := map[string]bool{}
 		var refs []string
 		for _, entry := range ap.Models {
@@ -236,32 +232,24 @@ func (h *ConnectedHandler) AccessPointResource(protocol string) http.HandlerFunc
 			if !ok {
 				continue
 			}
-			c := candidate{ref: entry.SurfaceRef, id: params["id"], op: op}
-			candidates = append(candidates, c)
-			if c.id != "" && op.Stateful {
-				ownership := resourceOwnership{store: h.Store, namespace: strconv.FormatUint(record.Revision, 10)}
-				if ownership.Check(r.Context(), modelapi.Owner{TenantID: tenant, PrincipalID: identity.PrincipalID, SurfaceID: entry.SurfaceRef}, modelapi.Resource{Kind: op.ResourceKind, ID: c.id}) == nil {
-					owned = append(owned, c)
-				}
-			}
+			surfaces = append(surfaces, record)
+			named = modelapi.Resource{Kind: op.ResourceKind, ID: params["id"]}
 		}
-		if len(candidates) == 0 {
+		if len(surfaces) == 0 {
 			fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "no model surface of this access point serves this operation")
 			return
 		}
-		chosen := candidates[0]
-		if chosen.id != "" {
-			switch len(owned) {
-			case 0:
+		if named.ID != "" {
+			surfaces = h.owningSurfaces(r.Context(), tenant, identity.PrincipalID, named, surfaces)
+			if len(surfaces) == 0 {
 				fail(w, r, http.StatusNotFound, "NOT_FOUND", "resource not found")
 				return
-			case 1:
-				chosen = owned[0]
-			default:
+			}
+			if len(surfaces) > 1 {
 				fail(w, r, http.StatusConflict, "AMBIGUOUS_RESOURCE", "resource is owned through more than one surface of this access point")
 				return
 			}
-		} else if len(candidates) > 1 {
+		} else if len(surfaces) > 1 {
 			fail(w, r, http.StatusBadRequest, "AMBIGUOUS_SURFACE", "this operation names no model or resource and this access point has several surfaces serving it; use an access point with exactly one")
 			return
 		}
@@ -269,7 +257,8 @@ func (h *ConnectedHandler) AccessPointResource(protocol string) http.HandlerFunc
 			fail(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "access point QoS requires quota enforcement, which is not configured")
 			return
 		}
-		inner := delegateRequest(r, call, "/api/v1/llm/gateway/"+chosen.ref+local, chosen.ref, data)
+		surface := surfaces[0].ID
+		inner := delegateRequest(r, call, "/api/v1/llm/gateway/"+surface+local, surface, data)
 		writer := &nativeErrorWriter{ResponseWriter: w, protocol: protocol, call: call}
 		defer writer.finish()
 		h.ClientGateway(writer, inner)

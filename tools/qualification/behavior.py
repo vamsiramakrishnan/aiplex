@@ -453,6 +453,8 @@ CONTRACTS = {
         "internal/api": (
             "TestA2AGatewayOwnershipBeforeDispatch", "TestRequiredAccessPointPreservesAdmittedWebSocketSession",
             "TestTaskBelongsToItsFirstCallerOnEveryWay", "TestTaskOwnerThatCannotBeStored",
+            "TestCallersKeepWhatTheyMadeWhenASurfaceIsSaved", "TestOwnersAreSharedWithTheLastRelease",
+            "TestResourceStaysWithItsFirstOwner", "TestRoutedFollowUpFindsItsBackendAfterTheSurfaceIsSaved",
             "TestRefusedCallTakesNoTask", "TestSharedAgentTaskGoesToTheFirstAnswer",
         ),
         "pkg/a2aprotocol": ("TestTaskKeepsItsFirstOwner", "TestTaskOfTwoCallersAtTheSameTime", "TestAgentReadsTheCheckedTask"),

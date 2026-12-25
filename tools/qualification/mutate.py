@@ -240,6 +240,12 @@ CASES = (
         "return nil\n",
         "TestBatchAsksAgainForTheModelsOfItsFile", "a batch without the right to a model",
     ),
+    Mutation(
+        "share-model-resources", "internal/api/connected_execution.go",
+        "owned.Owner != o {",
+        "owned.TenantID != o.TenantID {",
+        "TestResourceStaysWithItsFirstOwner", "bob took the response",
+    ),
 )
 
 

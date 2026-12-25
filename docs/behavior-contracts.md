@@ -453,9 +453,10 @@ Knowing a task, response or history ID never grants access, on any route that
 reaches the agent or model. The first caller whose request goes out keeps the ID
 at that agent, through every connection with its address, also when two call at
 the same moment on two replicas. Check ownership before forwarding a request,
-and refuse it when the owner cannot be read. A WebSocket upgrade cannot
-pre-authorize every subsequent operation. Check each new response against the
-caller and access point. Bound the state retained for completed responses.
+and refuse it when the owner cannot be read. An operator who saves the model
+surface or the agent connection again changes no owner. A WebSocket upgrade
+cannot pre-authorize every subsequent operation. Check each new response against
+the caller and access point. Bound the state retained for completed responses.
 
 ### `batch.settlement` Wait for complete batch results
 

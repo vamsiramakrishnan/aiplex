@@ -150,7 +150,7 @@ func (h *ConnectedHandler) nativeModelOptions(
 		AllowShared: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation) bool {
 			return h.authorize(r, "llm:surface:"+id+":shared-admin") == nil
 		},
-		Ownership:         resourceOwnership{store: h.Store, namespace: strconv.FormatUint(record.Revision, 10)},
+		Ownership:         resourceOwnership{store: h.Store, revision: record.Revision},
 		LiveDialer:        liveDialer,
 		AllowHTTPForTests: h.Development,
 		BeforeDispatch: func(ctx context.Context) error {
@@ -599,15 +599,33 @@ func writeAgentInvokeResponse(w http.ResponseWriter, r *http.Request, id string,
 	})
 }
 
+// resourceOwnership remembers which caller made a resource at the provider of a
+// surface. The key is the surface, the kind and the provider's ID, so a surface
+// that an operator saves again takes nothing from its callers. An ID stays with
+// its first owner: a provider may let a client choose it.
+//
+// Version 2.2.0 had the revision of the surface in the key as well. For one
+// release that record is written too, for the replicas of 2.2.0 beside this one,
+// and what they and earlier versions wrote is found under the last revisions.
 type resourceOwnership struct {
-	store     resources.Store
-	namespace string
+	store    resources.Store
+	revision uint64 // of the surface
 }
 
-func ownershipID(o modelapi.Owner, r modelapi.Resource) string {
-	b, _ := json.Marshal([]string{o.SurfaceID, r.Kind, r.ID})
+const (
+	resourceOwnerKind = "model-resource-owner"
+	// earlierRevisions bounds what an ID that nobody made costs: one read each.
+	earlierRevisions = 20
+)
+
+func ownershipID(surfaceID string, r modelapi.Resource) string {
+	b, _ := json.Marshal([]string{surfaceID, r.Kind, r.ID})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+func earlierOwnershipID(surfaceID string, revision uint64, r modelapi.Resource) string {
+	return ownershipID(surfaceID+"@"+strconv.FormatUint(revision, 10), r)
 }
 
 // ownedResource is the stored record. Models are those that the lines of a
@@ -627,9 +645,13 @@ func (s resourceOwnership) Check(ctx context.Context, o modelapi.Owner, r modela
 }
 
 func (s resourceOwnership) BindFile(ctx context.Context, o modelapi.Owner, r modelapi.Resource, models []string) error {
-	id := ownershipID(modelapi.Owner{TenantID: o.TenantID, PrincipalID: o.PrincipalID, SurfaceID: o.SurfaceID + "@" + s.namespace}, r)
-	payload, _ := json.Marshal(ownedResource{o, models})
-	_, e := s.store.Put(ctx, resources.Record{TenantID: o.TenantID, Kind: "model-resource-owner", ID: id, Spec: payload}, 0)
+	spec, _ := json.Marshal(ownedResource{o, models})
+	record := func(id string) resources.BatchOp {
+		return resources.BatchOp{Record: resources.Record{TenantID: o.TenantID, Kind: resourceOwnerKind, ID: id, Spec: spec}}
+	}
+	_, e := resources.ApplyChunkedBatch(ctx, s.store, o.TenantID, resourceOwnerKind, []resources.BatchOp{
+		record(ownershipID(o.SurfaceID, r)), record(earlierOwnershipID(o.SurfaceID, s.revision, r)),
+	})
 	if !errors.Is(e, resources.ErrConflict) {
 		return e
 	}
@@ -641,18 +663,59 @@ func (s resourceOwnership) BindFile(ctx context.Context, o modelapi.Owner, r mod
 }
 
 func (s resourceOwnership) FileModels(ctx context.Context, o modelapi.Owner, r modelapi.Resource) ([]string, error) {
-	rec, e := s.store.Get(ctx, o.TenantID, "model-resource-owner", ownershipID(modelapi.Owner{TenantID: o.TenantID, PrincipalID: o.PrincipalID, SurfaceID: o.SurfaceID + "@" + s.namespace}, r))
+	owned, e := s.present(ctx, o, r)
+	if errors.Is(e, resources.ErrNotFound) {
+		owned, e = s.earlier(ctx, o, r)
+	}
+	return owned.Models, e
+}
+
+func (s resourceOwnership) present(ctx context.Context, o modelapi.Owner, r modelapi.Resource) (ownedResource, error) {
+	return s.read(ctx, o, ownershipID(o.SurfaceID, r))
+}
+
+// earlier searches the records that have a revision in their key.
+func (s resourceOwnership) earlier(ctx context.Context, o modelapi.Owner, r modelapi.Resource) (owned ownedResource, e error) {
+	e = resources.ErrNotFound
+	for n := s.revision; errors.Is(e, resources.ErrNotFound) && n > 0 && s.revision-n < earlierRevisions; n-- {
+		owned, e = s.read(ctx, o, earlierOwnershipID(o.SurfaceID, n, r))
+	}
+	return owned, e
+}
+
+// read returns a record of the caller, and an error for one of somebody else.
+func (s resourceOwnership) read(ctx context.Context, o modelapi.Owner, id string) (ownedResource, error) {
+	rec, e := s.store.Get(ctx, o.TenantID, resourceOwnerKind, id)
 	if e != nil {
-		return nil, e
+		return ownedResource{}, e
 	}
 	var owned ownedResource
 	if e = json.Unmarshal(rec.Spec, &owned); e != nil {
-		return nil, e
+		return ownedResource{}, e
 	}
 	if owned.Owner != o {
-		return nil, fmt.Errorf("resource owner mismatch")
+		return ownedResource{}, fmt.Errorf("resource owner mismatch")
 	}
-	return owned.Models, nil
+	return owned, nil
+}
+
+// owningSurfaces returns those of the surfaces through which the caller made a
+// resource. It asks every surface for a present record first: the search for an
+// earlier one takes many reads for each surface that does not own the resource.
+func (h *ConnectedHandler) owningSurfaces(ctx context.Context, tenant, principal string, r modelapi.Resource, surfaces []resources.Record) []resources.Record {
+	for _, find := range []func(resourceOwnership, context.Context, modelapi.Owner, modelapi.Resource) (ownedResource, error){resourceOwnership.present, resourceOwnership.earlier} {
+		var owning []resources.Record
+		for _, surface := range surfaces {
+			owner := modelapi.Owner{TenantID: tenant, PrincipalID: principal, SurfaceID: surface.ID}
+			if _, e := find(resourceOwnership{h.Store, surface.Revision}, ctx, owner, r); e == nil {
+				owning = append(owning, surface)
+			}
+		}
+		if len(owning) > 0 {
+			return owning
+		}
+	}
+	return nil
 }
 
 // copyNativeStream sends the head with the first byte: until then a call that breaks

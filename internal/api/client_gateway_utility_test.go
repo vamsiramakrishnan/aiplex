@@ -290,6 +290,16 @@ func TestAccessPointUtilityRoutesAndModelLessRule(t *testing.T) {
 			t.Fatal("create", model, w.Code, w.Body.String())
 		}
 	}
+	// An operator who saves the surfaces again takes none of it away.
+	for _, id := range []string{"resp-a", "resp-b", "gem"} {
+		record, err := f.store.Get(t.Context(), "tenant", "model-surface", id)
+		if err == nil {
+			_, err = f.store.Put(t.Context(), record, record.Revision)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, id := range []string{"resp_a", "resp_b"} {
 		before := len(seen)
 		if w := f.do("GET", "/ap/util/v1/responses/"+id, "", jsonHeader, app); w.Code != 200 || !strings.Contains(w.Body.String(), id) {

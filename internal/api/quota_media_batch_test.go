@@ -267,6 +267,7 @@ func openManagedMessageBatch(t *testing.T) (*mediaFixture, string, []byte) {
 // partial or repeated fetch, recorded once on the ledger.
 func TestManagedMessageBatchSettlesOnceFromResults(t *testing.T) {
 	m, batchAttempt, full := openManagedMessageBatch(t)
+	m.saveSurface(t) // an open batch settles also when an operator has saved its surface
 	partial, _ := os.ReadFile("../../pkg/modelapi/testdata/usage-formats/anthropic/batch-results-partial.jsonl")
 	m.route("GET", "/v1/messages/batches/msgbatch_q1/results", mediaRoute{200, "application/binary", partial, false})
 	if w := m.call(t, "GET", "/v1/messages/batches/msgbatch_q1/results", "", "", nil); w.Code != 200 {

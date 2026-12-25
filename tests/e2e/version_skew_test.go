@@ -270,6 +270,53 @@ func TestVersionSkewSharedDatabase(t *testing.T) {
 	settled(amount+2, old)
 }
 
+// TestVersionSkewConversations is a rolling upgrade in the middle of
+// conversations: each replica goes on with what the other one began.
+func TestVersionSkewConversations(t *testing.T) {
+	previous, database := previousBinary(t), emptySchema(t)
+	e, alice := conversationEnv(t, func(o *devstack.Options) {
+		o.APIBinary, o.APIArgs = previous, []string{"serve"}
+		o.Env = append(o.Env, "AIPLEX_STORAGE_BACKEND=postgres", "AIPLEX_DATABASE_URL="+database)
+	})
+	old := e.stack.APIURL
+	current, _ := startReplica(e, cliBin, "serve")
+	ready(t, current)
+	both := func() (atOld, atCurrent string) {
+		t.Helper()
+		atOld, atCurrent = begin(t, old, e.stack.Token), begin(t, current, e.stack.Token)
+		goesOn(t, current, e.stack.Token, atOld)
+		goesOn(t, old, e.stack.Token, atCurrent)
+		if status, _ := converse(t, current, alice, atOld); status != http.StatusForbidden {
+			t.Fatalf("next turn of another user: %d", status)
+		}
+		return atOld, atCurrent
+	}
+	atOld, atCurrent := both()
+
+	// After the surface is saved the current release goes on with both. The
+	// previous one refuses them, which is what the current one repairs.
+	saveSurface(e, current, "local-responses")
+	goesOn(t, current, e.stack.Token, atOld)
+	goesOn(t, current, e.stack.Token, atCurrent)
+	both()
+}
+
+// ready waits until an API process that has just started serves requests.
+func ready(t *testing.T, server string) {
+	t.Helper()
+	eventually(t, time.Minute, func() error {
+		resp, err := http.Get(server + "/readyz")
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return errString(resp.Status)
+		}
+		return nil
+	})
+}
+
 // previousBinary is the unified binary of the release to upgrade from.
 func previousBinary(t *testing.T) string {
 	t.Helper()

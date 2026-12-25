@@ -164,6 +164,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Five failed calls in a row, also those of one caller, locked an agent, an agent connection or a skill for the whole tenant, and so did the refusal of five callers by a policy. The lock stayed when the agent worked again. [Only an operator, or the negative feedback of three people](docs/a2a-skills-audit.md#how-trust-is-earned-and-lost), does that now, and only failures of the agent itself count against its trust.
 - The usage ledger said that an agent had failed when AIPlex had no credential for it or could not build the call. Such a call has the class [`invocation_failed`](docs/usage-ledger.md#error-classes) now. A shared agent whose model or child call was refused has the class of that refusal, or `forbidden`.
 - A clear of a quarantine overwrote one that another operator set while it ran. The newer decision holds now, and the clear [ends with `409 QUARANTINE_CHANGED`](docs/a2a-skills-audit.md#how-trust-is-earned-and-lost) and its reason.
+- Saving a model surface, even without a change, took the files, batches, stored responses, caches and interactions away from the callers who had made them, and an open batch held its quota. They [stay with their owner](docs/model-surfaces.md#stateful-isolation) now, and callers get back what up to 19 saves on 2.2.0 had taken.
 
 **Limits, load shedding and the audit log**
 

@@ -30,6 +30,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -585,17 +586,17 @@ func (x *routeExchange) owningBackend(ctx context.Context) (int, bool) {
 	if ref.ID == "" {
 		return 0, false
 	}
-	for i, b := range x.backends {
-		record, err := x.h.Store.Get(ctx, x.tenant, "model-surface", b.SurfaceRef)
-		if err != nil {
-			continue
-		}
-		owner := resourceOwnership{store: x.h.Store, namespace: strconv.FormatUint(record.Revision, 10)}
-		if owner.Check(ctx, modelapi.Owner{TenantID: x.tenant, PrincipalID: x.principal, SurfaceID: b.SurfaceRef}, ref) == nil {
-			return i, true
+	var surfaces []resources.Record
+	for _, b := range x.backends {
+		if record, err := x.h.Store.Get(ctx, x.tenant, "model-surface", b.SurfaceRef); err == nil {
+			surfaces = append(surfaces, record)
 		}
 	}
-	return 0, false
+	owning := x.h.owningSurfaces(ctx, x.tenant, x.principal, ref, surfaces)
+	if len(owning) == 0 {
+		return 0, false
+	}
+	return slices.IndexFunc(x.backends, func(b routing.Backend) bool { return b.SurfaceRef == owning[0].ID }), true
 }
 
 // prices computes each backend's comparable price for lowest_cost: the

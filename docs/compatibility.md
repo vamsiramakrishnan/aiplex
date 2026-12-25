@@ -54,7 +54,9 @@ callers.
 - save longer [budget texts](#budget-texts),
 - repeat an [`adjustments:bulk`](#moving-data-and-bulk-adjustments) request,
 - repeat a [sign-out](#delegated-oauth-sessions) that answered `502`,
-- change the `endpoint` of an [agent connection](#agents-their-tasks-and-trust).
+- change the `endpoint` of an [agent connection](#agents-their-tasks-and-trust),
+- save a [model surface](#model-batches-and-stored-responses) whose callers keep files, batches
+  or stored responses.
 
 **When the last 2.2.0 replica has stopped**
 
@@ -411,6 +413,21 @@ left no trace: repeat it. While a replica cannot read the first secret, calls ge
   request itself.
 - A caller who lacks a grant on a model surface gets `403` with `missing grant(s):` and the
   scopes instead of `operation denied`. The code is still `ACTION_DENIED`.
+
+**Owners**
+
+- What a caller made on a model surface [stays theirs](model-surfaces.md#stateful-isolation)
+  when the surface is saved again. What was made through 2.2.0 is found for the next 19 saves
+  of its surface. So callers can use again what a save had taken from them, and an open batch
+  settles when its owner fetches the results. From the 20th save on they are refused.
+- An ID at the provider stays with its first owner on that surface. On 2.2.0 a save of the
+  surface forgot the owners. If a server gives out the same IDs again, for example after a
+  restart or because the surface moved to another server, save the surface under a new ID.
+  Otherwise the first owner can read what a later caller makes under the same ID.
+- While both versions run, each owner is stored for both, so callers can go on with a
+  conversation on either. A 2.2.0 replica still refuses what was made before the last save
+  of the surface: leave the model surfaces as they are until the rollout is over. The same
+  holds after a rollback.
 
 ### Requests with text that cannot be stored
 

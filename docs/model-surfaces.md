@@ -274,6 +274,15 @@ IDs, cached-content references, long-running prediction operation names and Live
 resumption handles require matching ownership. Cross-tenant or cross-principal
 resource reuse fails before upstream credential acquisition.
 
+The API keeps one owner for each surface, resource kind and upstream ID. Saving the
+surface again, also with other settings, changes no owner: callers go on using
+their files, batches, stored responses and caches. An ID stays with its first owner
+on that surface. If the provider gives the same ID to a second caller, that answer
+is withheld: a server may let its clients choose IDs. A server that numbers its
+responses repeats IDs after a restart, and a surface that moves to another such
+server meets them again. Save the surface under a new ID then. Otherwise the first
+owner can read what a later caller makes under the same ID.
+
 Native list endpoints expose shared provider resources, so they require an
 explicit `AllowShared` authorization decision in addition to ordinary operation
 authorization. Deployment-wide list visibility is not implied by owning one ID.

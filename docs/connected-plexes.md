@@ -40,8 +40,9 @@ tenant grants are rejected. Request bodies and custom headers never select a
 tenant. Native invocation additionally requires resource/action grants, e.g.
 `llm:surface:flash:models.generateContent` and `llm:model:gemini-example`.
 Interactions selecting an agent also need `llm:agent:<id>`. Shared upstream list
-operations need `llm:surface:<id>:shared-admin`; stateful resources bind to their
-principal, tenant and surface revision.
+operations need `llm:surface:<id>:shared-admin`; stateful resources belong to the
+principal, tenant and surface that created them
+([stateful isolation](model-surfaces.md#stateful-isolation)).
 
 Set `AIPLEX_CONNECTIONS_FILE` to an operator-owned configuration file:
 

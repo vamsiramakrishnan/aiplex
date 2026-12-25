@@ -77,7 +77,7 @@ run((*suite, "TestVersionSkewPersistentUpgrade"), E2E_API_SOURCE=str(previous),
 if version == "v2.2.0":
     print("Rolling upgrade from v2.2.0 on one PostgreSQL database", flush=True)
     if dsn := os.environ.get("AIPLEX_TEST_POSTGRES_DSN"):
-        run(("TestVersionSkewSharedDatabase",), E2E_PREVIOUS_BINARY=str(binary),
+        run(("TestVersionSkewSharedDatabase", "TestVersionSkewConversations"), E2E_PREVIOUS_BINARY=str(binary),
             AIPLEX_TEST_POSTGRES_DSN=dsn)
     else:
         print("not run: AIPLEX_TEST_POSTGRES_DSN is not set", flush=True)

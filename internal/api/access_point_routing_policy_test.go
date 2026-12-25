@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +60,7 @@ func TestRoutedStateOwnerStillRequiresPrice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ownership := resourceOwnership{store: f.store, namespace: strconv.FormatUint(record.Revision, 10)}
+	ownership := resourceOwnership{store: f.store, revision: record.Revision}
 	owner := modelapi.Owner{TenantID: "tenant", PrincipalID: "alice", SurfaceID: "b"}
 	if err := ownership.Bind(ctx, owner, modelapi.Resource{Kind: "response", ID: "resp_1"}); err != nil {
 		t.Fatal(err)
