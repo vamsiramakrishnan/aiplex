@@ -122,7 +122,8 @@ use indexed seeks. PostgreSQL resource ordering explicitly uses the `C` collatio
 to match bytewise logical-ID order across backends. Firestore scans a bounded page
 and skips tombstones; an empty page with a continuation is valid. Apply the
 `module_resources_by_namespace_id` composite index from
-`deploy/terraform/firestore.tf` before enabling Firestore paged reads.
+`deploy/terraform/firestore.tf` before enabling Firestore paged reads. Creating and
+deleting a memory namespace read pages too.
 
 The generic resource endpoints, access-point list and budget list opt into a page
 envelope when `limit` or `cursor` is present:

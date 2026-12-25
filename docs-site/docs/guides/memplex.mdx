@@ -36,6 +36,10 @@ aiplex memory entries get team-notes runbook/deploy
 aiplex memory search team-notes --query "canary ring" --limit 5
 ```
 
+`aiplex memory namespaces delete team-notes` deletes the entries first and the namespace last. Whoever then creates a namespace with the same ID finds it empty. Others can use the namespace until it is gone. What they write during the delete goes with it, even if the write was accepted.
+
+With many entries the delete takes longer than the command waits. It goes on without the command for up to an hour, and is done when `aiplex memory namespaces get team-notes` does not find the namespace. If it fails, run the command again.
+
 ## Step 3: Expose namespaces as MCP tools on an access point
 
 Attach allowed namespace IDs under `memory_namespaces` on any `AccessPoint` spec:

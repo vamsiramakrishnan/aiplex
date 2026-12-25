@@ -21,7 +21,8 @@ func (s *Service) SearchEntries(ctx context.Context, caller sharing.Caller, q Se
 		return nil, err
 	}
 	now := s.currentTime()
-	if _, _, err := s.loadAndAuthorizeNamespace(ctx, caller, q.Namespace, sharing.VerbRead, now); err != nil {
+	_, ns, err := s.loadAndAuthorizeNamespace(ctx, caller, q.Namespace, sharing.VerbRead, now)
+	if err != nil {
 		return nil, err
 	}
 	if q.Limit < 0 {
@@ -53,7 +54,7 @@ func (s *Service) SearchEntries(ctx context.Context, caller sharing.Caller, q Se
 		return []SearchResult{}, nil
 	}
 
-	entries, err := s.collectMatchingLiveEntries(ctx, caller.TenantID, q.Namespace, q.Prefix, q.Tag, q.Tags, now)
+	entries, err := s.collectMatchingLiveEntries(ctx, ns, q.Prefix, q.Tag, q.Tags, now)
 	if err != nil {
 		return nil, err
 	}

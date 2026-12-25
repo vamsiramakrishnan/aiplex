@@ -440,7 +440,9 @@ CONTRACTS = {
     },
     "workspace.evidence": {
         "pkg/memplex": (
-            "TestNamespaceLifecycleDefaultsValidationCASAndCleanup",
+            "TestNamespaceLifecycleDefaultsValidationCASAndCleanup", "TestNobodyReadsWhatIsGoneOrSomebodyElses",
+            "TestRequestsUnderWayWhenANamespaceChangesHands", "TestADeleteIsFinishedOrCanBeRepeated",
+            "TestADeleteHoldsNobodyUp", "TestEntriesLeftByAnEarlierReleaseAreNotRead",
             "TestEntryKeysHooksDigestCapacityTTLAndConcurrency",
             "TestZeroExistenceOracleSharingACLsAndDelegationGuards",
         ),

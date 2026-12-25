@@ -441,9 +441,11 @@ fails with its reason.
 ### `workspace.evidence` Distinguish stored facts from unverified reports
 
 Enforce namespace visibility, revision, capacity and expiry on shared memory.
-A conflicting write cannot silently replace a newer value. An unsigned
-workspace report stays unverified. Preserve unknown run effects for follow-up
-and keep other tenants' evidence private.
+A conflicting write cannot silently replace a newer value. An entry belongs to
+one namespace and not to its ID: the next owner of the ID reads none of it. A
+delete that stops halfway can be repeated, and nobody waits for one that takes
+long. An unsigned workspace report stays unverified. Preserve unknown run
+effects for follow-up and keep other tenants' evidence private.
 
 ## Delivering a model response
 

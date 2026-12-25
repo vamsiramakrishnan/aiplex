@@ -58,7 +58,8 @@ callers.
 - save a [model surface](#model-batches-and-stored-responses) whose callers keep files, batches
   or stored responses,
 - fetch the [results of Anthropic batches](#model-batches-and-stored-responses) with
-  `batches.results(id)` of an official SDK.
+  `batches.results(id)` of an official SDK,
+- create a [memory namespace](#memory) with the ID of a deleted one.
 
 **When the last 2.2.0 replica has stopped**
 
@@ -455,6 +456,28 @@ left no trace: repeat it. While a replica cannot read the first secret, calls ge
   [reviewed reconciliation](quotaplex-administration.md#reviewed-terminal-reconciliation).
 - A list of Anthropic batches that AIPlex cannot read is refused with
   `502 UPSTREAM_RESPONSE_INVALID`. It was passed on.
+
+### Memory
+
+**Deleted namespaces**
+
+- The delete of a memory namespace removes the entries first and the namespace last. Others
+  can write to the namespace until then, and what they write goes with it.
+- The delete goes on for up to an hour when the client stops waiting, as the CLI does after 30
+  seconds. It is done when `aiplex memory namespaces get` does not find the namespace. If it
+  fails, or if its replica stops meanwhile, repeat it.
+- 2.2.0 could leave entries behind, which the next owner of the ID could read. This release
+  does not show them, and deletes them when somebody creates a namespace with the same ID. To
+  remove them now, create one yourself and delete it.
+- An entry of 2.2.0 does not say to which namespace it belongs. If it is older than the
+  namespace, it counts as left behind and is not shown. Where the clocks of two replicas were
+  apart, that can hit an entry that was written right after its namespace was created: write
+  it again.
+- A 2.2.0 replica still shows the next owner what is left. As long as one is running, and
+  after a rollback, create no namespace with the ID of a deleted one.
+- On Firestore, creating and deleting a namespace needs the index
+  `module_resources_by_namespace_id` of `deploy/terraform/firestore.tf`, which 2.2.0 shipped.
+  Without it the answer is `503 MEMPLEX_UNAVAILABLE`.
 
 ### Requests with text that cannot be stored
 

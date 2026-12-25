@@ -143,25 +143,44 @@ func decodeNamespaceRecord(rec resources.Record, expectedTenant string) (*Namesp
 	return &ns, nil
 }
 
-func decodeEntryRecord(rec resources.Record, expectedTenant, expectedNS string) (*Entry, error) {
-	if rec.TenantID != expectedTenant || rec.Kind != KindEntry {
+// storedEntry is an entry as the store keeps it. The ID of a deleted namespace can be
+// used again, so an entry names the one it was written to by its creation time.
+type storedEntry struct {
+	Entry
+	NamespaceCreatedAt time.Time `json:"namespace_created_at"`
+}
+
+// decodeEntryRecord decodes an entry of ns. One that belongs to another namespace with
+// the same ID is ErrNotFound.
+func decodeEntryRecord(rec resources.Record, ns *NamespaceSpec) (*Entry, error) {
+	if rec.TenantID != ns.TenantID || rec.Kind != KindEntry {
 		return nil, fmt.Errorf("%w: entry record mismatch", ErrInvalid)
 	}
-	var e Entry
+	var e storedEntry
 	if err := json.Unmarshal(rec.Spec, &e); err != nil {
 		return nil, fmt.Errorf("%w: malformed entry spec: %v", ErrInvalid, err)
 	}
-	if e.Namespace != expectedNS || (e.TenantID != "" && e.TenantID != expectedTenant) {
+	if e.Namespace != ns.ID || (e.TenantID != "" && e.TenantID != ns.TenantID) {
 		return nil, fmt.Errorf("%w: entry namespace mismatch", ErrInvalid)
 	}
-	if rec.ID != EntryRecordID(expectedNS, e.Key) {
+	if rec.ID != EntryRecordID(ns.ID, e.Key) {
 		return nil, fmt.Errorf("%w: entry record key mismatch", ErrInvalid)
 	}
+	belongs := e.NamespaceCreatedAt.Equal(ns.CreatedAt)
+	if e.NamespaceCreatedAt.IsZero() {
+		// Written by 2.2.0. Nothing came before a namespace at revision 1. Under any
+		// other, an entry last written before the namespace was created is a leftover. Its
+		// creation time proves nothing: 2.2.0 kept that of an entry which it replaced.
+		belongs = ns.Revision == 1 || !e.UpdatedAt.Before(ns.CreatedAt)
+	}
+	if !belongs {
+		return nil, ErrNotFound
+	}
 	if e.TenantID == "" {
-		e.TenantID = expectedTenant
+		e.TenantID = ns.TenantID
 	}
 	e.Revision = rec.Revision
-	return &e, nil
+	return &e.Entry, nil
 }
 
 // loadAndAuthorizeNamespace loads namespace id and authorizes verb.
@@ -300,6 +319,11 @@ func (s *Service) CreateNamespace(ctx context.Context, caller sharing.Caller, sp
 	if err != nil {
 		return nil, err
 	}
+	// Listed before the namespace exists, so that none of its own entries is among them.
+	leftovers, err := s.entryRecords(ctx, caller.TenantID, ns.ID)
+	if err != nil {
+		return nil, err
+	}
 	saved, err := s.store.Put(ctx, resources.Record{
 		TenantID: caller.TenantID,
 		Kind:     KindNamespace,
@@ -312,8 +336,43 @@ func (s *Service) CreateNamespace(ctx context.Context, caller sharing.Caller, sp
 		}
 		return nil, err
 	}
+	// Nobody can read what an earlier namespace left. What stays here because of an
+	// error goes when this namespace is deleted.
+	_ = s.deleteRecords(ctx, leftovers)
 	ns.Revision = saved.Revision
 	return ns.Clone(), nil
+}
+
+// entryRecords lists the records of all entries under a namespace ID, without content.
+func (s *Service) entryRecords(ctx context.Context, tenantID, namespaceID string) ([]resources.Record, error) {
+	var out []resources.Record
+	q := resources.Query{Prefix: namespaceID + "/", Limit: resources.MaxLimit}
+	for {
+		page, err := resources.ListPage(ctx, s.store, tenantID, KindEntry, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range page.Records {
+			rec.Spec = nil
+			out = append(out, rec)
+		}
+		if page.NextCursor == "" {
+			return out, nil
+		}
+		q.Cursor = page.NextCursor
+	}
+}
+
+// deleteRecords deletes these revisions in this order. A record that somebody else has
+// changed or deleted since stays as it is.
+func (s *Service) deleteRecords(ctx context.Context, records []resources.Record) error {
+	for _, rec := range records {
+		err := s.store.Delete(ctx, rec.TenantID, rec.Kind, rec.ID, rec.Revision)
+		if err != nil && !errors.Is(err, resources.ErrNotFound) && !errors.Is(err, resources.ErrConflict) {
+			return err
+		}
+	}
+	return nil
 }
 
 // GetNamespace returns a memory namespace if the caller holds VerbRead.
@@ -602,6 +661,9 @@ func (s *Service) ShareNamespace(
 }
 
 // DeleteNamespace removes namespace id (requires VerbManage) and deletes its entries.
+// The entries go first: if the store fails, the namespace is still there and its owner
+// can delete the rest. It does not lock the namespace: writers would wait for as long as
+// that takes, and hold request slots that others need.
 func (s *Service) DeleteNamespace(ctx context.Context, caller sharing.Caller, id string, expectedRevision uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -612,44 +674,44 @@ func (s *Service) DeleteNamespace(ctx context.Context, caller sharing.Caller, id
 	if !ValidNamespaceID(id) {
 		return ErrNotFound
 	}
-	unlock := s.lockNamespace(caller.TenantID, id)
-	defer unlock()
-
-	rec, _, err := s.loadAndAuthorizeNamespace(ctx, caller, id, sharing.VerbManage, s.currentTime())
+	rec, ns, err := s.loadAndAuthorizeNamespace(ctx, caller, id, sharing.VerbManage, s.currentTime())
 	if err != nil {
 		return err
 	}
 	if expectedRevision != 0 && rec.Revision != expectedRevision {
 		return ErrConflict
 	}
-	targetRev := rec.Revision
-	if expectedRevision != 0 {
-		targetRev = expectedRevision
-	}
-	if err := s.store.Delete(ctx, caller.TenantID, KindNamespace, id, targetRev); err != nil {
-		if errors.Is(err, resources.ErrConflict) {
-			return ErrConflict
-		}
-		if errors.Is(err, resources.ErrNotFound) {
-			return ErrNotFound
-		}
-		return err
-	}
 
-	records, err := s.store.List(ctx, caller.TenantID, KindEntry)
-	if err != nil {
-		return err
-	}
-	prefix := id + "/"
-	for _, entryRec := range records {
-		if !strings.HasPrefix(entryRec.ID, prefix) {
-			continue
+	// A client that leaves does not stop the delete halfway. The hour ends it on a stuck
+	// store, not on a slow one.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Hour)
+	defer cancel()
+	for { // Until nothing is left of what others wrote meanwhile.
+		records, err := s.entryRecords(ctx, caller.TenantID, id)
+		if err != nil {
+			return err
 		}
-		if dErr := s.store.Delete(ctx, caller.TenantID, KindEntry, entryRec.ID, entryRec.Revision); dErr != nil && !errors.Is(dErr, resources.ErrNotFound) {
-			return dErr
+		// Read after the entries. If nobody else has the ID by then, nobody needs them.
+		rec, err := s.store.Get(ctx, caller.TenantID, KindNamespace, id)
+		if err == nil {
+			current, err := decodeNamespaceRecord(rec, caller.TenantID)
+			if err != nil {
+				return err
+			}
+			if !current.CreatedAt.Equal(ns.CreatedAt) {
+				return nil
+			}
+			records = append(records, rec)
+		} else if !errors.Is(err, resources.ErrNotFound) {
+			return err
+		}
+		if len(records) == 0 {
+			return nil
+		}
+		if err := s.deleteRecords(ctx, records); err != nil {
+			return err
 		}
 	}
-	return nil
 }
 
 // PutEntry writes or updates a memory entry in a namespace (requires VerbUse).
@@ -693,6 +755,13 @@ func (s *Service) PutEntry(ctx context.Context, caller sharing.Caller, in PutEnt
 	unlock := s.lockNamespace(caller.TenantID, ns.ID)
 	defer unlock()
 
+	// Read before the namespace: an entry of another one is then a leftover, and never a
+	// note of the next owner.
+	recID := EntryRecordID(ns.ID, in.Key)
+	current, err := s.store.Get(ctx, caller.TenantID, KindEntry, recID)
+	if err != nil && !errors.Is(err, resources.ErrNotFound) {
+		return nil, err
+	}
 	// Re-check namespace existence & authorization inside the namespace critical section.
 	writeNow := s.currentTime()
 	_, ns, err = s.loadAndAuthorizeNamespace(ctx, caller, in.Namespace, sharing.VerbUse, writeNow)
@@ -703,7 +772,7 @@ func (s *Service) PutEntry(ctx context.Context, caller sharing.Caller, in PutEnt
 		return nil, fmt.Errorf("%w: payload exceeds updated namespace max_value_bytes %d", ErrInvalid, ns.MaxValueBytes)
 	}
 
-	recID, expectedPutRev, createdAt, err := s.preparePutEntrySlot(ctx, caller.TenantID, ns, in.Key, in.ExpectedRevision, writeNow)
+	createdAt, err := s.preparePutEntrySlot(ctx, ns, current, in.ExpectedRevision, writeNow)
 	if err != nil {
 		return nil, err
 	}
@@ -725,7 +794,7 @@ func (s *Service) PutEntry(ctx context.Context, caller sharing.Caller, in PutEnt
 		UpdatedAt:          writeNow,
 		ExpiresAt:          expiresAt,
 	}
-	specBytes, err := json.Marshal(entry)
+	specBytes, err := json.Marshal(storedEntry{Entry: *entry, NamespaceCreatedAt: ns.CreatedAt})
 	if err != nil {
 		return nil, err
 	}
@@ -734,7 +803,7 @@ func (s *Service) PutEntry(ctx context.Context, caller sharing.Caller, in PutEnt
 		Kind:     KindEntry,
 		ID:       recID,
 		Spec:     specBytes,
-	}, expectedPutRev)
+	}, current.Revision)
 	if err != nil {
 		if errors.Is(err, resources.ErrConflict) {
 			return nil, ErrConflict
@@ -859,52 +928,32 @@ func compactOrQuoteHookJSON(redacted string) (json.RawMessage, error) {
 	return json.RawMessage(quoted), nil
 }
 
-func (s *Service) preparePutEntrySlot(ctx context.Context, tenantID string, ns *NamespaceSpec, key string, expectedRev *uint64, writeNow time.Time) (string, uint64, time.Time, error) {
-	recID := EntryRecordID(ns.ID, key)
-	var expectedPutRev uint64
-	createdAt := writeNow
-	var needCapacitySlot bool
-
-	curRec, getErr := s.store.Get(ctx, tenantID, KindEntry, recID)
-	switch {
-	case getErr == nil:
-		existing, decErr := decodeEntryRecord(curRec, tenantID, ns.ID)
-		if decErr != nil {
-			return "", 0, time.Time{}, decErr
+// preparePutEntrySlot checks that an entry of ns may replace current, the record of its
+// key, which has no revision if there is none. It returns the creation time of the entry.
+func (s *Service) preparePutEntrySlot(ctx context.Context, ns *NamespaceSpec, current resources.Record, expectedRev *uint64, writeNow time.Time) (time.Time, error) {
+	if current.Revision != 0 {
+		existing, err := decodeEntryRecord(current, ns)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return time.Time{}, err
 		}
-		if !existing.IsExpired(writeNow) {
-			if expectedRev != nil && *expectedRev != curRec.Revision {
-				return "", 0, time.Time{}, ErrConflict
+		if err == nil && !existing.IsExpired(writeNow) {
+			if expectedRev != nil && *expectedRev != current.Revision {
+				return time.Time{}, ErrConflict
 			}
-			createdAt = existing.CreatedAt
-			expectedPutRev = curRec.Revision
-			needCapacitySlot = false
-		} else {
-			if expectedRev != nil && *expectedRev > 0 {
-				return "", 0, time.Time{}, ErrConflict
-			}
-			expectedPutRev = curRec.Revision
-			needCapacitySlot = true
-		}
-	case errors.Is(getErr, resources.ErrNotFound):
-		if expectedRev != nil && *expectedRev > 0 {
-			return "", 0, time.Time{}, ErrConflict
-		}
-		needCapacitySlot = true
-	default:
-		return "", 0, time.Time{}, getErr
-	}
-
-	if needCapacitySlot {
-		liveCount, cErr := s.countLiveEntries(ctx, tenantID, ns.ID, writeNow)
-		if cErr != nil {
-			return "", 0, time.Time{}, cErr
-		}
-		if liveCount >= ns.MaxEntries {
-			return "", 0, time.Time{}, fmt.Errorf("%w: namespace %q max_entries (%d) reached", ErrCapacityExceeded, ns.ID, ns.MaxEntries)
+			return existing.CreatedAt, nil
 		}
 	}
-	return recID, expectedPutRev, createdAt, nil
+	if expectedRev != nil && *expectedRev > 0 {
+		return time.Time{}, ErrConflict
+	}
+	liveCount, err := s.countLiveEntries(ctx, ns, writeNow)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if liveCount >= ns.MaxEntries {
+		return time.Time{}, fmt.Errorf("%w: namespace %q max_entries (%d) reached", ErrCapacityExceeded, ns.ID, ns.MaxEntries)
+	}
+	return writeNow, nil
 }
 
 func resolveEntryExpiry(now time.Time, ns *NamespaceSpec, ttlSeconds int, explicitExpires *time.Time) (*time.Time, error) {
@@ -932,18 +981,21 @@ func resolveEntryExpiry(now time.Time, ns *NamespaceSpec, ttlSeconds int, explic
 	return nil, nil
 }
 
-func (s *Service) countLiveEntries(ctx context.Context, tenantID, namespaceID string, now time.Time) (int, error) {
-	records, err := s.store.List(ctx, tenantID, KindEntry)
+func (s *Service) countLiveEntries(ctx context.Context, ns *NamespaceSpec, now time.Time) (int, error) {
+	records, err := s.store.List(ctx, ns.TenantID, KindEntry)
 	if err != nil {
 		return 0, err
 	}
-	prefix := namespaceID + "/"
+	prefix := ns.ID + "/"
 	live := 0
 	for _, rec := range records {
 		if !strings.HasPrefix(rec.ID, prefix) {
 			continue
 		}
-		e, decErr := decodeEntryRecord(rec, tenantID, namespaceID)
+		e, decErr := decodeEntryRecord(rec, ns)
+		if errors.Is(decErr, ErrNotFound) {
+			continue
+		}
 		if decErr != nil {
 			// Count conservatively so malformed records cannot bypass capacity limits.
 			live++
@@ -963,7 +1015,8 @@ func (s *Service) GetEntry(ctx context.Context, caller sharing.Caller, namespace
 		return nil, err
 	}
 	now := s.currentTime()
-	if _, _, err := s.loadAndAuthorizeNamespace(ctx, caller, namespace, sharing.VerbRead, now); err != nil {
+	_, ns, err := s.loadAndAuthorizeNamespace(ctx, caller, namespace, sharing.VerbRead, now)
+	if err != nil {
 		return nil, err
 	}
 	if err := ValidateKey(key); err != nil {
@@ -976,7 +1029,7 @@ func (s *Service) GetEntry(ctx context.Context, caller sharing.Caller, namespace
 		}
 		return nil, err
 	}
-	e, err := decodeEntryRecord(rec, caller.TenantID, namespace)
+	e, err := decodeEntryRecord(rec, ns)
 	if err != nil {
 		return nil, err
 	}
@@ -1013,7 +1066,8 @@ func (s *Service) DeleteEntry(ctx context.Context, caller sharing.Caller, namesp
 	defer unlock()
 
 	now = s.currentTime()
-	if _, _, err := s.loadAndAuthorizeNamespace(ctx, caller, namespace, sharing.VerbUse, now); err != nil {
+	_, ns, err := s.loadAndAuthorizeNamespace(ctx, caller, namespace, sharing.VerbUse, now)
+	if err != nil {
 		return err
 	}
 
@@ -1025,7 +1079,7 @@ func (s *Service) DeleteEntry(ctx context.Context, caller sharing.Caller, namesp
 		}
 		return err
 	}
-	e, err := decodeEntryRecord(rec, caller.TenantID, namespace)
+	e, err := decodeEntryRecord(rec, ns)
 	if err != nil {
 		return err
 	}
@@ -1086,7 +1140,8 @@ func (s *Service) ListEntries(ctx context.Context, caller sharing.Caller, q List
 		return EntryPage{}, err
 	}
 	now := s.currentTime()
-	if _, _, err := s.loadAndAuthorizeNamespace(ctx, caller, q.Namespace, sharing.VerbRead, now); err != nil {
+	_, ns, err := s.loadAndAuthorizeNamespace(ctx, caller, q.Namespace, sharing.VerbRead, now)
+	if err != nil {
 		return EntryPage{}, err
 	}
 	if q.Limit < 0 {
@@ -1109,7 +1164,7 @@ func (s *Service) ListEntries(ctx context.Context, caller sharing.Caller, q List
 		limit = MaxListLimit
 	}
 
-	entries, err := s.collectMatchingLiveEntries(ctx, caller.TenantID, q.Namespace, q.Prefix, q.Tag, q.Tags, now)
+	entries, err := s.collectMatchingLiveEntries(ctx, ns, q.Prefix, q.Tag, q.Tags, now)
 	if err != nil {
 		return EntryPage{}, err
 	}
@@ -1131,21 +1186,22 @@ func (s *Service) ListEntries(ctx context.Context, caller sharing.Caller, q List
 
 func (s *Service) collectMatchingLiveEntries(
 	ctx context.Context,
-	tenantID, namespace, prefix, tag string,
+	ns *NamespaceSpec,
+	prefix, tag string,
 	tags map[string]string,
 	now time.Time,
 ) ([]*Entry, error) {
-	records, err := s.store.List(ctx, tenantID, KindEntry)
+	records, err := s.store.List(ctx, ns.TenantID, KindEntry)
 	if err != nil {
 		return nil, err
 	}
-	nsPrefix := namespace + "/"
+	nsPrefix := ns.ID + "/"
 	out := make([]*Entry, 0)
 	for _, rec := range records {
 		if !strings.HasPrefix(rec.ID, nsPrefix) {
 			continue
 		}
-		e, decErr := decodeEntryRecord(rec, tenantID, namespace)
+		e, decErr := decodeEntryRecord(rec, ns)
 		if decErr != nil {
 			continue
 		}

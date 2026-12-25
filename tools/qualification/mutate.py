@@ -252,6 +252,12 @@ CASES = (
         "!ok || string(value) != \"\"",
         "TestBatchAnswersNameTheGatewayForResults", "wrong batch in the answer",
     ),
+    Mutation(
+        "show-entries-of-a-deleted-namespace", "pkg/memplex/service.go",
+        "if !belongs {",
+        "if !belongs && e.Key == \"\" {",
+        "TestEntriesLeftByAnEarlierReleaseAreNotRead", "a note left behind",
+    ),
 )
 
 
