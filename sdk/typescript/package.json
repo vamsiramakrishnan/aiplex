@@ -42,7 +42,7 @@
     "check:contract": "node scripts/generate-contract.mjs --check"
   },
   "devDependencies": {
-    "@types/node": "22.10.2",
+    "@types/node": "26.6.12",
     "typescript": "7.0.2",
     "vitest": "2.1.9"
   },
