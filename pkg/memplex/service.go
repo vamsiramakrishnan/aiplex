@@ -740,7 +740,11 @@ func (s *Service) PutEntry(ctx context.Context, caller sharing.Caller, in PutEnt
 		return nil, err
 	}
 
-	jsonVal, textVal, err := normalizePutEntryPayload(ctx, s.hook, ns, trimmedVal, in.Text)
+	textVal, err := s.screen(ctx, ns, in.Text)
+	if err != nil {
+		return nil, err
+	}
+	jsonVal, err := s.screenValue(ctx, ns, trimmedVal)
 	if err != nil {
 		return nil, err
 	}
@@ -859,73 +863,6 @@ func validatePutEntrySizes(valBytes, textBytes int, ns *NamespaceSpec) error {
 		return fmt.Errorf("%w: text size %d exceeds namespace max_value_bytes %d", ErrInvalid, textBytes, ns.MaxValueBytes)
 	}
 	return nil
-}
-
-func normalizePutEntryPayload(ctx context.Context, hook HookFunc, ns *NamespaceSpec, trimmedVal []byte, textVal string) (json.RawMessage, string, error) {
-	var jsonVal json.RawMessage
-	if len(trimmedVal) > 0 {
-		var buf bytes.Buffer
-		if err := json.Compact(&buf, trimmedVal); err != nil {
-			return nil, "", fmt.Errorf("%w: invalid json value: %v", ErrInvalid, err)
-		}
-		jsonVal = json.RawMessage(buf.Bytes())
-	}
-	if hook == nil || !ns.HooksEnabled() {
-		return jsonVal, textVal, nil
-	}
-	if textVal != "" {
-		redacted, err := evalMemoryHook(ctx, hook, textVal)
-		if err != nil {
-			return nil, "", err
-		}
-		if redacted != "" {
-			textVal = redacted
-		}
-	}
-	if len(jsonVal) > 0 {
-		redacted, err := evalMemoryHook(ctx, hook, string(jsonVal))
-		if err != nil {
-			return nil, "", err
-		}
-		if redacted != "" {
-			encoded, encErr := compactOrQuoteHookJSON(redacted)
-			if encErr != nil {
-				return nil, "", encErr
-			}
-			jsonVal = encoded
-		}
-	}
-	return jsonVal, textVal, nil
-}
-
-func evalMemoryHook(ctx context.Context, hook HookFunc, input string) (string, error) {
-	redacted, denied, reason, err := hook(ctx, input)
-	if err != nil {
-		return "", fmt.Errorf("%w: hook evaluation failed: %v", ErrHookDenied, err)
-	}
-	if denied {
-		if reason != "" {
-			return "", fmt.Errorf("%w: %s", ErrHookDenied, reason)
-		}
-		return "", ErrHookDenied
-	}
-	return redacted, nil
-}
-
-func compactOrQuoteHookJSON(redacted string) (json.RawMessage, error) {
-	rBytes := bytes.TrimSpace([]byte(redacted))
-	if len(rBytes) > 0 && json.Valid(rBytes) {
-		var buf bytes.Buffer
-		if err := json.Compact(&buf, rBytes); err != nil {
-			return nil, fmt.Errorf("%w: redacted json invalid: %v", ErrHookDenied, err)
-		}
-		return json.RawMessage(buf.Bytes()), nil
-	}
-	quoted, err := json.Marshal(redacted)
-	if err != nil {
-		return nil, fmt.Errorf("%w: failed to encode redacted value: %v", ErrHookDenied, err)
-	}
-	return json.RawMessage(quoted), nil
 }
 
 // preparePutEntrySlot checks that an entry of ns may replace current, the record of its

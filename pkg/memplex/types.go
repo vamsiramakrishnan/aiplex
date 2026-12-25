@@ -62,8 +62,11 @@ var (
 	tagKeyPattern      = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,31}$`)
 )
 
-// HookFunc screens or redacts text and serialized JSON values before entry persistence.
-// Returning denied=true or a non-nil err fails closed without writing.
+// HookFunc screens a text before an entry is stored, and returns what to store instead or
+// "" to leave it as it is. It gets the text of the entry and each string in its JSON value.
+// The names of members and the numbers in a value come together, a line each, and can be
+// refused but not replaced. Returning denied=true or a non-nil err fails closed without
+// writing.
 type HookFunc func(ctx context.Context, text string) (redacted string, denied bool, reason string, err error)
 
 // NamespaceSpec configures a tenant-scoped memory namespace, its bounds, TTLs, and ACLs.

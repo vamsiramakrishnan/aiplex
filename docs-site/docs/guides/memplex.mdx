@@ -20,7 +20,16 @@ aiplex memory namespaces create team-notes \
   --max-ttl-seconds 604800
 ```
 
-Pre-write hooks run before persistence by default: high-risk credential patterns (such as cloud access keys or private keys) are blocked fail-closed (`403`), and emails are redacted to `[EMAIL]`. Unknown group membership (`GroupsKnown == false`) fails closed on group grants, and unshared namespaces return zero-oracle `404`.
+Pattern rules check the text and the JSON value of an entry before it is stored, unless the namespace has `--enable-hooks=false`. They use [built-in patterns of request hooks](../library/request-hooks.md#redact):
+
+| Found | Then |
+| --- | --- |
+| Private key, AWS access key ID, GitHub token, Google API key, bearer token, JWT | The write is refused with `403` (`HOOK_DENIED`). |
+| E-mail address, payment card number, US social security number, IBAN | `[EMAIL]`, `[CREDIT_CARD]`, `[US_SSN]` or `[IBAN]` is stored in its place. |
+
+In a JSON value only strings are masked. Numbers and the names of members are stored as they were sent, or refused if they hold a secret. A card number that is sent as a JSON number therefore stays; send it as a string to have it masked. The rules do not read the key and the tags of an entry or the fields of a namespace. Keep secrets and personal data out of them.
+
+Unknown group membership (`GroupsKnown == false`) fails closed on group grants, and unshared namespaces return zero-oracle `404`.
 
 ## Step 2: Store, read, and search entries
 

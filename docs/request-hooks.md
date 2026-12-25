@@ -96,7 +96,7 @@ match). Overlapping masks keep the earliest, longest match.
 | --- | --- | --- |
 | `email` | `[EMAIL]` | |
 | `phone` | `[PHONE]` | North American `(415) 555-0123` style and `+` followed by 8 to 15 digits. Many national formats are not matched. |
-| `credit_card` | `[CREDIT_CARD]` | 13 to 19 digits with optional spaces or dashes, kept only when the Luhn check passes. |
+| `credit_card` | `[CREDIT_CARD]` | Numbers that begin and are written like those of payment cards, see the table below. Kept only when the Luhn check passes. |
 | `iban` | `[IBAN]` | Kept only when the ISO 13616 mod-97 check passes. |
 | `us_ssn` | `[US_SSN]` | `ddd-dd-dddd`, excluding area 000, 666 and 9xx, group 00 and serial 0000. |
 | `ipv4` | `[IP_ADDRESS]` | |
@@ -110,6 +110,24 @@ match). Overlapping masks keep the earliest, longest match.
 
 Operator rules use `pattern` (RE2 syntax only: no backreferences or lookaround)
 and an optional `placeholder` (default `[RULE_ID]`).
+
+**Card numbers.** One number in ten passes the Luhn check by chance, so the
+`credit_card` rule also reads how a number begins and how it is written. One space
+or dash can stand between two groups:
+
+| Digits | Begins with | Written |
+| --- | --- | --- |
+| 16 or 19 | 22 to 27, 30, 35, 36, 38, 39, 4, 5, 6, 81, 82, 8600, 9704, 9792, 9860 | In a row or in groups of four. 19 digits that begin with 62 also as 6-13 |
+| 15 | 34, 37 | In a row, 4-6-5 or 4-4-4-3 |
+| 14 | 30, 36, 38, 39 | In a row, 4-6-4 or 4-4-4-2 |
+| 13 | 4 | In a row |
+| 17 or 18 | 5, 6 | In a row |
+
+Other cards are not found, such as UATP cards, GPN cards that begin with 1946 and
+Maestro cards with 12 to 15 digits. Add a rule with a `pattern` for those that you
+need. Unix times of the years 1993 to 2038 do not match, in milliseconds,
+microseconds or nanoseconds. Other numbers of a form in the table still match one
+time in ten, for example a .NET time in ticks.
 
 **This is pattern matching, not a guarantee.** It finds text shaped like the
 patterns. It misses personal data and secrets in other shapes, split across

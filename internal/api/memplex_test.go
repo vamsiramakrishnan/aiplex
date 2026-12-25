@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/marketplace"
 	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -167,5 +169,39 @@ func TestMemPlexControlAPMCPAndMarketplace(t *testing.T) {
 	page, err := ledger.List(context.Background(), "acme", usageledger.Query{Filter: usageledger.Filter{Plane: usageledger.PlaneMemory}, Limit: 20})
 	if err != nil || len(page.Records) < 3 {
 		t.Fatalf("expected at least 3 PlaneMemory usage records, got %+v err=%v", page.Records, err)
+	}
+}
+
+func TestDefaultMemoryRulesRefuseSecretsAndMaskPersonalData(t *testing.T) {
+	svc := memplex.NewService(resources.NewMemoryStore(), memplex.WithHook(DefaultMemPlexHook()))
+	ann := sharing.Caller{TenantID: "t1", PrincipalID: "ann"}
+	if _, err := svc.CreateNamespace(t.Context(), ann, memplex.NamespaceSpec{ID: "notes"}); err != nil {
+		t.Fatal(err)
+	}
+	put := func(text, value string) (*memplex.Entry, error) {
+		return svc.PutEntry(t.Context(), ann, memplex.PutEntryInput{Namespace: "notes", Key: "k", Text: text, Value: json.RawMessage(value)})
+	}
+	token := "ghp_" + strings.Repeat("a", 36)
+	escaped := `\u0067` + token[1:]
+	for _, entry := range [][2]string{
+		{"see " + token, ""},
+		{"", `{"a":[1,"see ` + token + `"]}`},
+		{"", `["` + escaped + `"]`},
+		{"", `"see\n` + token + `"`},
+		{"", `{"a":{"` + token + `":1}}`},
+		{"", `{"a":[1,{"` + token + `":1}]}`},
+		{"", `{"` + escaped + `":1}`},
+	} {
+		if _, err := put(entry[0], entry[1]); !errors.Is(err, memplex.ErrHookDenied) || strings.Contains(err.Error(), token) {
+			t.Errorf("%s: %v, want a refusal without the token", entry, err)
+		}
+	}
+
+	entry, err := put("ann@example.com pays from GB82 WEST 1234 5698 7654 32", `{"started_at":1766653201116,"card":"4111 1111 1111 1111","ssn":"123-45-6789","number":4111111111111111}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"started_at":1766653201116,"card":"[CREDIT_CARD]","ssn":"[US_SSN]","number":4111111111111111}`; entry.Text != "[EMAIL] pays from [IBAN]" || string(entry.Value) != want {
+		t.Errorf("stored %q and %s, want %s", entry.Text, entry.Value, want)
 	}
 }

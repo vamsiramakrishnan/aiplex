@@ -41,11 +41,26 @@ type builtinPattern struct {
 	check       func(string) bool
 }
 
+// cardNumber finds what begins like the number of a payment card and is written like one.
+// One number in ten passes the Luhn check, so a rule for any 13 to 19 digits would hide
+// times, serial numbers and rows of small numbers.
+const cardNumber = `\b(?:` +
+	// Most networks: 16 or 19 digits in groups of four.
+	`(?:2[2-7]\d\d|3[05689]\d\d|[456]\d\d\d|8[12]\d\d|8600|9704|9792|9860)(?:[ \-]?\d{4}){3}(?:[ \-]?\d{3})?` +
+	// UnionPay: 19 digits also as 6-13.
+	`|62\d{4}[ \-]\d{13}` +
+	// American Express: 4-6-5 or 4-4-4-3.
+	`|3[47]\d\d[ \-]?(?:\d{6}[ \-]?\d{5}|\d{4}[ \-]?\d{4}[ \-]?\d{3})` +
+	// Diners Club: 4-6-4 or 4-4-4-2.
+	`|3[0689]\d\d[ \-]?(?:\d{6}[ \-]?\d{4}|\d{4}[ \-]?\d{4}[ \-]?\d{2})` +
+	// Without groups: 13 digits of Visa, 17 or 18 of others.
+	`|4\d{12}|[56]\d{16,17})\b`
+
 // Builtins are the built-in redaction patterns.
 var builtins = map[string]builtinPattern{
 	"email":             {`(?i)\b[a-z0-9._%+\-]+@[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,}\b`, "[EMAIL]", nil},
 	"phone":             {`(?:\+\d{1,3}[ .\-]?)?(?:\(\d{3}\)|\b\d{3})[ .\-]\d{3}[ .\-]\d{4}\b|\+\d{8,15}\b`, "[PHONE]", nil},
-	"credit_card":       {`\b\d(?:[ \-]?\d){12,18}\b`, "[CREDIT_CARD]", luhn},
+	"credit_card":       {cardNumber, "[CREDIT_CARD]", luhn},
 	"iban":              {`\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b`, "[IBAN]", ibanValid},
 	"us_ssn":            {`\b\d{3}-\d{2}-\d{4}\b`, "[US_SSN]", ssnValid},
 	"ipv4":              {`\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b`, "[IP_ADDRESS]", nil},
@@ -337,13 +352,25 @@ func DefaultMemoryRedactConfig() RedactConfig {
 }
 
 // RedactText applies cfg's compiled redaction rules to text, returning the
-// masked text and the ID of the first deny rule matched (if any).
+// masked text and the ID of the first deny rule matched (if any). It is for importers of
+// this package with a single text. AIPlex has many for one cfg, and uses NewRedactor.
 func RedactText(cfg RedactConfig, text string) (redacted string, deniedRule string, err error) {
-	rules, err := compileRedact(cfg)
+	redact, err := NewRedactor(cfg)
 	if err != nil {
 		return "", "", err
 	}
-	counts := make(map[string]int)
-	redacted, deniedRule = newRedactBudget().apply(rules, text, counts)
+	redacted, deniedRule = redact(text)
 	return redacted, deniedRule, nil
+}
+
+// NewRedactor returns RedactText for cfg, safe for concurrent use. It compiles the rules
+// once, for a caller with many short texts.
+func NewRedactor(cfg RedactConfig) (func(text string) (redacted, deniedRule string), error) {
+	rules, err := compileRedact(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return func(text string) (string, string) {
+		return newRedactBudget().apply(rules, text, map[string]int{})
+	}, nil
 }

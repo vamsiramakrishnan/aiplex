@@ -479,6 +479,17 @@ left no trace: repeat it. While a replica cannot read the first secret, calls ge
   `module_resources_by_namespace_id` of `deploy/terraform/firestore.tf`, which 2.2.0 shipped.
   Without it the answer is `503 MEMPLEX_UNAVAILABLE`.
 
+**Values**
+
+- In a JSON value, masks change strings only. A card number that is sent as a JSON number, and
+  an e-mail address in the name of a member, are stored as they are. A secret in a name, in a
+  number or in a string with JSON escapes refuses the write with `403 HOOK_DENIED`.
+- A value that 2.2.0 has turned into one string stays that way. Write it again.
+- The rule `credit_card` finds fewer numbers, also in the traffic of models and tools: only
+  those of [the forms in this table](request-hooks.md#redact). UATP cards, GPN cards that
+  begin with 1946 and Maestro cards with 13 to 15 digits are not among them. Add a rule with a
+  `pattern` for those that you need.
+
 ### Requests with text that cannot be stored
 
 A path or query that does not decode to UTF-8 without NUL is refused with
@@ -708,6 +719,8 @@ For programs that import packages of this repository:
 | `pkg/cloudagents` | An A2A agent serves any caller who knows the ID of a task. `Action` tells an `Authorizer` that ID as `TaskID`, and with `Dispatch` that the call goes to the agent next. |
 | `pkg/accesspolicy` | `BatchFileUpload` names the operation `openai.v1.files-create`. An approval rule that selects models and does not look at the operation lets it pass, because the batch that is made of the file asks. |
 | `pkg/budgets` | `Facts.Models` holds the models of a batch on several; `Facts.Model` is empty then. |
+| `pkg/memplex` | A `HookFunc` gets the text of an entry and each string of its JSON value, decoded, and its answer replaces that string. It used to get the JSON text of the whole value. The names of members and the numbers come in one more call, a line each, which can only refuse them. |
+| `pkg/hooks` | `NewRedactor` compiles the rules of a `RedactConfig` once for many texts. |
 | `sdk/aiplex` | `AlertEventCatalog` is now an alias of `alerts.Catalog`. |
 
 ## Upgrade from 2.1.0

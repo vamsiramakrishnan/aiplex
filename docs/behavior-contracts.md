@@ -376,8 +376,10 @@ A failed expiry write cannot extend the grant.
 
 Run the request hook chain once per routed request. A mask cannot hide a
 denial. Streaming inspection must see content split over frames and remove
-all copies of a redacted value in the supported format. A dry run leaves
-no policy result in the ledger.
+all copies of a redacted value in the supported format. A mask changes only the
+strings of a stored memory value: its names and numbers are inspected, and
+refused if they hold a secret. Times and serial numbers are no card numbers. A
+dry run leaves no policy result in the ledger.
 
 ### `batch.models` Ask for the rights to every model of a batch
 

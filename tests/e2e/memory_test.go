@@ -3,7 +3,10 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -57,4 +60,20 @@ func TestMemoryNamespaceChangesHands(t *testing.T) {
 	expect("a search in it", bob("POST", "/diary/search", `{"query":"note ann"}`), http.StatusOK, `"results":[]`)
 	expect("ann's request for it", ann("GET", "/diary/entries", ""), http.StatusNotFound, "")
 	expect("the answer to the delete", <-deleted, http.StatusNoContent, "")
+}
+
+// A time in milliseconds is no card number, and a mask changes the string that it is in.
+func TestMemoryKeepsTheNumbersOfAValue(t *testing.T) {
+	e := start(t)
+	e.mustCLI("memory", "namespaces", "create", "runs")
+	e.mustCLI("memory", "entries", "put", "runs", "last", "--value-json", `{"started_at": 1766653201116, "by": "ann@example.com"}`)
+	read := e.mustCLI("memory", "entries", "get", "runs", "last", "-o", "json")
+	var entry struct{ Value json.RawMessage }
+	var value bytes.Buffer
+	if err := errors.Join(json.Unmarshal([]byte(read.Out), &entry), json.Compact(&value, entry.Value)); err != nil {
+		t.Fatalf("%v: %s", err, read)
+	}
+	if want := `{"started_at":1766653201116,"by":"[EMAIL]"}`; value.String() != want {
+		t.Errorf("the value is %s, want %s", &value, want)
+	}
 }

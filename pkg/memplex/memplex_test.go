@@ -437,17 +437,17 @@ func TestEntryKeysHooksDigestCapacityTTLAndConcurrency(t *testing.T) {
 		t.Fatalf("DefaultTTLSeconds not applied: %v", e1.ExpiresAt)
 	}
 
-	// Non-JSON hook replacement still stores valid JSON.
+	// A replacement changes a string and not the object that it is in.
 	e2, err := svc.PutEntry(ctx, alice, memplex.PutEntryInput{
 		Namespace: ns.ID,
 		Key:       "user/prefs/plain",
 		Value:     json.RawMessage(`{"msg":"BREAK_JSON"}`),
 	})
 	if err != nil {
-		t.Fatalf("PutEntry non-json redaction: %v", err)
+		t.Fatalf("PutEntry replaced string: %v", err)
 	}
-	if !json.Valid(e2.Value) || string(e2.Value) != `"redacted plain string"` {
-		t.Fatalf("non-JSON redacted value invalid: %s", e2.Value)
+	if string(e2.Value) != `{"msg":"redacted plain string"}` {
+		t.Fatalf("value with a replaced string: %s", e2.Value)
 	}
 
 	// Capacity check: MaxEntries = 2 is full, 3rd distinct key fails with ErrCapacityExceeded.

@@ -23,15 +23,15 @@ const maxMemPlexRequestBytes = 1 << 20
 // DefaultMemPlexHook returns the baseline pre-write content screening and PII
 // redaction hook backed by pkg/hooks built-in rules.
 func DefaultMemPlexHook() memplex.HookFunc {
-	cfg := hooks.DefaultMemoryRedactConfig()
+	redact, err := hooks.NewRedactor(hooks.DefaultMemoryRedactConfig())
 	return func(ctx context.Context, text string) (string, bool, string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", true, "context_canceled", err
 		}
-		redacted, deniedRule, err := hooks.RedactText(cfg, text)
 		if err != nil {
 			return "", true, "hook_unavailable", err
 		}
+		redacted, deniedRule := redact(text)
 		if deniedRule != "" {
 			return "", true, "secret_detected:" + deniedRule, nil
 		}

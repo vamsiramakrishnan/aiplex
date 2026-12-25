@@ -321,9 +321,12 @@ CONTRACTS = {
         "pkg/hooks": (
             "TestDenyRuleCannotBeHiddenByAMask", "TestCRLFFramedStreamsAreInspectedAndRedacted",
             "TestGeminiStreamSecretSplitAcrossChunks", "TestResponsesStreamRedactionLeavesNoCopy",
+            "TestOrdinaryNumbersAreNoCards", "TestCardNumbersAreFoundAsTheyAreWritten",
         ),
+        "pkg/memplex": ("TestRulesSeeAllOfAValueAndChangeOnlyItsStrings",),
         "internal/api": (
             "TestHookPolicyDryRunNeverRecords", "TestRoutedModelRunsRequestHooksOnce",
+            "TestDefaultMemoryRulesRefuseSecretsAndMaskPersonalData",
         ),
     },
     "batch.models": {

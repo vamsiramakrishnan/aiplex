@@ -258,6 +258,18 @@ CASES = (
         "if !belongs && e.Key == \"\" {",
         "TestEntriesLeftByAnEarlierReleaseAreNotRead", "a note left behind",
     ),
+    Mutation(
+        "mask-names-in-memory-values", "pkg/memplex/screen.go",
+        "sent[end] == ':' {",
+        "sent[end] == 'x' {",
+        "TestRulesSeeAllOfAValueAndChangeOnlyItsStrings", "was stored as",
+    ),
+    Mutation(
+        "take-any-digits-for-a-card", "pkg/hooks/redact.go",
+        "{cardNumber, \"[CREDIT_CARD]\", luhn}",
+        "{`\\b\\d(?:[ \\-]?\\d){12,18}\\b`, \"[CREDIT_CARD]\", luhn}",
+        "TestOrdinaryNumbersAreNoCards", " became ",
+    ),
 )
 
 
