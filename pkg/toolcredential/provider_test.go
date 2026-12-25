@@ -493,6 +493,39 @@ func TestGoogleIDTokenUsesInjectedSourceAndDefaultsToNotConfigured(t *testing.T)
 	}
 }
 
+type idTokenFunc func() string
+
+func (f idTokenFunc) IDToken(context.Context, string, string, string) (string, error) {
+	return f(), nil
+}
+
+// One of the callers can have looked at the cache just before another one stored the
+// new credential. It must not ask for one more, however the callers are scheduled.
+func TestOneRequestPerExpiredCredential(t *testing.T) {
+	var requests atomic.Int64
+	p, c := newProvider(t, []string{"https://svc.example"}, nil)
+	p.idTokens = idTokenFunc(func() string {
+		return fmt.Sprintf("e30.%s.%d", base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, c.Now().Add(time.Hour).Unix())), requests.Add(1))
+	})
+	auth := Auth{Type: GoogleIDToken, Audience: "https://svc.example", IdentityRef: "workload"}
+	target := Target{TenantID: "tenant", ConnectionID: "c", Revision: 1, Resource: "https://svc.example"}
+	for round := int64(1); round <= 2000; round++ {
+		var callers sync.WaitGroup
+		for range 8 {
+			callers.Go(func() {
+				if _, err := p.Acquire(t.Context(), auth, target); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		callers.Wait()
+		if got := requests.Load(); got != round || t.Failed() {
+			t.Fatalf("round %d: %d requests for one expired credential", round, got-round+1)
+		}
+		c.Add(time.Hour)
+	}
+}
+
 func errorsAs(err error, target **Error) bool {
 	typed, ok := err.(*Error)
 	if ok {

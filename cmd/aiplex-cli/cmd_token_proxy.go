@@ -611,8 +611,16 @@ func (c *proxyTokenCache) refresh(ctx context.Context) (string, time.Time, error
 // ends stops waiting, and the fetch, bounded by tokenTimeout, still completes
 // for the others.
 func (c *proxyTokenCache) refreshLocked(ctx context.Context) (string, error) {
+	old := c.token
 	c.mu.Unlock()
 	ch := c.refreshes.DoChan("token", func() (any, error) {
+		// Another fetch can have ended since the caller looked.
+		c.mu.Lock()
+		current := c.token
+		c.mu.Unlock()
+		if current != "" && current != old {
+			return current, nil
+		}
 		return c.fetchAndStore()
 	})
 	select {

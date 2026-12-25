@@ -157,6 +157,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - The generated EnvoyLite configuration no longer ends calls on `/api/v1/llm`, `/api/v1/mcp` and `/api/v1/a2a` after 60 seconds.
 - A panic is logged with the request ID and its stack, and nothing is appended to an answer that had begun.
 - A WebSocket close reason is never cut in the middle of a character.
+- Calls that find the credential of a tool server or the token of `aiplex auth token-proxy` expired at the same moment ask for a new one once. A call that looked just before the new one was stored asked again.
 
 **Limits, load shedding and the audit log**
 

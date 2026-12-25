@@ -319,16 +319,14 @@ func (p *Provider) secret(ctx context.Context, tenant, ref string) (string, erro
 
 func (p *Provider) cached(ctx context.Context, auth Auth, t Target, origin string) (Credential, error) {
 	key := cacheKey(auth, t)
-	p.mu.Lock()
-	if current, ok := p.cache.Get(key); ok {
-		if p.clock().Before(current.refreshAt) {
-			p.mu.Unlock()
-			return current.credential, nil
-		}
-		p.cache.Remove(key)
+	if credential, ok := p.current(key); ok {
+		return credential, nil
 	}
-	p.mu.Unlock()
 	ch := p.flights.DoChan(key, func() (any, error) {
+		// Another request can have ended since the caller looked.
+		if credential, ok := p.current(key); ok {
+			return credential, nil
+		}
 		return p.acquire(ctx, key, auth, t, origin)
 	})
 	select {
@@ -338,6 +336,21 @@ func (p *Provider) cached(ctx context.Context, auth Auth, t Target, origin strin
 	case <-ctx.Done():
 		return Credential{}, fail("credential_acquisition_cancelled")
 	}
+}
+
+// current returns the cached credential of key until its refresh time.
+func (p *Provider) current(key string) (Credential, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cached, ok := p.cache.Get(key)
+	if !ok {
+		return Credential{}, false
+	}
+	if !p.clock().Before(cached.refreshAt) {
+		p.cache.Remove(key)
+		return Credential{}, false
+	}
+	return cached.credential, true
 }
 
 // acquire fetches one credential for every caller waiting on key and caches

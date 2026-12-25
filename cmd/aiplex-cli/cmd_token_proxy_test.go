@@ -676,6 +676,34 @@ func TestTokenProxyDynamicOIDCRefreshSingleflightAndPersistence(t *testing.T) {
 	}
 }
 
+// One of the callers can have looked at the cache just before another one stored the
+// new token. It must not fetch again, however the callers are scheduled.
+func TestProxyTokenCacheFetchesOncePerExpiry(t *testing.T) {
+	start := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	now := start
+	var fetches atomic.Int64
+	cache := newProxyTokenCache(t.Context(), func(context.Context, bool) (string, time.Time, error) {
+		n := fetches.Add(1)
+		return fmt.Sprint("token-", n), start.Add(time.Duration(n) * time.Hour), nil
+	}, 4*time.Minute, false, time.Minute)
+	cache.now = func() time.Time { return now }
+	for round := int64(1); round <= 2000; round++ {
+		var callers sync.WaitGroup
+		for range 8 {
+			callers.Go(func() {
+				if got, err := cache.getToken(t.Context()); err != nil || got != fmt.Sprint("token-", round) {
+					t.Errorf("round %d: got %q, %v", round, got, err)
+				}
+			})
+		}
+		callers.Wait()
+		if got := fetches.Load(); got != round || t.Failed() {
+			t.Fatalf("round %d: %d fetches for one expired token", round, got-round+1)
+		}
+		now = now.Add(time.Hour)
+	}
+}
+
 func TestTokenProxyDynamicOAuthFallbackRefresh(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
