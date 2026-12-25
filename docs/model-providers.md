@@ -641,9 +641,10 @@ Rules:
 | `/api/v1/llm/gateway/{id}/*` | Client facade for unmodified provider SDKs. See below. |
 
 Client facade paths, relative to `/api/v1/llm/gateway/{id}`. The facade rewrites only the
-path. The body is not changed except as described under stream usage. Each path maps to the
-native operation of the same surface. Operations that are not in the native allowlist fail
-closed.
+path. The body is not changed except as described under stream usage. The `results_url` of an
+Anthropic batch leads back to the facade, not to the provider: see
+[model batches](model-batches.md#settlement). Each path maps to the native operation of the
+same surface. Operations that are not in the native allowlist fail closed.
 
 | Provider | SDK base setting | Paths the facade maps |
 | --- | --- | --- |

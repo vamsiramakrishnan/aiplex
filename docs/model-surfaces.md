@@ -240,7 +240,8 @@ model or agent, requested resource, referenced history/cache/operation resources
 and Cloud Storage URIs before credentials or upstream network activity.
 
 Bodies and native response fields remain unchanged (except for the explicit
-allowlisted `google-businessaicode` normalization documented above). Duplicate JSON keys,
+allowlisted `google-businessaicode` normalization documented above and the
+[`results_url` of an Anthropic batch](model-batches.md#settlement)). Duplicate JSON keys,
 ambiguous security field spellings and conflicting path/body models are denied.
 The gateway strips inbound credentials and untrusted billing/identity headers,
 injects its configured upstream token and optional administrator-pinned

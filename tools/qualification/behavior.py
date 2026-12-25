@@ -470,7 +470,9 @@ CONTRACTS = {
         "pkg/modelapi": (
             "TestOpenAIBatchMalformedFileBlocksSettlementUntilCorrected", "TestBatchRejectsConflictingUsage",
             "TestAnthropicMessageBatchSettlesOnceFromCompleteResults", "TestGeminiBatchRequiresFailureEvidence",
+            "TestBatchAnswersNameTheGatewayForResults",
         ),
+        "internal/apiserver": ("TestBatchResultsAreFetchedThroughTheCallersRoute",),
     },
     "routing.retry": {
         "internal/api": (

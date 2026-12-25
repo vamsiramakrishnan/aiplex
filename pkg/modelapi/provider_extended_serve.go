@@ -378,7 +378,7 @@ func (x *extendedExchange) serveBatchCreate() *fault {
 	if err = x.batchMarker(); err != nil {
 		return x.fail(execution.ProtocolComplete, err)
 	}
-	return x.release(data, false)
+	return x.release(x.ownResultsURL(data, id, object), false)
 }
 
 // applyBatchObject folds a provider batch object into the record.
@@ -528,7 +528,46 @@ func (x *extendedExchange) serveBatchRead() *fault {
 	if err = x.batchMarker(); err != nil {
 		return x.fail(execution.ProtocolComplete, err)
 	}
+	return x.release(x.ownResultsURL(data, id, object), false)
+}
+
+// serveBatchList relays a page of Anthropic batches.
+func (x *extendedExchange) serveBatchList() *fault {
+	data, broken := x.readBody()
+	if broken != nil {
+		return broken
+	}
+	refusal := afterResponse("UPSTREAM_RESPONSE_INVALID", "upstream batch list is invalid")
+	var page map[string]json.RawMessage
+	var batches []json.RawMessage
+	if json.Unmarshal(data, &page) != nil || json.Unmarshal(page["data"], &batches) != nil {
+		return x.refuseAnswer(fmt.Errorf("invalid batch list"), refusal)
+	}
+	for i, batch := range batches {
+		id, object, err := objectID(batch)
+		if err != nil {
+			return x.refuseAnswer(err, refusal)
+		}
+		batches[i] = x.ownResultsURL(batch, id, object)
+	}
+	page["data"], _ = json.Marshal(batches)
+	data, _ = json.Marshal(page)
 	return x.release(data, false)
+}
+
+// ownResultsURL replaces the results_url of an Anthropic batch. The official SDKs
+// call it with the client's own credential, so the provider's address would hand
+// the provider the caller's token. They add a path to their base URL, so the path
+// alone leads them back to this gateway under any address by which they reach it.
+// The provider's value is not read: anything but null is replaced.
+func (x *extendedExchange) ownResultsURL(data []byte, id string, object map[string]json.RawMessage) []byte {
+	value, ok := object["results_url"]
+	if x.spec.provider != ProviderAnthropic || !ok || string(value) == "null" {
+		return data
+	}
+	object["results_url"], _ = json.Marshal("/v1/messages/batches/" + id + "/results")
+	data, _ = json.Marshal(object)
+	return data
 }
 
 // serveFileContent relays a file; an output or error file of a tracked batch

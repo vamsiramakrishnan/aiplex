@@ -126,6 +126,13 @@ downloads directly from the provider are not read.
   per-line wrapper is not confirmed. Such a batch keeps its exposure. An inline failure
   requires a positive status code. A null or empty error cannot release an item.
 
+An Anthropic batch object names the address of its results in `results_url`. The official
+Python and TypeScript SDKs call that address with the client's credential, which is the
+caller's AIPlex token. In the answers to create, status, cancel and list, AIPlex therefore
+replaces the provider's address with the path `/v1/messages/batches/{id}/results`. The SDKs add
+it to their base URL, so the call takes the route that the client already uses. Other clients
+that read `results_url` have to do the same. A `null` stays `null`.
+
 A results body counts only when it ends cleanly and every line parses. Conflicting token
 counts, invalid cache-write details and cache-write buckets that disagree with the reported
 total prevent settlement. A missing optional counter stays unknown.

@@ -107,4 +107,4 @@ Batches are created, read, cancelled and fetched through the client gateway, at 
 | Anthropic | `anthropic.message-batches-create`, `anthropic.message-batches-get`, `anthropic.message-batches-list`, `anthropic.message-batches-cancel`, `anthropic.message-batches-results` |
 | Gemini | `gemini.batches.get`, `gemini.batches.cancel` |
 
-Requests to the gateway follow the rules in the model surfaces page: a non-GET method needs the `admin` or `deployer` role outside development mode, and each operation needs its `llm:surface:{surface}:{operation}` grant. Results are fetched through the gateway, and that fetch settles the batch.
+Requests to the gateway follow the rules in the model surfaces page: a non-GET method needs the `admin` or `deployer` role outside development mode, and each operation needs its `llm:surface:{surface}:{operation}` grant. Results are fetched through the gateway, and that fetch settles the batch. The [`results_url` of an Anthropic batch](../library/model-batches.md#settlement) is a path that the client adds to its base URL.

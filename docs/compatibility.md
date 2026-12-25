@@ -56,7 +56,9 @@ callers.
 - repeat a [sign-out](#delegated-oauth-sessions) that answered `502`,
 - change the `endpoint` of an [agent connection](#agents-their-tasks-and-trust),
 - save a [model surface](#model-batches-and-stored-responses) whose callers keep files, batches
-  or stored responses.
+  or stored responses,
+- fetch the [results of Anthropic batches](#model-batches-and-stored-responses) with
+  `batches.results(id)` of an official SDK.
 
 **When the last 2.2.0 replica has stopped**
 
@@ -70,6 +72,9 @@ callers.
    meantime.
 5. Tell callers to [upload input files again](#model-batches-and-stored-responses) that they
    have not used in a batch yet.
+6. If callers fetched [results of Anthropic batches](#model-batches-and-stored-responses) with
+   `batches.results(id)` of an official SDK, end the tokens that they used, and let them fetch
+   the results of open batches again.
 
 **Before a rollback**
 
@@ -428,6 +433,28 @@ left no trace: repeat it. While a replica cannot read the first secret, calls ge
   conversation on either. A 2.2.0 replica still refuses what was made before the last save
   of the surface: leave the model surfaces as they are until the rollout is over. The same
   holds after a rollback.
+
+**Results of Anthropic batches**
+
+- `results_url` in the answers to create, status, cancel and list is
+  [the path of the results in AIPlex](model-batches.md#settlement) instead of the
+  provider's address. The official SDKs for Python and TypeScript add it to their base URL.
+  A client of your own that reads the field has to do the same, with its AIPlex token.
+- A 2.2.0 replica still answers with the provider's address, during the rollout and after a
+  rollback, and `batches.results(id)` of these two SDKs sends the caller's AIPlex token
+  there. As long as one is left, fetch the results with a request to
+  `/v1/messages/batches/{id}/results` under the client's base URL. Both versions serve it.
+- The provider has received the AIPlex tokens of callers who used `batches.results(id)` on
+  2.2.0. Revoke opaque tokens at their issuer. A JWT is valid until it expires: if yours
+  live long, replace the signing key at the issuer. All callers need a new token then, and
+  AIPlex refuses the old ones [within an hour](authorization.md#layers).
+- Results from the provider's address settled nothing. `aiplex llm batches list --state open`
+  shows the batches that still hold quota. Only the caller who created a batch can fetch its
+  results, and `aiplex usage records --operation anthropic.message-batches-create` names
+  these callers. If the provider no longer has the results, settle the attempt with a
+  [reviewed reconciliation](quotaplex-administration.md#reviewed-terminal-reconciliation).
+- A list of Anthropic batches that AIPlex cannot read is refused with
+  `502 UPSTREAM_RESPONSE_INVALID`. It was passed on.
 
 ### Requests with text that cannot be stored
 

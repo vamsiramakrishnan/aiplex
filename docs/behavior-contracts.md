@@ -463,7 +463,9 @@ the caller and access point. Bound the state retained for completed responses.
 Accepting a job is separate from observing its billable results. Keep holds
 until each result has a supported outcome, even if the replica that sent the
 job is lost right after the provider accepted it. No hold of an accepted job
-ends by age. Re-reading identical evidence cannot add a second charge.
+ends by age. The address of the results in a batch leads back to AIPlex: a client
+calls it with its own credential, and results that it fetches elsewhere settle
+nothing. Re-reading identical evidence cannot add a second charge.
 Conflicting counts or malformed files block settlement. A corrected result can
 complete the original attempt.
 

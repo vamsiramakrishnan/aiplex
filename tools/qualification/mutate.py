@@ -246,6 +246,12 @@ CASES = (
         "owned.TenantID != o.TenantID {",
         "TestResourceStaysWithItsFirstOwner", "bob took the response",
     ),
+    Mutation(
+        "send-token-to-batch-provider", "pkg/modelapi/provider_extended_serve.go",
+        "!ok || string(value) == \"null\"",
+        "!ok || string(value) != \"\"",
+        "TestBatchAnswersNameTheGatewayForResults", "wrong batch in the answer",
+    ),
 )
 
 

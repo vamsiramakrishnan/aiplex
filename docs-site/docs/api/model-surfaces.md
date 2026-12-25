@@ -333,7 +333,7 @@ A granted scope that ends in `:*` matches every required scope that begins with 
 | 404 | `NOT_FOUND` (AIPlex JSON error) | The surface does not exist in the tenant |
 | 500 | `RESOURCE_ERROR` (AIPlex JSON error) | Resource store unavailable |
 
-Responses from the upstream provider pass through unchanged. Other errors come from the native gateway, which this page does not document.
+Responses from the upstream provider pass through unchanged, except for the [`results_url` of an Anthropic batch](../library/model-batches.md#settlement). Other errors come from the native gateway, which this page does not document.
 
 ### Example
 

@@ -600,6 +600,10 @@ func (x *extendedExchange) serveSuccess() *fault {
 		return x.serveBatchCreate()
 	case kindBatchRead:
 		return x.serveBatchRead()
+	case kindBatchList:
+		if x.spec.provider == ProviderAnthropic {
+			return x.serveBatchList()
+		}
 	case kindBatchResults:
 		return x.serveResults(x.metadata.Resource.ID, extendedResultsPartResults)
 	case kindFileContent:
