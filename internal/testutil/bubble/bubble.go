@@ -4,7 +4,10 @@
 // depend on the day it runs.
 package bubble
 
-import "time"
+import (
+	"testing/synctest"
+	"time"
+)
 
 // Start is when every bubble starts.
 var Start = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -21,8 +24,17 @@ func Now() time.Time {
 // Elapsed returns how much time has passed in the bubble.
 func Elapsed() time.Duration { return Now().Sub(Start) }
 
-// Pass lets d go by.
-func Pass(d time.Duration) {
+// Take is for fakes and for goroutines beside the test: their work takes d.
+func Take(d time.Duration) {
 	_ = Now()
 	time.Sleep(d)
+}
+
+// Pass is for the test itself. It lets d go by and then lets everything finish
+// that was due by now. Timers that fire at the same moment as the test wakes up
+// would run beside it otherwise, and the scheduler would decide what the test
+// sees.
+func Pass(d time.Duration) {
+	Take(d)
+	synctest.Wait()
 }

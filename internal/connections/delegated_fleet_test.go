@@ -98,7 +98,7 @@ func (f *fleet) wait(most time.Duration) {
 	f.mu.Lock()
 	d := time.Duration(f.rng.Int64N(int64(most)))
 	f.mu.Unlock()
-	bubble.Pass(d)
+	bubble.Take(d)
 }
 
 // step runs one request. A failed one may have been applied all the same, also

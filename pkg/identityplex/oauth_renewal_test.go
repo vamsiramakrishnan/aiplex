@@ -364,7 +364,7 @@ func TestCloseWaitsForARunningRenewal(t *testing.T) {
 		b := renewalBroker(t, store, server, func(c *identityplex.OAuthBrokerConfig) {
 			c.CurrentProfile = func(context.Context, string, string) (identityplex.OAuthProfile, error) {
 				close(started)
-				bubble.Pass(2 * time.Second)
+				bubble.Take(2 * time.Second)
 				ended = true
 				return renewalProfile(), nil
 			}
@@ -407,7 +407,7 @@ type slowStore struct {
 
 func (s slowStore) GetSessionVersion(ctx context.Context, tenant, key string) ([]byte, string, error) {
 	raw, version, err := s.MemorySessionSecretStore.GetSessionVersion(ctx, tenant, key)
-	bubble.Pass(s.delay)
+	bubble.Take(s.delay)
 	return raw, version, err
 }
 

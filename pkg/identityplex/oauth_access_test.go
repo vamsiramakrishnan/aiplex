@@ -531,7 +531,7 @@ type slowRead struct{ *versionedOAuthTestStore }
 
 func (s slowRead) GetSessionVersion(ctx context.Context, tenant, key string) ([]byte, string, error) {
 	raw, version, err := s.versionedOAuthTestStore.GetSessionVersion(ctx, tenant, key)
-	bubble.Pass(time.Second)
+	bubble.Take(time.Second)
 	return raw, version, err
 }
 

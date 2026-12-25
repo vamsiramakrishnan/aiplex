@@ -432,7 +432,7 @@ func TestOAuthVaultSignInDuringASignOutSurvives(t *testing.T) {
 					backend, store := newVaultStore()
 					vault := &hookedVault{versionedFakeSecretStore: backend}
 					store.Manager = vault
-					slow := newSessionStore(&hookedVault{versionedFakeSecretStore: backend, afterAppend: func() { bubble.Pass(2 * time.Second) }}, store.Records)
+					slow := newSessionStore(&hookedVault{versionedFakeSecretStore: backend, afterAppend: func() { bubble.Take(2 * time.Second) }}, store.Records)
 					signedIn := make(chan error, 1)
 					signOut(t, sharedVault{sharedStore{store, t}, vault}, func() {
 						go func() { signedIn <- slow.Put(t.Context(), "tenant", "key", sealedAt(t, "two", bubble.Now())) }()
@@ -457,7 +457,7 @@ func TestOAuthVaultSignOutFinishesAfterItsCaller(t *testing.T) {
 		sharedStore{store, t}.signIn("one")
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		store.Manager = &hookedVault{versionedFakeSecretStore: backend, beforeLatest: func() { bubble.Pass(2 * time.Second) }}
+		store.Manager = &hookedVault{versionedFakeSecretStore: backend, beforeLatest: func() { bubble.Take(2 * time.Second) }}
 		mustBe(t, store.Delete(ctx, "tenant", "key"), nil)
 		if live := liveSessions(backend); live != 0 {
 			t.Fatalf("%d grants are left", live)
@@ -503,7 +503,7 @@ func TestOAuthVaultLateResultLeavesTheGrantOfASignOut(t *testing.T) {
 			mustBe(t, other.claim(two, "a"), nil)
 			_, _, err := other.signOut()
 			mustBe(t, err, identityplex.ErrRefreshClaimed)
-			slow := newSessionStore(&hookedVault{versionedFakeSecretStore: backend, afterAppend: func() { bubble.Pass(5 * time.Second) }}, store.Records)
+			slow := newSessionStore(&hookedVault{versionedFakeSecretStore: backend, afterAppend: func() { bubble.Take(5 * time.Second) }}, store.Records)
 			go func() {
 				_, err := sharedStore{slow, t}.replace(two, "refreshed")
 				recorded <- err
@@ -531,7 +531,7 @@ func TestOAuthVaultSignOutLeavesAResultInProgress(t *testing.T) {
 		backend, store := newVaultStore()
 		s := sharedStore{store, t}
 		one := s.signIn("one")
-		slow := sharedStore{newSessionStore(&hookedVault{versionedFakeSecretStore: backend, afterAppend: func() { bubble.Pass(2 * time.Second) }}, store.Records), t}
+		slow := sharedStore{newSessionStore(&hookedVault{versionedFakeSecretStore: backend, afterAppend: func() { bubble.Take(2 * time.Second) }}, store.Records), t}
 		recorded := make(chan error, 1)
 		store.Manager = &hookedVault{versionedFakeSecretStore: backend, beforeLatest: func() {
 			mustBe(t, slow.renew(one, "a"), nil)

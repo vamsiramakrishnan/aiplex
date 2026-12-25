@@ -42,7 +42,7 @@ func (s *auditStoreFake) AppendAll(ctx context.Context, events []audit.Event) er
 // takes lets every transaction last d.
 func takes(d time.Duration) func(context.Context, []audit.Event) error {
 	return func(context.Context, []audit.Event) error {
-		bubble.Pass(d)
+		bubble.Take(d)
 		return nil
 	}
 }
@@ -133,7 +133,6 @@ func TestAuditWriterKeepsEventsWhileTheStoreIsAway(t *testing.T) {
 			t.Errorf("a caller who left, or was refused, waited until %s", waited)
 		}
 		bubble.Pass(outage)
-		synctest.Wait()
 		if got := slices.Concat(store.batches...); !slices.Equal(got, []string{"patient", "left", "refused"}) {
 			t.Errorf("stored %v", got)
 		}
@@ -150,7 +149,7 @@ func TestAuditWriterDropsOnlyTheEventThatIsRejected(t *testing.T) {
 	probe := newLeakProbe(t)
 	synctest.Test(t, func(t *testing.T) {
 		store := &auditStoreFake{append: func(_ context.Context, events []audit.Event) error {
-			bubble.Pass(time.Millisecond)
+			bubble.Take(time.Millisecond)
 			if slices.ContainsFunc(events, func(e audit.Event) bool { return e.ID == "bad" }) {
 				return fmt.Errorf("%w: invalid byte sequence", audit.ErrRejected)
 			}
@@ -187,7 +186,6 @@ func TestAuditWriterBoundsItsBacklog(t *testing.T) {
 		}
 		w.RecordChange(t.Context(), audit.Event{ID: "change"})
 		bubble.Pass(time.Hour)
-		synctest.Wait()
 		if got := slices.Concat(store.batches...); len(got) != auditBacklog+2 || got[1] != "change" {
 			t.Errorf("%d events stored", len(got))
 		}

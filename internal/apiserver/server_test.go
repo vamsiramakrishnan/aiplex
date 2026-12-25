@@ -38,11 +38,11 @@ func TestServerClosesWithinOneDeadline(t *testing.T) {
 			finish: []func(context.Context){
 				func(ctx context.Context) { <-ctx.Done() }, // its receiver does not answer
 				func(context.Context) {
-					bubble.Pass(time.Second)
+					bubble.Take(time.Second)
 					stored = bubble.Elapsed()
 				},
 			},
-			stopModules: func(context.Context) { bubble.Pass(2 * time.Second) },
+			stopModules: func(context.Context) { bubble.Take(2 * time.Second) },
 			sendAlerts:  func(context.Context) { alerted = bubble.Elapsed() },
 			closers: []func(){
 				func() { released = append(released, "database") },

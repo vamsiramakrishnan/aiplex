@@ -387,7 +387,7 @@ func TestDispatcherProcessBoundHitsTheLongestBacklog(t *testing.T) {
 func TestDispatcherCloseSendsWhatIsLeftAndLogsTheRest(t *testing.T) {
 	logs := captureLogs(t)
 	synctest.Test(t, func(t *testing.T) {
-		bad, good := &receiver{}, &receiver{answer: func(int, hit, http.ResponseWriter) { bubble.Pass(100 * time.Millisecond) }}
+		bad, good := &receiver{}, &receiver{answer: func(int, hit, http.ResponseWriter) { bubble.Take(100 * time.Millisecond) }}
 		bad.answers(http.StatusServiceUnavailable)
 		d := network{"good": good, "bad": bad}.dispatcher(fixed(hook("good", "good"), hook("bad", "bad")))
 		for i := range 10 {
