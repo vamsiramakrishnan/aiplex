@@ -287,13 +287,9 @@ jobs:
           echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
 
       - name: Go vet
-        run: go vet ./...
-
-      - name: Verify the qualification tools and exercise critical regressions
         run: |
+          go vet ./...
           go vet -tags=e2e ./tests/e2e
-          python3 -B -m unittest discover -s tools/qualification -p 'test_*.py' -v
-          make mutate
 
       - name: Hygiene baseline and os/exec allowlist
         run: go test ./tools/hygiene -count=1 -v
@@ -320,6 +316,41 @@ jobs:
           go test -race -c -o "$RUNNER_TEMP/aiplex-cli.test" ./cmd/aiplex-cli
           sudo "$RUNNER_TEMP/mdm.test" -test.v -test.run TwoLocalUsers
           sudo "$RUNNER_TEMP/aiplex-cli.test" -test.v -test.run TwoLocalUsers
+
+  # Not in Test & Build: both together take more than 20 minutes when there is no cache. A run
+  # that is cut off saves none either, so the next one would take as long.
+  mutations:
+    name: Behavior contracts and mutations
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Restore GOCACHEPROG store
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/gocacheprog-store
+          key: gocacheprog-${{ runner.os }}-mutations-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            gocacheprog-${{ runner.os }}-mutations-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
+
+      - name: Configure GOCACHEPROG
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
+          echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
+
+      - name: Verify the qualification tools and exercise critical regressions
+        run: |
+          go mod download # behavior.py and mutate.py run with GOPROXY=off
+          python3 -B -m unittest discover -s tools/qualification -p 'test_*.py' -v
+          make mutate
 
   test-heavy:
     name: Test (api)
@@ -943,6 +974,7 @@ jobs:
       - envoy-ingress
       - sdk-contracts
       - test
+      - mutations
       - test-heavy
       - e2e-race
       - e2e-replicas
