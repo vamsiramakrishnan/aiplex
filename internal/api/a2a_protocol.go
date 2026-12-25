@@ -38,7 +38,6 @@ import (
 // A2A protocol endpoints stay strictly separated from ConnectedHandler.
 type A2AGatewayDeps struct {
 	Store       resources.Store
-	Tasks       a2aprotocol.TaskOwnershipStore
 	Runtime     *connections.Runtime
 	Ledger      *usageledger.Recorder
 	Alerts      alerts.EventSink
@@ -49,7 +48,6 @@ type A2AGatewayDeps struct {
 	MaxStreamBytes    int64
 	MaxStreamEvents   int
 	MaxStreamDuration time.Duration
-	TaskTTL           time.Duration
 	Now               func() time.Time
 	AllowLoopback     func() bool
 	IsDraining        func() bool
@@ -67,6 +65,7 @@ type A2AGatewayDeps struct {
 	AuthorizeAgentConnectionShare func(ctx context.Context, caller sharing.Caller, tenant, connID, connDigest string) (bool, error)
 	CheckAgentTrustAndRules       func(ctx context.Context, caller sharing.Caller, agentName, connLabel, version, digest string, sum trust.Summary, rawArgs []byte, ap *AccessPoint) (bool, string, string, string)
 	EvaluateDirectAgentPolicy     func(ctx context.Context, r *http.Request, tenant, connID, agentName, op, provider string, sum trust.Summary, rawArgs []byte, usage *usageCapture) error
+	CheckTask                     func(ctx context.Context, a cloudagents.Action, endpoint string) error
 
 	ListSharedAgents       func(ctx context.Context, tenant string, caller sharing.Caller, ap *AccessPoint, agentRules *toolpolicy.Set) ([]SharedAgentView, error)
 	ResolveAgentConnection func(ctx context.Context, tenant, ref string) (cloudagents.Connection, error)
@@ -87,17 +86,9 @@ type A2AGatewayHandler struct {
 // NewA2AGatewayHandler constructs a standalone A2AGatewayHandler adapting
 // ConnectedHandler's admission, policy, trust, ledger, and execution primitives
 // via narrow callbacks without expanding ConnectedHandler's method surface.
-func NewA2AGatewayHandler(connected *ConnectedHandler, tasks a2aprotocol.TaskOwnershipStore) *A2AGatewayHandler {
-	if connected == nil {
-		return &A2AGatewayHandler{
-			deps: A2AGatewayDeps{
-				Tasks: tasks,
-			},
-		}
-	}
+func NewA2AGatewayHandler(connected *ConnectedHandler) *A2AGatewayHandler {
 	deps := A2AGatewayDeps{
 		Store:             connected.Store,
-		Tasks:             tasks,
 		Runtime:           connected.Runtime,
 		Ledger:            connected.Ledger,
 		Alerts:            connected.Alerts,
@@ -106,7 +97,6 @@ func NewA2AGatewayHandler(connected *ConnectedHandler, tasks a2aprotocol.TaskOwn
 		MaxStreamBytes:    a2aprotocol.DefaultMaxStreamBytes,
 		MaxStreamEvents:   a2aprotocol.DefaultMaxStreamEvents,
 		MaxStreamDuration: a2aprotocol.DefaultMaxStreamDuration,
-		TaskTTL:           a2aprotocol.DefaultTaskTTL,
 		Now:               connected.now,
 		AllowLoopback:     connected.allowLoopback,
 		IsDraining: func() bool {
@@ -125,6 +115,7 @@ func NewA2AGatewayHandler(connected *ConnectedHandler, tasks a2aprotocol.TaskOwn
 		EvaluateConnectionTrust:   connected.evaluateConnectionTrust,
 		CheckAgentTrustAndRules:   connected.checkAgentTrustAndLocalRules,
 		EvaluateDirectAgentPolicy: connected.evaluateDirectAgentAccessPolicy,
+		CheckTask:                 connected.checkAgentTask,
 		ResolveAgentConnection:    connected.accessPointAgentConnection,
 		BeginUsage:                connected.beginUsage,
 		ExecutionPreparer:         connected.AgentExecutionPreparer,
@@ -323,7 +314,7 @@ func (h *A2AGatewayHandler) GetAgentCard(w http.ResponseWriter, r *http.Request)
 }
 
 // HandleA2A executes POST /ap/{apid}/a2a/{agent} using strict JSON-RPC 2.0
-// validation, AP admission, policy/trust evaluation, TaskOwnershipStore
+// validation, AP admission, policy/trust evaluation, task ownership
 // enforcement, delegated OAuth propagation, bounded SSE streaming validation,
 // and UsageLedger PlaneA2A recording.
 func (h *A2AGatewayHandler) HandleA2A(w http.ResponseWriter, r *http.Request) {
@@ -332,7 +323,7 @@ func (h *A2AGatewayHandler) HandleA2A(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusServiceUnavailable, "DRAINING", "server is draining")
 		return
 	}
-	if h.deps.AdmitAccessPoint == nil || h.deps.Tasks == nil || h.deps.SharingCaller == nil || h.deps.TrustedContext == nil {
+	if h.deps.AdmitAccessPoint == nil || h.deps.CheckTask == nil || h.deps.SharingCaller == nil || h.deps.TrustedContext == nil {
 		Error(w, r, http.StatusServiceUnavailable, "A2A_UNAVAILABLE", "A2A gateway dependencies unavailable")
 		return
 	}
@@ -374,11 +365,7 @@ func (h *A2AGatewayHandler) HandleA2A(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	op, isStream, ok := a2aMethodToOperation(rpcReq.Method)
-	if !ok {
-		Error(w, r, http.StatusBadRequest, "UNSUPPORTED_A2A_METHOD", "unsupported A2A JSON-RPC method")
-		return
-	}
+	op, isStream := a2aMethodToOperation(rpcReq.Method), rpcReq.Streaming
 
 	var matchedEntry *AccessPointAgent
 	for i := range ap.Agents {
@@ -537,13 +524,6 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 		}
 	}
 
-	// Enforce TaskOwnershipStore AFTER caller admission/policy (prevents task-ID oracle leaks)
-	// and BEFORE credential minting or upstream invocation.
-	if err := h.enforceTaskOwnership(r.Context(), tenant, identity, ap.ID, conn.ID, rpcReq); err != nil {
-		h.writeTaskOwnershipError(w, r, tenant, conn.ID, err, usage)
-		return
-	}
-
 	rec := resources.Record{TenantID: tenant, Kind: agentplex.KindAgentConnection, ID: conn.ID}
 	if h.deps.AgentConnectionRecord != nil {
 		if got, recErr := h.deps.AgentConnectionRecord(r.Context(), tenant, conn.ID); recErr == nil {
@@ -562,7 +542,12 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 				return err
 			}
 		}
-		return nil
+		// Last, so that only a caller who may make the call learns that a task exists.
+		err := h.deps.CheckTask(actx, action, conn.Endpoint)
+		if err != nil {
+			usage.markNotSent()
+		}
+		return err
 	})
 
 	creds := cloudagents.BearerCredentials{
@@ -760,9 +745,14 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 		return
 	}
 
+	task := cloudagents.Action{
+		Context:      contracts.RequestContext{TenantID: tenant, PrincipalID: identity.PrincipalID, ActorID: identity.ActorID},
+		ConnectionID: agentID, Operation: op, TaskID: rpcReq.TaskID,
+	}
+	endpoint := "shared-agent:" + agentID // no address of an agent begins like this
+	ownerErr := h.deps.CheckTask(r.Context(), task, endpoint)
 	// Successful sends record usage inside ExecuteSharedAgent. Only begin
 	// an exchange here when we handle the request without dispatching.
-	ownerErr := h.enforceTaskOwnership(r.Context(), tenant, identity, ap.ID, agentID, rpcReq)
 	if ownerErr != nil || rpcReq.Method == a2aprotocol.MethodTasksGet || rpcReq.Method == a2aprotocol.MethodTasksCancel {
 		var usage *usageCapture
 		if h.deps.BeginUsage != nil {
@@ -777,7 +767,9 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 			})
 		}
 		if ownerErr != nil {
-			h.writeTaskOwnershipError(w, r, tenant, agentID, ownerErr, usage)
+			usage.markNotSent()
+			usage.noteError(ownerErr)
+			writeQuotaFailure(w, r, ownerErr)
 			return
 		}
 		state := "completed"
@@ -812,6 +804,12 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 		copyCapturedHeaders(w.Header(), bufW.header)
 		w.WriteHeader(bufW.status)
 		_, _ = w.Write(bufW.body.Bytes())
+		return
+	}
+	task.Dispatch = true
+	if err := h.deps.CheckTask(r.Context(), task, endpoint); err != nil {
+		w.Header().Set("X-Should-Retry", "false") // a repeat would run the agent again
+		writeQuotaFailure(w, r, err)
 		return
 	}
 
@@ -867,65 +865,6 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 	}
 }
 
-// ParseRequest requires a client-supplied task ID for every method. Never
-// wait for an upstream response or generate a replacement ID to bind it.
-func (h *A2AGatewayHandler) enforceTaskOwnership(
-	ctx context.Context, tenant string, identity *models.WIFIdentity, apID, targetID string, rpcReq a2aprotocol.Request,
-) error {
-	switch rpcReq.Method {
-	case a2aprotocol.MethodTasksSend, a2aprotocol.MethodTasksSendSubscribe:
-		now := h.now()
-		return h.TasksBind(ctx, a2aprotocol.TaskOwner{
-			TaskID:        rpcReq.TaskID,
-			TenantID:      tenant,
-			PrincipalID:   identity.PrincipalID,
-			ActorID:       identity.ActorID,
-			AccessPointID: apID,
-			ConnectionID:  targetID,
-			CreatedAt:     now,
-			ExpiresAt:     now.Add(h.taskTTL()),
-		})
-	case a2aprotocol.MethodTasksGet, a2aprotocol.MethodTasksCancel:
-		_, err := h.deps.Tasks.VerifyOwner(ctx, tenant, identity.PrincipalID, identity.ActorID, targetID, rpcReq.TaskID)
-		return err
-	default:
-		return a2aprotocol.ErrInvalidRequest
-	}
-}
-
-func (h *A2AGatewayHandler) TasksBind(ctx context.Context, owner a2aprotocol.TaskOwner) error {
-	return h.deps.Tasks.Bind(ctx, owner)
-}
-
-func (h *A2AGatewayHandler) writeTaskOwnershipError(w http.ResponseWriter, r *http.Request, tenant, targetID string, err error, usage *usageCapture) {
-	usage.uncosted()
-	usage.set(func(*usageledger.Record) { usage.notSent = true })
-	switch {
-	case errors.Is(err, a2aprotocol.ErrTaskForbidden):
-		usage.noteClass("task_forbidden")
-		h.emitPolicyAlert(r.Context(), tenant, alerts.EventPolicyDenial, "a2a-task", targetID, "task_forbidden")
-		Error(w, r, http.StatusForbidden, "TASK_FORBIDDEN", "task belongs to another caller")
-	case errors.Is(err, a2aprotocol.ErrTaskNotFound):
-		usage.noteClass("task_not_found")
-		Error(w, r, http.StatusNotFound, "TASK_NOT_FOUND", "task not found")
-	case errors.Is(err, a2aprotocol.ErrTaskExpired):
-		usage.noteClass("task_expired")
-		Error(w, r, http.StatusGone, "TASK_EXPIRED", "task ownership expired")
-	case errors.Is(err, a2aprotocol.ErrTaskStoreFull):
-		usage.noteClass("task_store_full")
-		Error(w, r, http.StatusServiceUnavailable, "TASK_STORE_FULL", "task ownership capacity reached")
-	case errors.Is(err, a2aprotocol.ErrTaskInvalid):
-		usage.noteClass("invalid_task")
-		Error(w, r, http.StatusBadRequest, "INVALID_TASK", "invalid task ownership")
-	case errors.Is(err, a2aprotocol.ErrInvalidRequest):
-		usage.noteClass("unsupported_a2a_method")
-		Error(w, r, http.StatusBadRequest, "UNSUPPORTED_A2A_METHOD", "unsupported A2A JSON-RPC method")
-	default:
-		usage.noteClass("task_store_unavailable")
-		Error(w, r, http.StatusServiceUnavailable, "TASK_STORE_UNAVAILABLE", "task ownership store unavailable")
-	}
-}
-
 func (h *A2AGatewayHandler) writeAgentPolicyOrExecutionError(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -941,7 +880,7 @@ func (h *A2AGatewayHandler) writeAgentPolicyOrExecutionError(
 	}
 	var statusErr *execution.StatusError
 	if errors.As(err, &statusErr) {
-		if statusErr.Status == http.StatusForbidden && statusErr.Code != "APPROVAL_REQUIRED" && statusErr.Code != "ACCESS_POLICY_DENIED" {
+		if statusErr.Status == http.StatusForbidden && statusErr.Code != "APPROVAL_REQUIRED" && statusErr.Code != "ACCESS_POLICY_DENIED" && statusErr.Code != "TASK_FORBIDDEN" {
 			h.emitPolicyAlert(r.Context(), tenant, alerts.EventPolicyDenial, resKind, resID, statusErr.Code)
 		}
 		writeQuotaFailure(w, r, err)
@@ -1066,13 +1005,6 @@ func (h *A2AGatewayHandler) maxStreamDuration() time.Duration {
 	return a2aprotocol.DefaultMaxStreamDuration
 }
 
-func (h *A2AGatewayHandler) taskTTL() time.Duration {
-	if h.deps.TaskTTL > 0 {
-		return h.deps.TaskTTL
-	}
-	return a2aprotocol.DefaultTaskTTL
-}
-
 func (h *A2AGatewayHandler) dispatchTimeout(streaming bool) time.Duration {
 	if streaming && h.deps.MaxStreamDuration > 0 {
 		return h.deps.MaxStreamDuration + 5*time.Second
@@ -1080,18 +1012,18 @@ func (h *A2AGatewayHandler) dispatchTimeout(streaming bool) time.Duration {
 	return agentCallLimit
 }
 
-func a2aMethodToOperation(method string) (op string, streaming bool, ok bool) {
+func a2aMethodToOperation(method string) string {
 	switch method {
 	case a2aprotocol.MethodTasksSend:
-		return cloudagents.A2AOperationSend, false, true
+		return cloudagents.A2AOperationSend
 	case a2aprotocol.MethodTasksSendSubscribe:
-		return cloudagents.A2AOperationSendSubscribe, true, true
+		return cloudagents.A2AOperationSendSubscribe
 	case a2aprotocol.MethodTasksGet:
-		return cloudagents.A2AOperationGet, false, true
+		return cloudagents.A2AOperationGet
 	case a2aprotocol.MethodTasksCancel:
-		return cloudagents.A2AOperationCancel, false, true
+		return cloudagents.A2AOperationCancel
 	default:
-		return "", false, false
+		return ""
 	}
 }
 

@@ -242,6 +242,10 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Documentation: the control-plane rate limit is 600 a minute, not 1,200; there is no `503 RATE_LIMIT_UNAVAILABLE`, a replica counts for itself while the shared store is down; the lane metric is `aiplex_http_lane_requests_in_flight`; the exposure states are `quarantined` and `using_full_provider_limits`; OTLP bodies may be 8 MiB, 32 MiB decompressed.
 - The [OpenAPI document](schemas/control-plane/openapi.json) declares `amount_decimal` in the costs of the Overview. A client that checks answers against the document refused them.
 
+### Security
+
+- Whoever could call an agent and knew the ID of an A2A task could read, continue and cancel the task of another caller on the invoke routes of a connection, an access point or a shared agent. On `/ap/{id}/a2a/{agent}` a second spelling of the ID in the request, such as `ID`, got past the check if the agent ignores letter case. [A task belongs to the caller who started it](docs/a2a-skills-audit.md#open-a2a-protocol-gateway-well-knownagentjson-and-a2aagent) on every route now, and others get `403 TASK_FORBIDDEN`.
+
 ### Upgrade
 
 Read [Upgrade from 2.2.0](docs/compatibility.md#upgrade-from-220).

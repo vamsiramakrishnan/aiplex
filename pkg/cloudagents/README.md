@@ -41,6 +41,12 @@ forwarded certificate headers are not accepted. GKE provisioning is rendered by
 `pkg/networking`. Ordinary Go ADC must not be described as automatically issuing
 bound Agent Identity tokens; supply the appropriate native token/mTLS transport.
 
+An A2A agent serves any caller who knows the ID of a task. The invoker reads that ID
+from the JSON-RPC request and passes it to the `Authorizer` as `Action.TaskID`; the host
+keeps who started the task, for example in a `ResourceTaskStore` of `pkg/a2aprotocol`.
+Store an owner only when `Action.Dispatch` is set: a call that is refused before that has
+started no task.
+
 `pkg/networking` emits reviewable Kubernetes patch/policy JSON and Terraform
 JSON. It never applies resources. Plans identify their coverage: AWS interface
 endpoints, Azure Foundry private ingress/DNS, GKE identity registration, or

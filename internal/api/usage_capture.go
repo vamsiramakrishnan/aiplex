@@ -249,6 +249,16 @@ func (c *usageCapture) markIncomplete() {
 	c.mu.Unlock()
 }
 
+// markNotSent notes that the gateway refused the call before anything was sent.
+func (c *usageCapture) markNotSent() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.notSent = true
+	c.mu.Unlock()
+}
+
 func (c *usageCapture) markAborted() {
 	if c == nil {
 		return
@@ -757,6 +767,11 @@ func (c *usageCapture) finish() {
 	}
 	if code != "" && record.Status != usageledger.StatusOK {
 		record.ErrorClass = code
+	}
+	if record.ErrorClass == "task_forbidden" {
+		// Version 2.2.0 does not know this class. A replica of it would count the refusal
+		// against the agent that the digest names, and lock it after five callers.
+		record.ResourceDigest = ""
 	}
 	if anthropicRaw {
 		normalizeExclusiveInput(counters)

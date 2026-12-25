@@ -717,7 +717,7 @@ func TestAPIServerEnterpriseWiring_A2AGatewayCardAndDurableTaskStore(t *testing.
 		t.Fatalf("upstreamCalls = %d, want 1", upstreamCalls.Load())
 	}
 
-	// Start srv2 sharing resStore: proves TaskOwnershipStore durability across server restart.
+	// Start srv2 sharing resStore: proves that the owner of a task survives a server restart.
 	srv2 := newAuthzServerWithOptions(t, resStore, serverOptions{}, func(cfg *config.Config) {
 		cfg.DevelopmentMode = true
 		cfg.ConnectionsFile = connCfgPath

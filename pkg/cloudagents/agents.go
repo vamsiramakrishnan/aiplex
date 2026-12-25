@@ -171,6 +171,12 @@ func AllowLoopbackHTTP(allow bool) Option { return func(v *Invoker) { v.allowLoo
 type Action struct {
 	Context                                              contracts.RequestContext
 	ConnectionID, ProviderResource, Operation, SessionID string
+	// TaskID is the task that an A2A call names. The agent serves any caller who knows
+	// the ID of a task, so the host has to keep whose it is.
+	TaskID string
+	// Dispatch is set when the call goes to the agent next. The invoker asks once before
+	// that, so that a refusal costs no quota and no credential.
+	Dispatch bool
 }
 type Authorizer interface {
 	Authorize(context.Context, Action) error
@@ -256,11 +262,18 @@ func (v *Invoker) Invoke(ctx context.Context, request contracts.RequestContext, 
 		}
 		in.SessionID = scopedSession(request.TenantID, sessionOwner, v.connection.ID, logicalSession)
 	}
+	rpc, e := a2aRequest(v.connection.Provider, in)
+	if e != nil {
+		return nil, e
+	}
 	req, e := v.build(ctx, in)
 	if e != nil {
 		return nil, e
 	}
-	if e = v.authorize.Authorize(ctx, Action{cloneExecutionContext(request), v.connection.ID, v.connection.ResourceID, in.Operation, logicalSession}); e != nil {
+	action := func(dispatch bool) Action {
+		return Action{cloneExecutionContext(request), v.connection.ID, v.connection.ResourceID, in.Operation, logicalSession, rpc.TaskID, dispatch}
+	}
+	if e = v.authorize.Authorize(ctx, action(false)); e != nil {
 		return nil, e
 	}
 	if v.connection.Provider == CopilotStudio && in.Operation != "start-conversation" {
@@ -307,7 +320,7 @@ func (v *Invoker) Invoke(ctx context.Context, request contracts.RequestContext, 
 
 	// Credentials can block. Recheck the current grant and session binding at
 	// dispatch even when no quota execution preparer is configured.
-	if e = v.authorize.Authorize(ctx, Action{cloneExecutionContext(request), v.connection.ID, v.connection.ResourceID, in.Operation, logicalSession}); e != nil {
+	if e = v.authorize.Authorize(ctx, action(true)); e != nil {
 		return nil, e
 	}
 	if v.connection.Provider == CopilotStudio && in.Operation != "start-conversation" {

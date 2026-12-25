@@ -19,7 +19,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/deploy"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
-	"github.com/vamsiramakrishnan/aiplex/pkg/a2aprotocol"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
@@ -410,7 +409,7 @@ func buildHandlerBundle(in handlerBundleInput) serverHandlers {
 		egressH: api.NewEgressCalloutHandlerWithBackend(in.connectedH, egresscallout.NewResourceReservationStore(in.st.resources)),
 		usageH:  in.usageH, otlpH: in.otlpH, tenantsH: tenantsH,
 		auditH: &api.AuditHandler{Store: in.st.audit, Tenant: in.connectedH.Tenant, Signer: in.auditSigner}, alertsH: in.alertsH,
-		a2aGatewayH:   api.NewA2AGatewayHandler(in.connectedH, a2aprotocol.NewResourceTaskStore(in.st.resources)),
+		a2aGatewayH:   api.NewA2AGatewayHandler(in.connectedH),
 		marketplaceH:  api.NewMarketplaceHandler(in.connectedH, in.usageH.Ledger),
 		priceCatalogH: &api.PriceCatalogHandler{Store: in.st.resources, Tenant: in.connectedH.Tenant},
 		integrationsH: &api.IntegrationsHandler{

@@ -191,6 +191,7 @@ Forwards one native agent call through the saved connection. The handler checks,
 5. The grant `a2a:agent:{id}:{operation}`, where `{operation}` is the `operation` field. Either the exact scope or a wildcard grant that ends in `:*` is accepted. Without it the response is `403 ACTION_DENIED`.
 6. The governance binding, the network profile, the credential destination and the outbound policy. Each failure is a `503` with its own code.
 7. The identity and the invoker. The identity is resolved, and the invoker is created from the saved connection. Before dispatch, the grant is checked again against the current authority snapshot when a resolver is configured.
+8. For an A2A connection, the task that the request names. [A task belongs to the caller who started it](../library/a2a-skills-audit.md#open-a2a-protocol-gateway-well-knownagentjson-and-a2aagent), on every route to the agent.
 
 On success the upstream response is returned with its own status code. The handler copies `Content-Type`, `Cache-Control` and `Retry-After` from the upstream response, preserves AIPlex's own ledger request ID in `X-Aiplex-Request-Id`, relays any upstream `X-Request-Id` as `X-Upstream-Request-Id`, and streams the body. Quota and execution layers can reject a call with their own status and code, and they can set `Retry-After`. The call is recorded in the usage ledger on the A2A plane.
 
@@ -199,12 +200,14 @@ On success the upstream response is returned with its own status code. The handl
 | Status | Code | When |
 |---|---|---|
 | upstream | none | Upstream status and body, streamed through |
-| 400 | `INVALID_INVOCATION` | Body does not decode, or is larger than 1 MiB once decoded |
+| 400 | `INVALID_INVOCATION` | Body does not decode, or is larger than 1 MiB once decoded. For an A2A connection: the payload is not the JSON-RPC 2.0 request of the operation |
 | 401 | `IDENTITY_REQUIRED` | No verified identity for the call |
 | 403 | `TENANT_REQUIRED` | No verified tenant binding |
 | 403 | `ACTION_DENIED` | The grant `a2a:agent:{id}:{operation}` is missing, or the current grant is missing at dispatch |
 | 403 | `TRUST_POLICY_DENIED` | The connection is quarantined |
+| 403 | `TASK_FORBIDDEN` | Another caller started the A2A task |
 | 404 | `NOT_FOUND` | No connection with this identifier in the tenant |
+| 404 | `TASK_NOT_FOUND` | `get` or `cancel` for an A2A task, and AIPlex does not know who started it at this agent. The caller who did can send to it once more |
 | 500 | `RESOURCE_ERROR` | Resource store unavailable or the saved connection cannot be read |
 | 502 | `INVOCATION_FAILED` | The call failed before the first byte of an answer was received. If it failed on the way to the agent, the message says whether the request was sent. A call for which AIPlex got no token has this code too; nothing was sent then. |
 | 502 | `AGENT_CREDENTIAL_REJECTED` | The agent answered `401` or `403`: it refused the credential that AIPlex presents for the connection, and did not process the request |
@@ -214,6 +217,7 @@ On success the upstream response is returned with its own status code. The handl
 | 503 | `NETWORK_UNAVAILABLE` | The outbound policy is not configured |
 | 503 | `IDENTITY_UNAVAILABLE` | The identity reference cannot be resolved |
 | 503 | `AGENT_UNAVAILABLE` | The invoker cannot be created from the saved connection |
+| 503 | `TASK_STORE_UNAVAILABLE` | The owner of the A2A task could not be read or stored. Nothing was sent to the agent |
 | 504 | `UPSTREAM_TIMEOUT` | The agent did not connect, send its response headers or begin its answer within the [time limits](../library/connected-plexes.md#time-limits-for-upstream-calls) |
 | other | from the layer | Quota or execution rejections, for example `503 AGENT_EXECUTION_UNAVAILABLE` for a managed execution lease that is unavailable. These codes come from the quota or execution layer and are not fixed by this route. |
 

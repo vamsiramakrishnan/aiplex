@@ -435,7 +435,12 @@ CONTRACTS = {
         "internal/api": ("TestRunsList_HasUnknownEffectsFilter",),
     },
     "request.ownership": {
-        "internal/api": ("TestA2AGatewayOwnershipBeforeDispatch", "TestRequiredAccessPointPreservesAdmittedWebSocketSession"),
+        "internal/api": (
+            "TestA2AGatewayOwnershipBeforeDispatch", "TestRequiredAccessPointPreservesAdmittedWebSocketSession",
+            "TestTaskBelongsToItsFirstCallerOnEveryWay", "TestTaskOwnerThatCannotBeStored",
+            "TestRefusedCallTakesNoTask", "TestSharedAgentTaskGoesToTheFirstAnswer",
+        ),
+        "pkg/a2aprotocol": ("TestTaskKeepsItsFirstOwner", "TestTaskOfTwoCallersAtTheSameTime", "TestAgentReadsTheCheckedTask"),
         "pkg/modelapi": (
             "TestStatefulResourcesAndHistoryArePrincipalScoped", "TestResponsesWebSocketAuthorizesEachResponseCreate",
             "TestWebSocketAdaptersBoundCompletedResponseMaps", "TestHostAdmissionRecheckedAfterWebSocketCredentialsWithoutQuota",

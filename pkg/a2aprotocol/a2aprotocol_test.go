@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -311,6 +314,60 @@ func TestParseRequestValidAndRejections(t *testing.T) {
 	}
 }
 
+// An agent reads the method and the task that ParseRequest has checked, whatever else a
+// request holds. The JSON decoder of Go shows it: it takes the last member with a name that
+// differs in letter case only.
+func TestAgentReadsTheCheckedTask(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 0))
+	spelled := func(name string) string {
+		letters := []rune(name)
+		for i := range letters {
+			for rng.IntN(20) == 0 {
+				letters[i] = unicode.SimpleFold(letters[i])
+			}
+		}
+		return string(letters)
+	}
+	member := func(name string, value func() string) (members []string) {
+		for range 1 + rng.IntN(5)/4 { // sometimes twice
+			members = append(members, `"`+spelled(name)+`":`+value())
+		}
+		return members
+	}
+	object := func(members ...[]string) string {
+		all := slices.Concat(members...)
+		rng.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+		return "{" + strings.Join(all, ",") + "}"
+	}
+	oneOf := func(values ...string) func() string {
+		return func() string { return values[rng.IntN(len(values))] }
+	}
+	accepted := 0
+	for range 10000 {
+		body := []byte(object(
+			member("jsonrpc", oneOf(`"2.0"`)), member("id", oneOf(`1`)), member("method", oneOf(`"tasks/send"`, `"tasks/get"`)),
+			member("params", func() string {
+				return object(member("id", oneOf(`"t1"`, `"t2"`, `"t\u0033"`)), member("message", oneOf(`{"id":"t4"}`)))
+			}),
+		))
+		request, err := ParseRequest(body)
+		if err != nil {
+			continue
+		}
+		accepted++
+		var agent struct {
+			Method string
+			Params struct{ ID string }
+		}
+		if err := json.Unmarshal(body, &agent); err != nil || agent.Method != request.Method || agent.Params.ID != request.TaskID {
+			t.Fatalf("%s: the agent reads %s of %q (%v), checked was %s of %q", body, agent.Method, agent.Params.ID, err, request.Method, request.TaskID)
+		}
+	}
+	if accepted < 500 {
+		t.Errorf("only %d requests were accepted", accepted)
+	}
+}
+
 type trickleReader struct {
 	data []byte
 	step int
@@ -440,183 +497,96 @@ func TestValidateTaskStreamBoundsAndTermination(t *testing.T) {
 	}
 }
 
+// Each row is a call for "task-1": what its caller may do before, and whether they get the
+// task. The rows build on each other.
 func TestTaskOwnershipStoresContractAndConcurrency(t *testing.T) {
-	runContract := func(t *testing.T, newStore func(clock func() time.Time) TaskOwnershipStore) {
-		t.Helper()
-		var clockMu sync.Mutex
-		now := time.Date(2026, 12, 8, 5, 0, 0, 0, time.UTC)
-		clock := func() time.Time {
-			clockMu.Lock()
-			defer clockMu.Unlock()
-			return now
+	ctx, store := context.Background(), NewResourceTaskStore(resources.NewMemoryStore())
+	const agent, second, moved = "https://agent.example", "https://second.example", "https://moved.example"
+	for _, call := range []struct {
+		name                                           string
+		tenant, principal, actor, connection, endpoint string
+		verify, bind                                   error
+	}{
+		{"the first caller", "tenant-a", "alice", "actor-1", "conn-1", agent, ErrTaskNotFound, nil},
+		{"the owner again", "tenant-a", "alice", "actor-1", "conn-1", agent, nil, nil},
+		{"another principal", "tenant-a", "bob", "actor-1", "conn-1", agent, ErrTaskForbidden, ErrTaskForbidden},
+		{"another actor", "tenant-a", "alice", "actor-2", "conn-1", agent, ErrTaskForbidden, ErrTaskForbidden},
+		{"no actor", "tenant-a", "alice", "", "conn-1", agent, ErrTaskForbidden, ErrTaskForbidden},
+		{"another principal at a second connection to the agent", "tenant-a", "bob", "", "conn-2", agent, ErrTaskForbidden, ErrTaskForbidden},
+		{"the owner at a second connection to the agent", "tenant-a", "alice", "actor-1", "conn-2", agent, nil, nil},
+		{"another principal at the address with a slash", "tenant-a", "bob", "", "conn-6", agent + "/", ErrTaskForbidden, ErrTaskForbidden},
+		{"another principal at the address in capital letters", "tenant-a", "bob", "", "conn-7", strings.ToUpper(agent), ErrTaskForbidden, ErrTaskForbidden},
+		{"another principal at another agent", "tenant-a", "bob", "", "conn-3", second, ErrTaskNotFound, nil},
+		{"the owner at another agent", "tenant-a", "alice", "actor-1", "conn-3", second, ErrTaskForbidden, ErrTaskForbidden},
+		{"another principal after the connection got a new endpoint", "tenant-a", "bob", "", "conn-1", moved, ErrTaskForbidden, ErrTaskForbidden},
+		{"the owner after the connection got a new endpoint", "tenant-a", "alice", "actor-1", "conn-1", moved, nil, nil},
+		{"another principal at a second connection to the new endpoint", "tenant-a", "bob", "", "conn-4", moved, ErrTaskForbidden, ErrTaskForbidden},
+		{"another principal at an unknown endpoint", "tenant-a", "carol", "", "conn-5", "", ErrTaskForbidden, ErrTaskForbidden},
+		{"another tenant", "tenant-b", "bob", "", "conn-1", agent, ErrTaskNotFound, nil},
+	} {
+		caller := TaskOwner{TaskID: "task-1", TenantID: call.tenant, PrincipalID: call.principal, ActorID: call.actor, ConnectionID: call.connection, Endpoint: call.endpoint}
+		if err := store.VerifyOwner(ctx, caller); !errors.Is(err, call.verify) {
+			t.Fatalf("%s: VerifyOwner = %v, want %v", call.name, err, call.verify)
 		}
-		advance := func(d time.Duration) {
-			clockMu.Lock()
-			now = now.Add(d)
-			clockMu.Unlock()
-		}
-
-		store := newStore(clock)
-		ctx := context.Background()
-
-		owner := TaskOwner{
-			TaskID:        "task-1",
-			TenantID:      "tenant-a",
-			PrincipalID:   "alice",
-			ActorID:       "actor-1",
-			AccessPointID: "ap-1",
-			ConnectionID:  "conn-1",
-		}
-		if err := store.Bind(ctx, owner); err != nil {
-			t.Fatalf("initial Bind failed: %v", err)
-		}
-
-		// Idempotent for identical (TenantID, PrincipalID, ActorID, ConnectionID).
-		if err := store.Bind(ctx, owner); err != nil {
-			t.Fatalf("idempotent Bind failed: %v", err)
-		}
-
-		// VerifyOwner succeeds for exact owner.
-		got, err := store.VerifyOwner(ctx, "tenant-a", "alice", "actor-1", "conn-1", "task-1")
-		if err != nil || got.TaskID != "task-1" || got.PrincipalID != "alice" {
-			t.Fatalf("VerifyOwner failed: %+v, %v", got, err)
-		}
-
-		// Stealing task_id with different principal, actor, or connection fails with ErrTaskForbidden.
-		for _, thief := range []TaskOwner{
-			{TaskID: "task-1", TenantID: "tenant-a", PrincipalID: "bob", ActorID: "actor-1", ConnectionID: "conn-1"},
-			{TaskID: "task-1", TenantID: "tenant-a", PrincipalID: "alice", ActorID: "actor-2", ConnectionID: "conn-1"},
-			{TaskID: "task-1", TenantID: "tenant-a", PrincipalID: "alice", ActorID: "", ConnectionID: "conn-1"},
-			{TaskID: "task-1", TenantID: "tenant-a", PrincipalID: "alice", ActorID: "actor-1", ConnectionID: "conn-2"},
-		} {
-			if err := store.Bind(ctx, thief); !errors.Is(err, ErrTaskForbidden) {
-				t.Fatalf("thief Bind %+v = %v, want ErrTaskForbidden", thief, err)
-			}
-		}
-
-		// VerifyOwner fails closed on wrong principal, actor, connection, unknown task, or cross-tenant.
-		if _, err := store.VerifyOwner(ctx, "tenant-a", "bob", "actor-1", "conn-1", "task-1"); !errors.Is(err, ErrTaskForbidden) {
-			t.Fatalf("wrong principal VerifyOwner = %v, want ErrTaskForbidden", err)
-		}
-		if _, err := store.VerifyOwner(ctx, "tenant-a", "alice", "actor-2", "conn-1", "task-1"); !errors.Is(err, ErrTaskForbidden) {
-			t.Fatalf("wrong actor VerifyOwner = %v, want ErrTaskForbidden", err)
-		}
-		if _, err := store.VerifyOwner(ctx, "tenant-a", "alice", "actor-1", "conn-2", "task-1"); !errors.Is(err, ErrTaskForbidden) {
-			t.Fatalf("wrong connection VerifyOwner = %v, want ErrTaskForbidden", err)
-		}
-		if _, err := store.VerifyOwner(ctx, "tenant-a", "alice", "actor-1", "conn-1", "missing-task"); !errors.Is(err, ErrTaskNotFound) {
-			t.Fatalf("missing task VerifyOwner = %v, want ErrTaskNotFound", err)
-		}
-		if _, err := store.VerifyOwner(ctx, "tenant-b", "alice", "actor-1", "conn-1", "task-1"); !errors.Is(err, ErrTaskNotFound) {
-			t.Fatalf("cross-tenant VerifyOwner = %v, want ErrTaskNotFound", err)
-		}
-
-		// Invalid task IDs / coordinates fail closed with ErrTaskInvalid.
-		if err := store.Bind(ctx, TaskOwner{TaskID: "../bad", TenantID: "tenant-a", PrincipalID: "alice", ConnectionID: "conn-1"}); !errors.Is(err, ErrTaskInvalid) {
-			t.Fatalf("invalid task_id Bind = %v, want ErrTaskInvalid", err)
-		}
-		if _, err := store.VerifyOwner(ctx, "tenant-a", "alice", "actor-1", "conn-1", "../bad"); !errors.Is(err, ErrTaskInvalid) {
-			t.Fatalf("invalid task_id VerifyOwner = %v, want ErrTaskInvalid", err)
-		}
-
-		// TTL expiration via injected clock.
-		advance(10 * time.Minute)
-		if _, err := store.VerifyOwner(ctx, "tenant-a", "alice", "actor-1", "conn-1", "task-1"); !errors.Is(err, ErrTaskExpired) {
-			t.Fatalf("expired VerifyOwner = %v, want ErrTaskExpired", err)
-		}
-		if err := store.Bind(ctx, owner); !errors.Is(err, ErrTaskExpired) {
-			t.Fatalf("expired idempotent Bind = %v, want ErrTaskExpired", err)
-		}
-
-		// Concurrent CAS Bind race: multiple callers race on the exact same task_id.
-		const workers = 16
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		type outcome struct {
-			principal string
-			err       error
-		}
-		results := make(chan outcome, workers)
-		for i := 0; i < workers; i++ {
-			principal := "alice"
-			if i%2 == 1 {
-				principal = "bob"
-			}
-			wg.Add(1)
-			go func(p string) {
-				defer wg.Done()
-				<-start
-				err := store.Bind(ctx, TaskOwner{
-					TaskID:       "raced-task",
-					TenantID:     "tenant-a",
-					PrincipalID:  p,
-					ConnectionID: "conn-1",
-				})
-				results <- outcome{principal: p, err: err}
-			}(principal)
-		}
-		close(start)
-		wg.Wait()
-		close(results)
-
-		winners := map[string]int{}
-		for res := range results {
-			if res.err == nil {
-				winners[res.principal]++
-			} else if !errors.Is(res.err, ErrTaskForbidden) {
-				t.Fatalf("unexpected race error for %s: %v", res.principal, res.err)
-			}
-		}
-		if len(winners) != 1 || winners["alice"]+winners["bob"] != workers/2 {
-			t.Fatalf("CAS race allowed multiple owners or wrong counts: %+v", winners)
+		if err := store.Bind(ctx, caller); !errors.Is(err, call.bind) {
+			t.Fatalf("%s: Bind = %v, want %v", call.name, err, call.bind)
 		}
 	}
 
-	t.Run("MemoryTaskStore", func(t *testing.T) {
-		runContract(t, func(clock func() time.Time) TaskOwnershipStore {
-			return NewMemoryTaskStore(WithTaskClock(clock), WithTaskTTL(5*time.Minute))
-		})
-	})
-
-	t.Run("ResourceTaskStore", func(t *testing.T) {
-		runContract(t, func(clock func() time.Time) TaskOwnershipStore {
-			return NewResourceTaskStore(resources.NewMemoryStore(), WithTaskClock(clock), WithTaskTTL(5*time.Minute))
-		})
-	})
-}
-
-func TestMemoryTaskStoreBoundsPurgeAndCrossTenantIsolation(t *testing.T) {
-	var clockMu sync.Mutex
-	now := time.Date(2026, 12, 8, 5, 0, 0, 0, time.UTC)
-	clock := func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return now
-	}
-	store := NewMemoryTaskStore(WithTaskClock(clock), WithTaskTTL(5*time.Minute), WithMaxTasks(2))
-	ctx := context.Background()
-
-	if err := store.Bind(ctx, TaskOwner{TaskID: "t1", TenantID: "tenant-a", PrincipalID: "alice", ConnectionID: "c1"}); err != nil {
-		t.Fatal(err)
-	}
-	// Cross-tenant attempt to bind the same task_id succeeds in its own tenant namespace.
-	if err := store.Bind(ctx, TaskOwner{TaskID: "t1", TenantID: "tenant-b", PrincipalID: "alice", ConnectionID: "c1"}); err != nil {
-		t.Fatalf("cross-tenant Bind = %v, want nil", err)
-	}
-	// Store is full at capacity 2.
-	if err := store.Bind(ctx, TaskOwner{TaskID: "t3", TenantID: "tenant-a", PrincipalID: "alice", ConnectionID: "c1"}); !errors.Is(err, ErrTaskStoreFull) {
-		t.Fatalf("full store Bind = %v, want ErrTaskStoreFull", err)
+	for _, invalid := range []TaskOwner{
+		{TaskID: "../bad", TenantID: "tenant-a", PrincipalID: "alice", ConnectionID: "conn-1"},
+		{TaskID: "task-1", TenantID: "tenant-a", ConnectionID: "conn-1"},
+		{TaskID: "task-1", TenantID: "tenant-a", PrincipalID: "alice"},
+	} {
+		if err := store.Bind(ctx, invalid); !errors.Is(err, ErrTaskInvalid) {
+			t.Fatalf("Bind %+v = %v, want ErrTaskInvalid", invalid, err)
+		}
+		if err := store.VerifyOwner(ctx, invalid); !errors.Is(err, ErrTaskInvalid) {
+			t.Fatalf("VerifyOwner %+v = %v, want ErrTaskInvalid", invalid, err)
+		}
 	}
 
-	// Advancing past TTL purges expired entries on next Bind.
-	clockMu.Lock()
-	now = now.Add(6 * time.Minute)
-	clockMu.Unlock()
-	if err := store.Bind(ctx, TaskOwner{TaskID: "t3", TenantID: "tenant-a", PrincipalID: "alice", ConnectionID: "c1"}); err != nil {
-		t.Fatalf("Bind after TTL expiry failed: %v", err)
+	// Concurrent CAS Bind race: multiple callers race on the exact same task_id.
+	const workers = 16
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	type outcome struct {
+		principal string
+		err       error
 	}
-	if store.Len() != 1 {
-		t.Fatalf("expected 1 entry after expired purge, got %d", store.Len())
+	results := make(chan outcome, workers)
+	for i := 0; i < workers; i++ {
+		principal := "alice"
+		if i%2 == 1 {
+			principal = "bob"
+		}
+		wg.Add(1)
+		go func(p string) {
+			defer wg.Done()
+			<-start
+			err := store.Bind(ctx, TaskOwner{
+				TaskID:       "raced-task",
+				TenantID:     "tenant-a",
+				PrincipalID:  p,
+				ConnectionID: "conn-1",
+			})
+			results <- outcome{principal: p, err: err}
+		}(principal)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	winners := map[string]int{}
+	for res := range results {
+		if res.err == nil {
+			winners[res.principal]++
+		} else if !errors.Is(res.err, ErrTaskForbidden) {
+			t.Fatalf("unexpected race error for %s: %v", res.principal, res.err)
+		}
+	}
+	if len(winners) != 1 || winners["alice"]+winners["bob"] != workers/2 {
+		t.Fatalf("CAS race allowed multiple owners or wrong counts: %+v", winners)
 	}
 }
 
@@ -630,5 +600,17 @@ func TestValidateTaskStreamUsesClientLineEndings(t *testing.T) {
 	hidden := ": c\rdata: {\"jsonrpc\":\"2.0\",\"id\":\"2\",\"result\":{}}\n\n" + final + "\n\n"
 	if err := ValidateTaskStream(strings.NewReader(hidden), 4096, 5, time.Second); !errors.Is(err, ErrStreamInvalid) {
 		t.Fatalf("data after a lone CR was not validated: %v", err)
+	}
+}
+
+func TestValidateTaskStreamAcceptsExtraBlankLine(t *testing.T) {
+	stream := "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"id\":\"t1\",\"status\":{\"state\":\"completed\"}}}\n\n\n"
+	if err := ValidateTaskStream(strings.NewReader(stream), 4096, 5, time.Second); err != nil {
+		t.Fatalf("SSE stream with trailing blank newline rejected: %v", err)
+	}
+
+	incomplete := "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"id\":\"t1\",\"status\":{\"state\":\"completed\"}}}\n\ndata: {\"jsonrpc\":\"2.0\""
+	if err := ValidateTaskStream(strings.NewReader(incomplete), 4096, 5, time.Second); !errors.Is(err, ErrStreamInvalid) {
+		t.Fatalf("incomplete trailing SSE frame = %v, want ErrStreamInvalid", err)
 	}
 }

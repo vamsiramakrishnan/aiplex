@@ -15,6 +15,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/a2aprotocol"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -422,7 +423,14 @@ func (h *ConnectedHandler) buildAgentInvoker(w http.ResponseWriter, r *http.Requ
 	}
 	r = r.WithContext(withStepUpScope(r.Context()))
 	invoker, e := cloudagents.NewInvoker(c, cloudagents.AuthorizeFunc(func(ctx context.Context, a cloudagents.Action) error {
-		return h.authorizeAgentInvocation(ctx, r, tenant, setup, a, usage)
+		err := h.authorizeAgentInvocation(ctx, r, tenant, setup, a, usage)
+		if err == nil {
+			err = h.checkAgentTask(ctx, a, c.Endpoint)
+		}
+		if err != nil {
+			usage.markNotSent()
+		}
+		return err
 	}), telemetry.Client(h.Runtime.Streaming), credential, options...)
 	if e != nil {
 		Error(w, r, 503, "AGENT_UNAVAILABLE", e.Error())
@@ -465,6 +473,38 @@ func (h *ConnectedHandler) authorizeAgentInvocation(ctx context.Context, r *http
 		return err
 	}
 	return nil
+}
+
+// checkAgentTask refuses a call for an A2A task of another caller, whom the agent at
+// endpoint would serve like the owner. A caller who sends to a task that nobody has gets it
+// when the call goes to the agent, so a call that is refused before that takes no task.
+func (h *ConnectedHandler) checkAgentTask(ctx context.Context, a cloudagents.Action, endpoint string) error {
+	if a.TaskID == "" {
+		return nil
+	}
+	tasks := a2aprotocol.NewResourceTaskStore(h.Store, a2aprotocol.WithTaskClock(h.now))
+	caller := a2aprotocol.TaskOwner{
+		TaskID: a.TaskID, TenantID: a.Context.TenantID, PrincipalID: a.Context.PrincipalID, ActorID: a.Context.ActorID,
+		ConnectionID: a.ConnectionID, Endpoint: endpoint,
+	}
+	sends := a.Operation == cloudagents.A2AOperationSend || a.Operation == cloudagents.A2AOperationSendSubscribe
+	var err error
+	if sends && a.Dispatch {
+		err = tasks.Bind(ctx, caller)
+	} else {
+		err = tasks.VerifyOwner(ctx, caller)
+	}
+	switch {
+	case err == nil, sends && errors.Is(err, a2aprotocol.ErrTaskNotFound):
+		return nil
+	case errors.Is(err, a2aprotocol.ErrTaskForbidden):
+		emitPolicyDenialAlert(h.alertSink(), caller.TenantID, "a2a-task", a.ConnectionID, "task_forbidden")
+		return quotaStatus(http.StatusForbidden, "TASK_FORBIDDEN", "task "+a.TaskID+" at this agent belongs to another caller; use a new task ID")
+	case errors.Is(err, a2aprotocol.ErrTaskNotFound):
+		return quotaStatus(http.StatusNotFound, "TASK_NOT_FOUND", "AIPlex does not know who started task "+a.TaskID+" at this agent; if it is yours, send to it once more")
+	}
+	log.Error().Err(err).Str("tenant", caller.TenantID).Str("connection", a.ConnectionID).Msg("the owner of an A2A task could not be read or stored")
+	return quotaStatus(http.StatusServiceUnavailable, "TASK_STORE_UNAVAILABLE", "the owner of task "+a.TaskID+" could not be read or stored; try again later")
 }
 
 func (h *ConnectedHandler) dispatchAgentInvocation(w http.ResponseWriter, r *http.Request, invoker *cloudagents.Invoker, setup agentInvocationSetup, usage *usageCapture) {

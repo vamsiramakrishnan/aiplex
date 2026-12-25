@@ -12,6 +12,7 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -64,7 +65,8 @@ type Request struct {
 // ParseRequest strictly validates and parses one A2A JSON-RPC 2.0 request.
 // It rejects batch arrays, duplicate or escaped object keys at any depth,
 // trailing JSON tokens, unknown methods, missing jsonrpc: "2.0" or id,
-// missing/invalid params.id, and oversized payloads (> 8 MiB).
+// missing/invalid params.id, params.id in other letter case, and oversized
+// payloads (> 8 MiB).
 func ParseRequest(body []byte) (Request, error) {
 	if len(body) == 0 {
 		return Request{}, fmt.Errorf("%w: empty request body", ErrInvalidRequest)
@@ -130,6 +132,12 @@ func ParseRequest(body []byte) (Request, error) {
 	var params map[string]json.RawMessage
 	if err := json.Unmarshal(trimmedParams, &params); err != nil {
 		return Request{}, fmt.Errorf("%w: params must be a JSON object", ErrInvalidRequest)
+	}
+	for name := range params {
+		if name != "id" && strings.EqualFold(name, "id") {
+			// An agent may read this as the task ID. The JSON decoder of Go ignores letter case.
+			return Request{}, fmt.Errorf("%w: unsupported member %q of params; the task ID is \"id\" in lower case", ErrInvalidRequest, name)
+		}
 	}
 	rawTaskID, ok := params["id"]
 	if !ok {

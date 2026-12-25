@@ -174,6 +174,23 @@ func validA2AResource(resourceID string) bool {
 	return true
 }
 
+// a2aRequest returns the JSON-RPC request of an A2A call. The card and the calls of
+// other providers have none.
+func a2aRequest(provider Provider, in Invocation) (a2aprotocol.Request, error) {
+	method, ok := A2AExpectedRPCMethod(in.Operation)
+	if provider != ProviderA2A || !ok {
+		return a2aprotocol.Request{}, nil
+	}
+	request, err := a2aprotocol.ParseRequest(in.Payload)
+	if err == nil && request.Method != method {
+		err = fmt.Errorf("A2A payload method %q does not match operation %q", request.Method, in.Operation)
+	}
+	if err != nil {
+		return a2aprotocol.Request{}, &execution.StatusError{Status: http.StatusBadRequest, Code: "INVALID_INVOCATION", Message: err.Error()}
+	}
+	return request, nil
+}
+
 func buildA2AInvocation(c Connection, in Invocation, allowLoopback bool) (method, targetURL string, payload []byte, defaultAccept string, err error) {
 	method, targetURL, streaming, err := A2ATargetURLWith(c.Endpoint, in.Operation, allowLoopback)
 	if err != nil {
@@ -184,14 +201,6 @@ func buildA2AInvocation(c Connection, in Invocation, allowLoopback bool) (method
 			return "", "", nil, "", fmt.Errorf("A2A card discovery does not accept a request payload")
 		}
 		return method, targetURL, nil, "application/json", nil
-	}
-	req, err := a2aprotocol.ParseRequest(in.Payload)
-	if err != nil {
-		return "", "", nil, "", fmt.Errorf("invalid A2A JSON-RPC request: %w", err)
-	}
-	wantMethod, _ := A2AExpectedRPCMethod(in.Operation)
-	if req.Method != wantMethod {
-		return "", "", nil, "", fmt.Errorf("A2A payload method %q does not match operation %q", req.Method, in.Operation)
 	}
 	accept := "application/json"
 	if streaming {

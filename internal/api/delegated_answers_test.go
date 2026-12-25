@@ -17,7 +17,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
-	"github.com/vamsiramakrishnan/aiplex/pkg/a2aprotocol"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
@@ -108,7 +107,7 @@ func TestDelegatedSessionAnswersOnEveryPlane(t *testing.T) {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	})
-	gw := NewA2AGatewayHandler(f.h, a2aprotocol.NewResourceTaskStore(f.store))
+	gw := NewA2AGatewayHandler(f.h)
 	f.h.MountAccessPointEndpoints(router, gw.MountAP)
 	router.Handle("/api/v1/llm/native/{id}/*", http.HandlerFunc(f.h.NativeModel))
 	router.Post("/api/v1/agents/{id}/invoke", f.h.InvokeAgent)

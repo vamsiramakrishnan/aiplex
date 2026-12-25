@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,7 +31,6 @@ import (
 func newA2AInterrogateReplica(
 	t *testing.T,
 	store resources.Store,
-	tasks a2aprotocol.TaskOwnershipStore,
 	rt *connections.Runtime,
 	curTenant *string,
 	getIdent func() *models.WIFIdentity,
@@ -45,7 +43,7 @@ func newA2AInterrogateReplica(
 	h.AccessPoint.AuthorizationServers = []string{"https://auth.example"}
 	h.ResolveAccess = func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error) { return getAccess(), nil }
 
-	gw := NewA2AGatewayHandler(h, tasks)
+	gw := NewA2AGatewayHandler(h)
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -138,9 +136,6 @@ func TestA2AInterrogateTaskHijackMultiReplicaRaceAndZeroUpstream(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	store := resources.NewMemoryStore()
-	now := time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
-	tasks := a2aprotocol.NewResourceTaskStore(store, a2aprotocol.WithTaskClock(clock), a2aprotocol.WithTaskTTL(10*time.Minute))
 
 	t.Setenv("A2A_HOST_CRED", "secret-a2a-upstream-token")
 	rt, err := connections.New(connections.Config{
@@ -158,8 +153,8 @@ func TestA2AInterrogateTaskHijackMultiReplicaRaceAndZeroUpstream(t *testing.T) {
 	var identA, identB *models.WIFIdentity
 	var accA, accB *models.ResolvedAccess
 
-	_, _, rA := newA2AInterrogateReplica(t, store, tasks, rt, &tenantA, func() *models.WIFIdentity { return identA }, func() *models.ResolvedAccess { return accA })
-	_, _, rB := newA2AInterrogateReplica(t, store, tasks, rt, &tenantB, func() *models.WIFIdentity { return identB }, func() *models.ResolvedAccess { return accB })
+	_, _, rA := newA2AInterrogateReplica(t, store, rt, &tenantA, func() *models.WIFIdentity { return identA }, func() *models.ResolvedAccess { return accA })
+	_, _, rB := newA2AInterrogateReplica(t, store, rt, &tenantB, func() *models.WIFIdentity { return identB }, func() *models.ResolvedAccess { return accB })
 
 	makeIdent := func(sub, actor string) (*models.WIFIdentity, *models.ResolvedAccess) {
 		id := apUser(sub, "eng")
@@ -239,12 +234,12 @@ func TestA2AInterrogateTaskHijackMultiReplicaRaceAndZeroUpstream(t *testing.T) {
 		}
 	}
 
-	// Same-tenant same-principal+actor wrong-agent (other) via replica B: all fail with 403 TASK_FORBIDDEN.
+	// The same principal and actor at another agent, where the ID names another task: 404 TASK_NOT_FOUND.
 	identB, accB = aliceID, aliceAcc
-	for _, p := range hijackPayloads {
+	for _, p := range hijackPayloads[:2] { // tasks/get and tasks/cancel
 		w := postRPC(rB, "/ap/ap-a2a/a2a/other", p.body)
-		if w.Code != http.StatusForbidden || w.Header().Get(errorcode.Header) != "TASK_FORBIDDEN" {
-			t.Fatalf("wrong-agent %s got %d (%s), want 403 TASK_FORBIDDEN: %s", p.name, w.Code, w.Header().Get(errorcode.Header), w.Body.String())
+		if w.Code != http.StatusNotFound || w.Header().Get(errorcode.Header) != "TASK_NOT_FOUND" {
+			t.Fatalf("wrong-agent %s got %d (%s), want 404 TASK_NOT_FOUND: %s", p.name, w.Code, w.Header().Get(errorcode.Header), w.Body.String())
 		}
 	}
 
@@ -272,23 +267,6 @@ func TestA2AInterrogateTaskHijackMultiReplicaRaceAndZeroUpstream(t *testing.T) {
 		}
 	}
 
-	// MemoryTaskStore namespaces tasks by (TenantID, TaskID) to prevent cross-tenant
-	// squatting and existence oracles, while cross-tenant VerifyOwner fails closed and
-	// same-tenant hijack fails with ErrTaskForbidden.
-	memTasks := a2aprotocol.NewMemoryTaskStore(a2aprotocol.WithTaskClock(clock))
-	if err := memTasks.Bind(context.Background(), a2aprotocol.TaskOwner{TaskID: "task-mem-1", TenantID: "tenant-a", PrincipalID: "alice", ConnectionID: "a2a-worker"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := memTasks.Bind(context.Background(), a2aprotocol.TaskOwner{TaskID: "task-mem-1", TenantID: "tenant-b", PrincipalID: "alice", ConnectionID: "a2a-worker"}); err != nil {
-		t.Fatalf("MemoryTaskStore cross-tenant Bind = %v, want isolated namespace nil", err)
-	}
-	if _, err := memTasks.VerifyOwner(context.Background(), "tenant-c", "alice", "", "a2a-worker", "task-mem-1"); !errors.Is(err, a2aprotocol.ErrTaskNotFound) {
-		t.Fatalf("MemoryTaskStore unknown-tenant VerifyOwner = %v, want ErrTaskNotFound", err)
-	}
-	if err := memTasks.Bind(context.Background(), a2aprotocol.TaskOwner{TaskID: "task-mem-1", TenantID: "tenant-a", PrincipalID: "mallory", ConnectionID: "a2a-worker"}); !errors.Is(err, a2aprotocol.ErrTaskForbidden) {
-		t.Fatalf("MemoryTaskStore same-tenant hijack Bind = %v, want ErrTaskForbidden", err)
-	}
-
 	if got := upstreamCalls.Load(); got != 1 {
 		t.Fatalf("hijack probes caused upstream calls: got %d, want 1", got)
 	}
@@ -313,7 +291,7 @@ func TestA2AInterrogateTaskHijackMultiReplicaRaceAndZeroUpstream(t *testing.T) {
 		h := NewConnectedHandler(store, rt, func(*http.Request) (string, error) { return "tenant-a", nil }, nil, true)
 		h.PublicURL = "https://gateway.example"
 		h.ResolveAccess = func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error) { return acc, nil }
-		gw := NewA2AGatewayHandler(h, tasks)
+		gw := NewA2AGatewayHandler(h)
 		r := chi.NewRouter()
 		r.Use(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -367,7 +345,6 @@ func TestA2AInterrogateTaskHijackMultiReplicaRaceAndZeroUpstream(t *testing.T) {
 
 func TestA2AInterrogateAgentCardZeroSecretsQuarantineAndPolicyStripping(t *testing.T) {
 	store := resources.NewMemoryStore()
-	tasks := a2aprotocol.NewResourceTaskStore(store)
 	t.Setenv("A2A_HOST_CRED", "super-secret-bearer-val")
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +369,7 @@ func TestA2AInterrogateAgentCardZeroSecretsQuarantineAndPolicyStripping(t *testi
 		Roles:    nil, // non-admin caller must not see Bob's private ACL connection
 	}
 
-	h, gw, router := newA2AInterrogateReplica(t, store, tasks, rt, &tenant, func() *models.WIFIdentity { return aliceID }, func() *models.ResolvedAccess { return aliceAcc })
+	h, gw, router := newA2AInterrogateReplica(t, store, rt, &tenant, func() *models.WIFIdentity { return aliceID }, func() *models.ResolvedAccess { return aliceAcc })
 	_ = gw
 
 	bobPrincipal := auth.CanonicalPrincipalID(apIssuer, "people", "bob")
@@ -523,7 +500,6 @@ func TestA2AInterrogateSSEBoundsAndMalformedJSONRPCZeroUpstream(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	store := resources.NewMemoryStore()
-	tasks := a2aprotocol.NewResourceTaskStore(store)
 	t.Setenv("A2A_HOST_CRED", "secret-token")
 	rt, err := connections.New(connections.Config{
 		Network:    endpointpolicy.Config{AllowedOrigins: []string{upstream.URL}, AllowLoopback: true},
@@ -542,7 +518,7 @@ func TestA2AInterrogateSSEBoundsAndMalformedJSONRPCZeroUpstream(t *testing.T) {
 		Roles:    []models.IAMRole{models.RoleAdmin},
 	}
 
-	_, gw, router := newA2AInterrogateReplica(t, store, tasks, rt, &tenant, func() *models.WIFIdentity { return aliceID }, func() *models.ResolvedAccess { return aliceAcc })
+	_, gw, router := newA2AInterrogateReplica(t, store, rt, &tenant, func() *models.WIFIdentity { return aliceID }, func() *models.ResolvedAccess { return aliceAcc })
 	gw.deps.MaxStreamEvents = 3
 	gw.deps.MaxStreamBytes = 256
 	gw.deps.MaxStreamDuration = 2 * time.Second

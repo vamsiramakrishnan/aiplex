@@ -51,7 +51,8 @@ callers.
 - lower the [allocation of a tenant](#quota) or apply a reconciliation,
 - save longer [budget texts](#budget-texts),
 - repeat an [`adjustments:bulk`](#moving-data-and-bulk-adjustments) request,
-- repeat a [sign-out](#delegated-oauth-sessions) that answered `502`.
+- repeat a [sign-out](#delegated-oauth-sessions) that answered `502`,
+- change the `endpoint` of an [agent connection](#agents-their-tasks-and-trust).
 
 **When the last 2.2.0 replica has stopped**
 
@@ -76,6 +77,10 @@ callers.
    cannot sign in on 2.2.0 until an administrator has deleted the old one.
 6. If the Deployment had [variables twice](#variables-that-the-deployment-has-twice), do not
    use `helm rollback`. It can fail, or start 2.2.0 with the chart's values instead of yours.
+7. If callers have started thousands of [A2A tasks](#agents-their-tasks-and-trust), delete the
+   owners, which are the records of the kind `a2a-task-owner` in `module_resources`. 2.2.0
+   reads all of them for each new task on its A2A route. Whoever then sends to an old task
+   becomes its owner.
 
 ### Database
 
@@ -345,6 +350,33 @@ left no trace: repeat it. While a replica cannot read the first secret, calls ge
   has the class of the refusal, or `forbidden` for a `403` that is not from a quota or a
   hook. The record of the refused call can have a more exact class.
 
+**Tasks**
+
+- On the invoke routes, too, an A2A task
+  [belongs to the caller who started it](a2a-skills-audit.md#open-a2a-protocol-gateway-well-knownagentjson-and-a2aagent),
+  that is the principal together with the agent that acts for it. Everybody else gets
+  `403 TASK_FORBIDDEN`. Users who worked on one task together have to call with one identity.
+- A task that was started on an invoke route of 2.2.0, before or during the upgrade, has no
+  owner. `get` and `cancel` answer `404 TASK_NOT_FOUND`, and whoever sends to it first
+  becomes its owner and can read its history. Let such tasks end before the upgrade, or let
+  the caller who started one send to it once right after it.
+- An owner no longer expires after a day. Each task leaves one record of a few hundred bytes
+  in the database for good.
+- Two agents can each have a task with the same ID. AIPlex tells agents apart by the
+  `endpoint` of their connection, so save an agent under one address only.
+- An owner that 2.2.0 stored counts for every agent, because the record does not say which
+  agent has the task. Others who use the ID at another agent get `403 TASK_FORBIDDEN` and
+  need another ID. A 2.2.0 replica refuses all but the first owner of an ID.
+- While both versions run, leave the `endpoint` of agent connections as it is. A 2.2.0
+  replica does not store that a task went to the new address, so another caller could get
+  it there.
+- `410 TASK_EXPIRED` is gone. An owner that cannot be read is `503 TASK_STORE_UNAVAILABLE`
+  on every route. 2.2.0 answered `400 INVALID_TASK` when the record was damaged.
+- An A2A payload that is no JSON-RPC 2.0 request of the operation is
+  `400 INVALID_INVOCATION` on the invoke route. 2.2.0 answered `502 INVOCATION_FAILED`.
+- A member of `params` that is `id` in other letter case is refused with `400` on every
+  route. 2.2.0 passed it on.
+
 ### Requests with text that cannot be stored
 
 A path or query that does not decode to UTF-8 without NUL is refused with
@@ -570,6 +602,8 @@ For programs that import packages of this repository:
 | `pkg/identityplex` | `OAuthBroker.Close` waits for running refreshes and stores what the store has not taken yet. `OAuthBroker.Shutdown` takes a context that limits the wait. `SharedSessionStore` replaces `VersionedSessionSecretStore` and `ErrSessionRefreshUnavailable`. A store that has only the old methods is used as a plain `SessionSecretStore`: it is read for every call, stores every refresh, and its replicas do not take turns with a refresh token. While a grant waits for its revocation, it holds the value `signed-out:` followed by the sealed session. |
 | `pkg/telemetry` | `Instruments.RecordHTTPShed` takes the lane before the reason. |
 | `pkg/trust` | `Policy` has no `QuarantineConsecutiveErrors` and no `QuarantinePolicyDenials`: errors and refusals quarantine nothing. `QuarantineRecord.Holds` tells whether a stored record locks its version. `Service.ClearQuarantine` with an empty digest needs the digests of all versions as further parameters and stores the decision for each of them. Without them it returns `ErrInvalid`. It returns `ErrQuarantineChanged`, with the new reason, if another decision about the quarantine was stored meanwhile. |
+| `pkg/a2aprotocol` | `ResourceTaskStore` keeps the owner of a task for good. An owner belongs to a task ID at one agent, which is the same `ConnectionID` or the same `Endpoint`, a new field of `TaskOwner`. `VerifyOwner` takes a `TaskOwner` and returns only an error. `MemoryTaskStore`, `TaskOwnershipStore`, `CleanupExpired`, `WithTaskTTL`, `WithMaxTasks`, `DefaultTaskTTL`, `DefaultMaxTasks`, `ErrTaskExpired` and `ErrTaskStoreFull` are removed. A `ResourceTaskStore` over `resources.NewMemoryStore()` replaces the store in memory. |
+| `pkg/cloudagents` | An A2A agent serves any caller who knows the ID of a task. `Action` tells an `Authorizer` that ID as `TaskID`, and with `Dispatch` that the call goes to the agent next. |
 | `sdk/aiplex` | `AlertEventCatalog` is now an alias of `alerts.Catalog`. |
 
 ## Upgrade from 2.1.0

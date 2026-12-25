@@ -56,7 +56,6 @@ type a2aTestFixture struct {
 	store      resources.Store
 	regStore   registry.Store
 	ledger     *usageledger.MemoryStore
-	tasks      *a2aprotocol.ResourceTaskStore
 	alerts     *recordingAlertSink
 	connected  *ConnectedHandler
 	gateway    *A2AGatewayHandler
@@ -89,8 +88,6 @@ func newA2ATestFixture(t *testing.T, handler http.HandlerFunc) *a2aTestFixture {
 		tenantID:   "tenant-a",
 		upstreamFn: handler,
 	}
-	fx.tasks = a2aprotocol.NewResourceTaskStore(fx.store, a2aprotocol.WithTaskClock(fx.clock))
-
 	fx.upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fx.calls.Add(1)
 		fx.tokenMu.Lock()
@@ -138,8 +135,8 @@ func newA2ATestFixture(t *testing.T, handler http.HandlerFunc) *a2aTestFixture {
 	}))
 	ch.ConfigureSharingAndTrust(fx.ledger, usageledger.NewMemoryFeedbackStore(0))
 
-	gw := NewA2AGatewayHandler(ch, fx.tasks)
-	gw.deps.Now = fx.clock
+	ch.clock = fx.clock
+	gw := NewA2AGatewayHandler(ch)
 
 	r := chi.NewRouter()
 	r.Use(RequestID)
@@ -165,6 +162,8 @@ func newA2ATestFixture(t *testing.T, handler http.HandlerFunc) *a2aTestFixture {
 		})
 	})
 	ch.MountAccessPointEndpoints(r, gw.MountAP)
+	r.Post("/api/v1/a2a/connections/{id}/invoke", ch.InvokeAgent)
+	r.Post("/api/v1/a2a/shared/{id}/invoke", ch.InvokeSharedAgent)
 
 	fx.connected = ch
 	fx.gateway = gw
@@ -462,7 +461,7 @@ func TestA2AGateway_JSONRPCValidationAndTaskOwnership(t *testing.T) {
 		Owner:      sharing.Owner{PrincipalID: aliceID},
 		Visibility: sharing.VisibilityTenant,
 	})
-	fx.putAgentConn("conn-beta", cloudagents.ProviderA2A, fx.upstream.URL, &AgentConnectionACL{
+	fx.putAgentConn("conn-beta", cloudagents.ProviderA2A, fx.upstream.URL+"/beta", &AgentConnectionACL{
 		Owner:      sharing.Owner{PrincipalID: aliceID},
 		Visibility: sharing.VisibilityTenant,
 	})
@@ -525,11 +524,11 @@ func TestA2AGateway_JSONRPCValidationAndTaskOwnership(t *testing.T) {
 		t.Fatalf("different actor tasks/get = %d, want 403 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 4. Alice on wrong connection (beta) -> 403 TASK_FORBIDDEN
+	// 4. The same ID at another agent is another task, which alice has not started -> 404 TASK_NOT_FOUND
 	fx.asUser("alice", "", nil, nil, "a2a:agent:conn-alpha:*", "a2a:agent:conn-beta:*")
 	rec = fx.do(http.MethodPost, "/ap/ap-main/a2a/beta", `{"jsonrpc":"2.0","id":"req-4","method":"tasks/get","params":{"id":"task-1"}}`)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("wrong connection tasks/get = %d, want 403 (%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("wrong connection tasks/get = %d, want 404 (%s)", rec.Code, rec.Body.String())
 	}
 
 	// 5. Non-existent task -> 404 TASK_NOT_FOUND
@@ -548,11 +547,14 @@ func TestA2AGateway_JSONRPCValidationAndTaskOwnership(t *testing.T) {
 		t.Fatalf("owner tasks/cancel = %d (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 7. Expired task -> 410 TASK_EXPIRED
+	// 7. A task keeps its owner however old it is
 	fx.advance(25 * time.Hour)
-	rec = fx.do(http.MethodPost, "/ap/ap-main/a2a/alpha", `{"jsonrpc":"2.0","id":"req-8","method":"tasks/get","params":{"id":"task-1"}}`)
-	if rec.Code != http.StatusGone {
-		t.Fatalf("expired task tasks/get = %d, want 410 (%s)", rec.Code, rec.Body.String())
+	for user, want := range map[string]int{"alice": http.StatusOK, "bob": http.StatusForbidden} {
+		fx.asUser(user, "", nil, nil, "a2a:agent:conn-alpha:*")
+		rec = fx.do(http.MethodPost, "/ap/ap-main/a2a/alpha", `{"jsonrpc":"2.0","id":"req-8","method":"tasks/get","params":{"id":"task-1"}}`)
+		if rec.Code != want {
+			t.Fatalf("%s's tasks/get a day later = %d, want %d (%s)", user, rec.Code, want, rec.Body.String())
+		}
 	}
 
 	// Verify content-free policy alerts & PlaneA2A ledger records
@@ -702,7 +704,7 @@ func TestA2AGateway_SharedAgentExecutionAndNonA2AProviderRejected(t *testing.T) 
 	}
 
 	// Shared agent that needs zero real upstream call if execution handler succeeds,
-	// so stub ExecuteSharedAgent to verify end-to-end A2A wrapper + TaskOwnershipStore + SSE.
+	// so stub ExecuteSharedAgent to verify end-to-end A2A wrapper + task ownership + SSE.
 	agSvc := fx.connected.agentPlexService()
 	if _, _, err := agSvc.Create(ctx, sharing.Caller{TenantID: "tenant-a", PrincipalID: aliceID, CallerKind: CallerUser}, agentplex.CreateInput{
 		ID:         "shared-a2a",

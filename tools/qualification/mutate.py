@@ -228,6 +228,12 @@ CASES = (
         "failed := r.Status != usageledger.StatusOK",
         "TestOnlyFailuresOfAnAgentCountAgainstIt", "before {", "internal/api",
     ),
+    Mutation(
+        "share-agent-tasks", "internal/api/connected_execution.go",
+        "if a.TaskID == \"\" {",
+        "if a.TaskID != \"\" {",
+        "TestTaskBelongsToItsFirstCallerOnEveryWay", "of alice's task",
+    ),
 )
 
 

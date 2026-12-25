@@ -19,8 +19,11 @@ func TestAgentReauthorizesAfterCredentialsWithoutQuota(t *testing.T) {
 	c.ResourceID = "projects/p/locations/us-central1/reasoningEngines/agent"
 	revoked := false
 	checks := 0
-	v, err := NewInvoker(c, AuthorizeFunc(func(context.Context, Action) error {
+	v, err := NewInvoker(c, AuthorizeFunc(func(_ context.Context, a Action) error {
 		checks++
+		if a.Dispatch != revoked {
+			t.Errorf("check %d: Dispatch = %v, credentials used = %v", checks, a.Dispatch, revoked)
+		}
 		if revoked {
 			return &execution.StatusError{Status: http.StatusForbidden, Code: "CALLER_NOT_ALLOWED", Message: "access point no longer admits this caller"}
 		}
