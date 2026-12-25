@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "@typescript-eslint/parser": "8.75.0",
+    "@typescript-eslint/parser": "8.76.0",
     "typescript": "5.9.3"
   }
 }
