@@ -31,11 +31,7 @@ func addProviderAccessPointSurfaces(t *testing.T, f *apFixture) {
 	bedrock := modelapi.Surface{ID: "bedrock", Protocol: modelapi.ProtocolBedrockConverse, Origin: f.upstream.URL, Models: []string{"anthropic.claude-v1:0"}, Operations: bedrockOps, Provider: &modelapi.Provider{ID: modelapi.ProviderBedrock, Region: "us-east-1"}}
 	realtime := modelapi.Surface{ID: "realtime", Protocol: modelapi.ProtocolOpenAIRealtime, Origin: f.upstream.URL, Models: []string{"fixture-rt"}, Operations: realtimeOps, Provider: &modelapi.Provider{ID: modelapi.ProviderOpenAI}}
 	// Bedrock signs with an operator AWS identity (SigV4), as in production.
-	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLEOPERATOR")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "operator-secret-access-key")
-	t.Setenv("AWS_SESSION_TOKEN", "")
-	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
+	operatorAWS(t, "AKIDEXAMPLEOPERATOR", "operator-secret-access-key")
 	runtime, err := connections.New(connections.Config{Network: endpointpolicy.Config{AllowedOrigins: []string{f.upstream.URL}, AllowLoopback: true}, Identities: []connections.Identity{
 		{ID: "host", TenantID: "tenant", Type: "bearer-env", TokenEnv: "COHESION_HOST_CREDENTIAL", AllowedOrigins: []string{f.upstream.URL}},
 		{ID: "aws", TenantID: "tenant", Type: "aws-default", AllowedOrigins: []string{f.upstream.URL}},

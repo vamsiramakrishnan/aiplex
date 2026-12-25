@@ -19,11 +19,7 @@ import (
 // upstream with the surface's own native path.
 func TestAccessPointRoutesEveryAcceptedProviderWireToTheNativePath(t *testing.T) {
 	f := newAPFixture(t)
-	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLEOPERATOR")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "operator-secret-access-key")
-	t.Setenv("AWS_SESSION_TOKEN", "")
-	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
+	operatorAWS(t, "AKIDEXAMPLEOPERATOR", "operator-secret-access-key")
 	runtime, err := connections.New(connections.Config{Network: endpointpolicy.Config{AllowedOrigins: []string{f.upstream.URL}, AllowLoopback: true}, Identities: []connections.Identity{
 		{ID: "host", TenantID: "tenant", Type: "bearer-env", TokenEnv: "COHESION_HOST_CREDENTIAL", AllowedOrigins: []string{f.upstream.URL}},
 		{ID: "aws", TenantID: "tenant", Type: "aws-default", AllowedOrigins: []string{f.upstream.URL}},

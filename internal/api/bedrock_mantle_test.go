@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,21 +45,32 @@ type mantleFixture struct {
 	resolves atomic.Int64
 }
 
+// operatorAWS gives the process these AWS credentials and no other source of them.
+func operatorAWS(t *testing.T, accessKey, secret string) {
+	t.Helper()
+	absent := filepath.Join(t.TempDir(), "absent")
+	for name, value := range map[string]string{
+		"AWS_ACCESS_KEY_ID":                      accessKey,
+		"AWS_SECRET_ACCESS_KEY":                  secret,
+		"AWS_SESSION_TOKEN":                      "",
+		"AWS_PROFILE":                            "",
+		"AWS_CONFIG_FILE":                        absent,
+		"AWS_SHARED_CREDENTIALS_FILE":            absent,
+		"AWS_EC2_METADATA_DISABLED":              "true",
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI":     "",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "",
+		"AWS_WEB_IDENTITY_TOKEN_FILE":            "",
+	} {
+		t.Setenv(name, value)
+	}
+}
+
 // newMantleFixture serves a Bedrock Mantle surface against a fake Mantle
 // upstream, signed by the operator's aws-default identity (SigV4), or, with
 // auth, carrying the surface's secret-reference API key.
 func newMantleFixture(t *testing.T, accessKey, secret string, auth ...*toolcredential.Auth) *mantleFixture {
 	t.Helper()
-	t.Setenv("AWS_ACCESS_KEY_ID", accessKey)
-	t.Setenv("AWS_SECRET_ACCESS_KEY", secret)
-	t.Setenv("AWS_SESSION_TOKEN", "")
-	t.Setenv("AWS_PROFILE", "")
-	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
-	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "")
-	t.Setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "")
-	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "")
+	operatorAWS(t, accessKey, secret)
 	f := &mantleFixture{logs: &lockedLog{}}
 	prevWriter, prevSlog := log.Writer(), slog.Default()
 	log.SetOutput(f.logs)

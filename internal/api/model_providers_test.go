@@ -301,11 +301,7 @@ func TestManagedBedrockEventStreamCountsRequestAndRecordsAdvisoryUsage(t *testin
 }
 
 func TestBedrockIdentityProfileSignsWithSigV4ForBedrockService(t *testing.T) {
-	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLEOPERATOR")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "operator-secret-access-key")
-	t.Setenv("AWS_SESSION_TOKEN", "")
-	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
+	operatorAWS(t, "AKIDEXAMPLEOPERATOR", "operator-secret-access-key")
 	var seen http.Header
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = r.Header.Clone()
