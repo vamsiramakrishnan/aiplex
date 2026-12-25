@@ -99,7 +99,7 @@ curl -sS "$AIPLEX_URL/api/v1/llm/batches?state=open&limit=20" \
 
 ## Batch operations through the client gateway
 
-Batches are created, read, cancelled and fetched through the client gateway, at `/api/v1/llm/gateway/{surface_id}/…`, using the wire protocol of the client's own SDK. The operation identifiers are listed by `GET /api/v1/llm/operations`, and they include:
+Batches are created, read, cancelled and fetched through the client gateway, at `/api/v1/llm/gateway/{surface_id}/…`, using the wire protocol of the client's own SDK. A batch needs the caller's rights to every model that it runs on, but [the operations of the requests in it are not checked](../library/model-batches.md#models-of-a-batch). The operation identifiers are listed by `GET /api/v1/llm/operations`, and they include:
 
 | Provider family | Operation identifiers |
 |---|---|

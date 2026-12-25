@@ -223,9 +223,12 @@ func TestAnthropicMessageBatchSettlesOnceFromCompleteResults(t *testing.T) {
 			t.Fatal("repeated settlement carried different usage")
 		}
 	}
-	w = h.do(h.gateway(nil), "GET", "/v1/messages/batches/msgbatch_1/results", "", nil)
-	if settles, records := h.settler.counts(); records != 1 || w.Code != 200 {
-		t.Fatalf("second fetch settled again: settles=%d records=%d", settles, records)
+	// A line of results can be longer than a request.
+	g := h.gateway(nil)
+	g.options.MaxBodyBytes = 100
+	w = h.do(g, "GET", "/v1/messages/batches/msgbatch_1/results", "", nil)
+	if settles, records := h.settler.counts(); records != 1 || w.Code != 200 || !bytes.Equal(w.Body.Bytes(), full) {
+		t.Fatalf("second fetch: %d, %d of %d bytes, settles=%d records=%d", w.Code, w.Body.Len(), len(full), settles, records)
 	}
 }
 
@@ -318,7 +321,7 @@ func TestOpenAIBatchSettlesFromOutputAndErrorFiles(t *testing.T) {
 				_, _ = w.Write([]byte(`{"id":"file-in1","object":"file","purpose":"batch"}`))
 			}
 			h.mu.Unlock()
-			input := []byte(`{"custom_id":"request-1","method":"POST","url":"/v1/chat/completions","body":{}}` + "\n")
+			input := []byte(`{"custom_id":"request-1","method":"POST","url":"/v1/chat/completions","body":{"model":"fixture-model-a"}}` + "\n")
 			body, contentType := multipartBody(t, map[string]string{"purpose": "batch"}, "input.jsonl", input)
 			if w := h.do(h.gateway(nil), "POST", "/v1/files", contentType, body); w.Code != 200 {
 				t.Fatalf("upload: %d %s", w.Code, w.Body)

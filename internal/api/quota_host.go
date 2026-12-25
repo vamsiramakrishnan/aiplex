@@ -195,6 +195,7 @@ type QuotaInvocation struct {
 	ResourceID      string
 	OperationID     string
 	Model           string
+	Models          []string // those that a batch without a single Model runs on
 	Target          quotaplex.Target
 	Body            []byte
 	Method          string

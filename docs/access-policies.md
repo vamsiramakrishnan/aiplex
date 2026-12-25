@@ -132,6 +132,8 @@ Model rules operate on normalized metadata across every LLMPlex protocol wire (B
 
 All non-empty target fields within a single rule AND together; within a single list field (`models`, `providers`, `model_labels[k]`, etc.), values OR together. If all target fields are omitted (`targets.IsZero()` with `any: false`), the rule matches no target unless `any: true` is set explicitly.
 
+A [batch](model-batches.md#models-of-a-batch) can name several models. The policies decide about each of them, and one denied model refuses the batch with a message that starts with that model. Operations on something that exists already, such as `openai.v1.batches-get` or `openai.v1.files-content`, name no model, so no `targets.models` rule matches them. A policy with `default_effect: deny` needs a rule that allows them by `targets.operations`.
+
 Model access policies run inside LLMPlex's per-backend `Authorize` callback on every protocol wire **and** inside backend-routing selection, capacity-exempt paths, and WebSocket handshakes, preventing a denied caller from switching to another provider wire or alias for the same canonical model or surface.
 
 ## Planes, discovery, and refusals

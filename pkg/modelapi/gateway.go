@@ -29,6 +29,14 @@ type Ownership interface {
 	Bind(context.Context, Owner, Resource) error
 	Check(context.Context, Owner, Resource) error
 }
+
+// BatchFiles is the Ownership that a surface with batch files needs. It keeps
+// the models that the lines of a file name: a batch made from the file needs the
+// caller's rights for each of them.
+type BatchFiles interface {
+	BindFile(ctx context.Context, owner Owner, file Resource, models []string) error
+	FileModels(ctx context.Context, owner Owner, file Resource) ([]string, error)
+}
 type TokenSource interface {
 	Token(context.Context) (string, error)
 }
@@ -40,10 +48,23 @@ type Metadata struct {
 	References   []Resource
 	DataURIs     []string
 	Model, Agent string
-	Resource     Resource
-	Transport    Transport
-	RequestBody  []byte
+	// Models are those of a batch that has no single Model, because its items
+	// name several or its input file names them, and those of the file itself.
+	Models      []string
+	Resource    Resource
+	Transport   Transport
+	RequestBody []byte
 }
+
+// NamedModels returns every model that the request or its uploaded file names.
+// The caller needs the rights for each of them.
+func (m Metadata) NamedModels() []string {
+	if m.Model != "" {
+		return []string{m.Model}
+	}
+	return m.Models
+}
+
 type ContextResolver func(*http.Request) (contracts.RequestContext, error)
 type Authorizer func(context.Context, contracts.RequestContext, Surface, Operation, Metadata) error
 type SharedAuthorizer func(context.Context, contracts.RequestContext, Surface, Operation) bool
@@ -206,6 +227,9 @@ func NewGateway(s Surface, opts Options) (*Gateway, error) {
 	for _, o := range s.Operations {
 		if o.Stateful && opts.Ownership == nil {
 			return nil, fmt.Errorf("stateful surface requires ownership store")
+		}
+		if _, ok := opts.Ownership.(BatchFiles); !ok && (o.ID == "openai.v1.files-create" || o.ID == "openai.v1.batches-create") {
+			return nil, fmt.Errorf("%s requires an ownership store that keeps the models of a file (BatchFiles)", o.ID)
 		}
 		if o.Transport == WebSocket && opts.LiveDialer == nil {
 			return nil, fmt.Errorf("Live operation requires WebSocket transport")
@@ -470,9 +494,18 @@ func (g *Gateway) allowedModel(model string) bool {
 	return false
 }
 
+// runsNamedModel reports the operations whose model or agent only the body names.
+func runsNamedModel(op Operation) bool {
+	switch op.ID {
+	case "interaction.create", "response.create", "openai.chat-completions", "batch.create":
+		return true
+	}
+	return false
+}
+
 func (g *Gateway) validateBody(ctx context.Context, owner Owner, op Operation, metadata *Metadata, body []byte) error {
 	if len(bytes.TrimSpace(body)) == 0 {
-		if op.ID == "interaction.create" || op.ID == "response.create" || op.ID == "openai.chat-completions" {
+		if runsNamedModel(op) {
 			return errors.New("model or agent is required")
 		}
 		return nil
@@ -540,10 +573,9 @@ func (g *Gateway) validateBody(ctx context.Context, owner Owner, op Operation, m
 	if op.ID == "interaction.create" && metadata.Model != "" && metadata.Agent != "" {
 		return errors.New("choose a model or an agent")
 	}
-	if op.ID == "interaction.create" || op.ID == "response.create" || op.ID == "openai.chat-completions" {
-		if !modelPresent {
-			return errors.New("model or agent is required")
-		}
+	// A Vertex AI batch job runs on model. Neither baseModel nor agent stands for it.
+	if runsNamedModel(op) && !modelPresent || op.ID == "batch.create" && doc["model"] == nil {
+		return errors.New("model or agent is required")
 	}
 	if raw := doc["previous_interaction_id"]; raw != nil {
 		var id string

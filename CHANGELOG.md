@@ -42,6 +42,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex export` lists what the bundle holds and what it leaves out, on stderr and in `skipped_sections`. `aiplex import` prints what a bundle does not hold, and its dry run fails with the name of every reference that is neither in the bundle nor in the tenant.
 - `aiplex db migrate --escape-text` copies rows with [text that PostgreSQL cannot store](docs/storage-and-databases.md#text-that-postgresql-cannot-store), such as a path with a zero byte in the audit log of 2.2.0. Without it the command names these rows, and copies nothing. An audit event with escaped text no longer verifies in the copy, and the command says so.
 - `aiplex budgets get` shows `self_service_topup: false` and the refusal message.
+- `aiplex approvals get` shows the justification of a request. For a batch it names the models that need the approval.
 
 **Simulation and storage**
 
@@ -245,6 +246,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 ### Security
 
 - Whoever could call an agent and knew the ID of an A2A task could read, continue and cancel the task of another caller on the invoke routes of a connection, an access point or a shared agent. On `/ap/{id}/a2a/{agent}` a second spelling of the ID in the request, such as `ID`, got past the check if the agent ignores letter case. [A task belongs to the caller who started it](docs/a2a-skills-audit.md#open-a2a-protocol-gateway-well-knownagentjson-and-a2aagent) on every route now, and others get `403 TASK_FORBIDDEN`.
+- A model that a caller may not use could run in a batch on several models, or in the lines of an uploaded batch input file: the grants and access policies were not asked for it, and a file could also name a model that the surface does not serve. The caller now needs the rights to [every model of a batch](docs/model-batches.md#models-of-a-batch).
 
 ### Upgrade
 

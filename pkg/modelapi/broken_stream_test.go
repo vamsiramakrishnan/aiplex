@@ -900,6 +900,10 @@ type boundNothing struct{ *memoryOwnership }
 
 func (boundNothing) Bind(context.Context, Owner, Resource) error { return errors.New("store down") }
 
+func (boundNothing) BindFile(context.Context, Owner, Resource, []string) error {
+	return errors.New("store down")
+}
+
 // A stream that names a resource its caller does not own yet must stop, and say so.
 func TestOwnershipFailureEndsStreamExplicitly(t *testing.T) {
 	const heartbeat = ": waiting\n\n"
@@ -958,7 +962,7 @@ func TestAnswerIsWithheldWithoutItsRecord(t *testing.T) {
 	batches := func(id string) func(string) Surface {
 		return providerSurfaceFor(Provider{ID: ProviderOpenAI}, ProtocolOpenAIBatches, []string{"m"}, id)
 	}
-	upload, uploadType := multipartBody(t, map[string]string{"purpose": "batch"}, "input.jsonl", []byte("{}\n"))
+	upload, uploadType := multipartBody(t, map[string]string{"purpose": "batch"}, "input.jsonl", []byte(`{"body":{"model":"m"}}`+"\n"))
 	for _, test := range []struct {
 		name, method, path, body, contentType string
 		surface                               func(string) Surface
@@ -998,7 +1002,7 @@ func TestAnswerIsWithheldWithoutItsRecord(t *testing.T) {
 					o.Batches, o.BatchSettler = NewMemoryBatchStore(), &fakeBatchSettler{}
 					o.AllowShared = func(context.Context, contracts.RequestContext, Surface, Operation) bool { return true }
 					for _, resource := range []Resource{{openAIBatchFileResource, "file-1"}, {providerBatchResource, "batch_1"}} {
-						if err := o.Ownership.Bind(context.Background(), owner, resource); err != nil {
+						if err := o.Ownership.(BatchFiles).BindFile(context.Background(), owner, resource, []string{"m"}); err != nil {
 							t.Fatal(err)
 						}
 					}

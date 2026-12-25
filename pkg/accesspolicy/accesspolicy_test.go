@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -1406,5 +1407,63 @@ func TestRequireApprovalMonotonicNarrowing(t *testing.T) {
 	}
 	if len(stackDec.AuditHits) != 1 || stackDec.AuditHits[0].PolicyID != "audit-pol" {
 		t.Fatalf("expected 1 audit hit from audit-pol, got %+v", stackDec.AuditHits)
+	}
+}
+
+// The upload of a batch file leaves the approvals that are only about its models to the
+// batch. The test walks what a rule can read, so that no rule is left to a batch that it
+// does not match: where it would deny the upload, it asks there or at the create.
+func TestNoApprovalOfABatchFileIsLost(t *testing.T) {
+	request := func(operation, path, trace string) EvalInput {
+		return EvalInput{
+			Plane:       PlaneModel,
+			Caller:      Caller{Principal: "user:alice", Subject: "alice", Kind: "user", AuthMethod: "wif"},
+			AccessPoint: AccessPoint{ID: "point"},
+			Request:     RequestFacts{TenantID: "tenant", Method: "POST", Path: path, Protocol: "openai-batches", Operation: operation, TraceID: trace},
+			Model:       ModelFacts{ID: "big", Alias: "alias", NativeModel: "native", Provider: "openai", Protocol: "openai-batches", Operation: operation, SurfaceID: "surface"},
+			Surface:     SurfaceFacts{ID: "surface", Provider: "openai", Protocol: "openai-batches", Origin: "https://api.openai.com"},
+		}
+	}
+	upload, create := request(BatchFileUpload, "/v1/files", "1"), request("openai.v1.batches-create", "/v1/batches", "2")
+	agent := upload // whose operation has the same name
+	agent.Plane = PlaneAgent
+	conditions := []string{""}
+	facts, err := buildActivation(upload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, fields := range facts {
+		for field, value := range fields.(map[string]any) {
+			if text, ok := value.(string); ok && text != "" {
+				for _, fact := range []string{name + "." + field, fmt.Sprintf("%s[%q]", name, field)} {
+					condition := fmt.Sprintf("%s == %q", fact, text)
+					nested := fmt.Sprintf("[0].exists(%s, .%s)", name, condition)
+					conditions = append(conditions, condition, condition+` && model.id == "big"`, nested+` && model.id == "big"`)
+				}
+			}
+		}
+	}
+	for _, when := range conditions {
+		for _, targets := range []TargetSpec{{Any: true}, {Models: []string{"big"}}, {Models: []string{"big"}, Operations: []string{BatchFileUpload}}} {
+			decide := func(effect string, in EvalInput) string {
+				policy, err := CompilePolicy(Policy{
+					ID: "policy", Scope: Scope{Kind: ScopeTenant}, Planes: []string{in.Plane}, Mode: ModeEnforce,
+					Rules: []Rule{{ID: "rule", Effect: effect, Subjects: SubjectSpec{Any: true}, Targets: targets, When: when}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return policy.Evaluate(t.Context(), in).Decision
+			}
+			if decide(EffectDeny, upload) != DecisionDeny {
+				t.Errorf("a rule about %+v when %q does not match the upload", targets, when)
+			}
+			if decide(EffectRequireApproval, upload) != DecisionRequireApproval && decide(EffectRequireApproval, create) != DecisionRequireApproval {
+				t.Errorf("a rule about %+v when %q asks neither at the upload nor at the create", targets, when)
+			}
+			if decide(EffectRequireApproval, agent) != DecisionRequireApproval {
+				t.Errorf("a rule about %+v when %q does not ask for the call of an agent", targets, when)
+			}
+		}
 	}
 }

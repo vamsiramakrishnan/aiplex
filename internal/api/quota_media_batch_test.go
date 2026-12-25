@@ -102,6 +102,23 @@ func newMediaFixture(t *testing.T, provider modelapi.Provider, protocol string, 
 	return m
 }
 
+// saveSurface saves the surface again, with these models if there are any.
+func (m *mediaFixture) saveSurface(t *testing.T, models ...string) {
+	t.Helper()
+	record, err := m.resources.Get(t.Context(), "tenant", "model-surface", "surface")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var connection ModelConnection
+	if err = json.Unmarshal(record.Spec, &connection); err != nil {
+		t.Fatal(err)
+	}
+	if len(models) > 0 {
+		connection.Surface.Models = models
+	}
+	putProviderSurface(t, m.resources, connection)
+}
+
 func (m *mediaFixture) route(method, path string, value mediaRoute) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

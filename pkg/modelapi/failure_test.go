@@ -240,7 +240,7 @@ func TestCutBodyIsNotTooLarge(t *testing.T) {
 	}
 	chat := wireNamed(t, "OpenAI Chat").surface
 	const chatBody = `{"model":"m","messages":[]}`
-	upload, uploadType := multipartBody(t, map[string]string{"purpose": "batch"}, "input.jsonl", []byte("{}\n"))
+	upload, uploadType := multipartBody(t, map[string]string{"purpose": "batch"}, "input.jsonl", []byte(`{"body":{"model":"m"}}`+"\n"))
 	for _, read := range []struct {
 		name         string
 		surface      func(string) Surface
@@ -283,7 +283,7 @@ func TestCutBodyIsNotTooLarge(t *testing.T) {
 					o.MaxBodyBytes, o.Batches, o.BatchSettler = bound, NewMemoryBatchStore(), &fakeBatchSettler{}
 					o.AllowShared = func(context.Context, contracts.RequestContext, Surface, Operation) bool { return true }
 					for _, resource := range []Resource{{openAIBatchFileResource, "file-1"}, {providerBatchResource, "batch_1"}} {
-						if err := o.Ownership.Bind(context.Background(), Owner{"tenant", "alice", "native"}, resource); err != nil {
+						if err := o.Ownership.(BatchFiles).BindFile(context.Background(), Owner{"tenant", "alice", "native"}, resource, []string{"m"}); err != nil {
 							t.Fatal(err)
 						}
 					}

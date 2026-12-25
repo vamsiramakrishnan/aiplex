@@ -32,6 +32,7 @@ type quotaHostModelFixture struct {
 	store     *quotaplex.MemoryStore
 	resources resources.Store
 	identity  *models.WIFIdentity
+	scopes    []string // of the caller; none stands for the surface and model-v1
 	now       time.Time
 	calls     atomic.Int32
 	// upstream records how each upstream request arrived (URI and headers).
@@ -117,7 +118,11 @@ func quotaHostModelNew(t *testing.T, gemini bool, upstreamHandler http.HandlerFu
 }
 
 func (f *quotaHostModelFixture) access() *models.ResolvedAccess {
-	return &models.ResolvedAccess{Identity: *f.identity, Scopes: []string{"llm:surface:surface:*", "llm:model:model-v1"}}
+	scopes := f.scopes
+	if scopes == nil {
+		scopes = []string{"llm:surface:surface:*", "llm:model:model-v1"}
+	}
+	return &models.ResolvedAccess{Identity: *f.identity, Scopes: scopes}
 }
 
 func (f *quotaHostModelFixture) request(operation, key, body string, facade bool) *http.Request {

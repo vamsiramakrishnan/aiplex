@@ -114,6 +114,11 @@ type ModelFacts struct {
 	Labels      map[string]string `json:"labels,omitempty"`
 }
 
+// BatchFileUpload is the operation that names the models of a batch input file and runs
+// none of them. The batch that is made of the file does, so an approval rule that is only
+// about a model asks there.
+const BatchFileUpload = "openai.v1.files-create"
+
 // SurfaceFacts describes the resolved model surface.
 type SurfaceFacts struct {
 	ID        string `json:"id,omitempty"`
@@ -210,6 +215,10 @@ type EvalInput struct {
 	Agent       AgentFacts      `json:"agent,omitempty"`
 	Memory      MemoryFacts     `json:"memory,omitempty"`
 	Trust       *TrustFacts     `json:"trust,omitempty"`
+}
+
+func (in EvalInput) operation() string {
+	return firstNonEmpty(in.Model.Operation, in.Request.Operation, in.Memory.Operation)
 }
 
 // EffectiveTrust returns the explicit Trust facts or falls back to Skill/Agent trust on those planes.

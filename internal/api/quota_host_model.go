@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -133,15 +134,19 @@ func (h *ConnectedHandler) modelInvocation(ctx context.Context, r *http.Request,
 	if tier == modelapi.BillingTierIncludedPool && (target.BillingAccount != connection.Surface.Project || !isGoogle1PModelID(model)) {
 		tier = modelapi.BillingTierUnknown
 	}
+	var models []string
+	if input.Operation.ID != accesspolicy.BatchFileUpload {
+		models = input.Metadata.Models
+	}
 	return QuotaInvocation{
-		BAICBillingTier: tier, Context: input.Context, Plane: "llmplex", ResourceID: record.ID, OperationID: input.Operation.ID, Model: model, Target: target,
+		BAICBillingTier: tier, Context: input.Context, Plane: "llmplex", ResourceID: record.ID, OperationID: input.Operation.ID, Model: model, Models: models, Target: target,
 		Body: input.Body, Method: input.Method, Path: input.Path, RawQuery: input.RawQuery, Headers: input.Headers,
 		Configuration: struct {
 			Provider        quotaModelConfiguration
 			ProtocolHeaders http.Header
 		}{configuration, protocolHeaders},
 		Reauthorize: func(callCtx context.Context) error {
-			return h.recheckModelSurface(callCtx, r, record, input, model, pinnedDigest)
+			return h.recheckModelSurface(callCtx, r, record, input, pinnedDigest)
 		},
 		SessionAllowance: connection.Surface.SessionAllowance(), SessionMaxSeconds: connection.Surface.SessionMaxSeconds(), UsageSemantics: semantics,
 		DeploymentAction: modelapi.IsBusinessAICodeControlOperation(input.Operation) || modelapi.IsCloudCodePAControlOperation(input.Operation.ID),
@@ -150,7 +155,7 @@ func (h *ConnectedHandler) modelInvocation(ctx context.Context, r *http.Request,
 
 // recheckModelSurface reports, right before dispatch, whether the saved surface,
 // its provider configuration and the caller's rights are still what was admitted.
-func (h *ConnectedHandler) recheckModelSurface(ctx context.Context, r *http.Request, record resources.Record, input modelapi.ExecutionRequest, model, pinnedDigest string) error {
+func (h *ConnectedHandler) recheckModelSurface(ctx context.Context, r *http.Request, record resources.Record, input modelapi.ExecutionRequest, pinnedDigest string) error {
 	current, err := h.Store.Get(ctx, input.Context.TenantID, "model-surface", record.ID)
 	if err != nil {
 		return err
@@ -173,12 +178,9 @@ func (h *ConnectedHandler) recheckModelSurface(ctx context.Context, r *http.Requ
 	if digest != pinnedDigest || !reflect.DeepEqual(modelapi.CanonicalSurface(input.Surface), modelapi.CanonicalSurface(latest.Surface)) {
 		return fmt.Errorf("resolved provider configuration changed")
 	}
-	required := []string{"llm:surface:" + record.ID + ":" + input.Operation.ID}
-	if input.Metadata.Agent != "" {
-		required = append(required, "llm:agent:"+input.Metadata.Agent)
-	}
-	if model != "" {
-		required = append(required, "llm:model:"+model)
+	required, err := requiredModelGrants(record.ID, latest.Surface, input.Operation, input.Metadata)
+	if err != nil {
+		return err
 	}
 	return h.authorizeAllCurrent(ctx, r, required...)
 }

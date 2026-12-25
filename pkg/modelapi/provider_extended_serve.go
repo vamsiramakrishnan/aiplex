@@ -1,7 +1,6 @@
 package modelapi
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -314,8 +313,8 @@ func objectID(data []byte) (string, map[string]json.RawMessage, error) {
 	return id, object, nil
 }
 
-// serveFileUpload binds an uploaded batch input file to its owner before the
-// caller learns its id.
+// serveFileUpload binds an uploaded batch input file and the models that it
+// names to its owner before the caller learns its id.
 func (x *extendedExchange) serveFileUpload() *fault {
 	data, broken := x.readBody()
 	if broken != nil {
@@ -323,7 +322,7 @@ func (x *extendedExchange) serveFileUpload() *fault {
 	}
 	id, _, err := objectID(data)
 	if err == nil {
-		err = x.g.options.Ownership.Bind(x.r.Context(), x.owner, Resource{openAIBatchFileResource, id})
+		err = x.g.options.Ownership.(BatchFiles).BindFile(x.r.Context(), x.owner, Resource{openAIBatchFileResource, id}, x.metadata.Models)
 	}
 	if err != nil {
 		return x.refuseAnswer(err, afterResponse("OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted"))
@@ -551,8 +550,8 @@ func (x *extendedExchange) serveFileContent() *fault {
 // a results part; settlement (when the record becomes complete) is
 // acknowledged before the held line is released.
 func (x *extendedExchange) serveResults(batchID, part string) *fault {
-	input := bufio.NewReaderSize(x.response.Body, 64<<10)
-	var line, held bytes.Buffer
+	input := newBatchLines(x.response.Body, maxBatchLineBytes)
+	var held bytes.Buffer
 	var lines []batchLine
 	parseErr := error(nil)
 	flushHeld := func() error {
@@ -563,9 +562,15 @@ func (x *extendedExchange) serveResults(batchID, part string) *fault {
 		held.Reset()
 		return err
 	}
-	consume := func() error {
-		raw := append([]byte(nil), line.Bytes()...)
-		line.Reset()
+	for {
+		raw, err := input.next(x.r.Context())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			// Interrupted: nothing is aggregated, the held line is dropped.
+			return x.fail(execution.ProtocolIncomplete, err)
+		}
 		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && parseErr == nil {
 			parsed, err := parseBatchLine(x.spec.provider, part, trimmed)
 			if err != nil {
@@ -575,30 +580,9 @@ func (x *extendedExchange) serveResults(batchID, part string) *fault {
 			}
 		}
 		if err := flushHeld(); err != nil {
-			return err
+			return x.undelivered(err)
 		}
 		_, _ = held.Write(raw)
-		return nil
-	}
-	for ended := false; !ended; {
-		chunk, err := input.ReadSlice('\n')
-		if x.gone() {
-			err = context.Canceled
-		}
-		if line.Len()+len(chunk) > maxBatchLineBytes {
-			err = errBodyTooLarge
-		}
-		ended = err == io.EOF
-		if err != nil && !ended && err != bufio.ErrBufferFull {
-			// Interrupted: nothing is aggregated, the held line is dropped.
-			return x.fail(execution.ProtocolIncomplete, err)
-		}
-		_, _ = line.Write(chunk)
-		if err == nil || ended && line.Len() > 0 {
-			if err := consume(); err != nil {
-				return x.undelivered(err)
-			}
-		}
 	}
 	if parseErr == nil {
 		if err := x.recordResults(batchID, part, lines); err != nil {

@@ -1,28 +1,37 @@
 package modelapi
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
 	"os"
 	"sort"
+	"strings"
 )
 
 // Multipart uploads (audio files, image edits, batch input files) are relayed
 // byte-for-byte. The request body is copied once to a private temporary file
 // while a multipart reader walks it: form fields (bounded) are kept for
 // validation, authorization and quota; file parts are read only to advance
-// the parser and are never parsed, retained in memory or logged. Memory use is
-// bounded by the field limits; disk use by the upload limit.
+// the parser and are never retained in memory or logged. Memory use is bounded
+// by the field limits; disk use by the upload limit. A batch input file is read
+// once more, line by line, for the models that it names.
 const (
 	maxMultipartFields     = 64
 	maxMultipartFieldBytes = 64 << 10
 	maxMultipartFiles      = 16
 	// DefaultMaxUploadBytes bounds one multipart upload when Options does not.
 	DefaultMaxUploadBytes = 32 << 20
+)
+
+var (
+	// errSpoolUnavailable refuses an upload whose temporary file cannot be made, written or
+	// read back.
+	errSpoolUnavailable = &providerRequestError{status: 503, code: "UPLOAD_UNAVAILABLE", message: "upload spool unavailable"}
+	errUploadTooLarge   = &providerRequestError{status: 413, code: "REQUEST_TOO_LARGE", message: "upload exceeds the configured bound"}
 )
 
 type spooledUpload struct {
@@ -52,13 +61,47 @@ func (u *spooledUpload) reader() (io.Reader, error) {
 	return io.LimitReader(u.file, u.size), nil
 }
 
+// onlyFile returns the content of the file part with the given form name. It is
+// the only file, and no field has its name, so the provider cannot take another
+// part for it.
+func (u *spooledUpload) onlyFile(name string) (io.Reader, error) {
+	refusal := badRequest("the upload needs exactly one part named %s, with a file name", name)
+	for field := range u.fields {
+		if strings.EqualFold(field, name) {
+			return nil, refusal
+		}
+	}
+	body, err := u.reader()
+	if err != nil {
+		return nil, errSpoolUnavailable
+	}
+	_, params, err := mime.ParseMediaType(u.contentType)
+	if err != nil || u.files != 1 {
+		return nil, refusal
+	}
+	parts := multipart.NewReader(body, params["boundary"])
+	for {
+		part, err := parts.NextRawPart()
+		if err != nil {
+			return nil, errSpoolUnavailable
+		}
+		if part.FileName() == "" {
+			continue
+		}
+		if part.FormName() != name {
+			return nil, refusal
+		}
+		return part, nil
+	}
+}
+
 // validateStrict runs ValidateMultipart over the spooled body and refuses a
 // body whose model field differs between it and the standard-library pass
 // that filled u.fields.
 func (u *spooledUpload) validateStrict() error {
 	reader, err := u.reader()
 	if err != nil {
-		return fmt.Errorf("upload spool unavailable")
+		return errSpoolUnavailable
 	}
 	model, found, err := ValidateMultipart(reader, u.contentType)
 	if err != nil {
@@ -66,7 +109,7 @@ func (u *spooledUpload) validateStrict() error {
 		if errors.As(err, &refusal) {
 			return badRequest("invalid multipart body: %s", refusal.Message)
 		}
-		return badRequest("invalid multipart body")
+		return errSpoolUnavailable
 	}
 	values := u.fields["model"]
 	if found && (len(values) != 1 || values[0] != model) || !found && len(values) != 0 {
@@ -112,24 +155,27 @@ func (u *spooledUpload) canonical() []byte {
 	return raw
 }
 
+// countingWriter writes an upload to its temporary file. A failed write reaches the
+// multipart reader as an error of the body, so the writer keeps what it refuses with.
 type countingWriter struct {
-	w        io.Writer
-	n        int64
-	limit    int64
-	exceeded bool
+	w       io.Writer
+	n       int64
+	limit   int64
+	refusal error
 }
 
 func (c *countingWriter) Write(p []byte) (int, error) {
 	if c.n+int64(len(p)) > c.limit {
-		c.exceeded = true
-		return 0, errUploadTooLarge
+		c.refusal = errUploadTooLarge
+		return 0, c.refusal
 	}
 	n, err := c.w.Write(p)
 	c.n += int64(n)
+	if err != nil {
+		c.refusal = errSpoolUnavailable
+	}
 	return n, err
 }
-
-var errUploadTooLarge = errors.New("upload exceeds the configured bound")
 
 // spoolMultipart validates and spools a multipart/form-data body.
 func spoolMultipart(body io.Reader, contentType string, limit int64) (*spooledUpload, error) {
@@ -139,7 +185,7 @@ func spoolMultipart(body io.Reader, contentType string, limit int64) (*spooledUp
 	}
 	file, err := os.CreateTemp("", "aiplex-upload-*")
 	if err != nil {
-		return nil, fmt.Errorf("upload spool unavailable")
+		return nil, errSpoolUnavailable
 	}
 	upload := &spooledUpload{file: file, contentType: contentType, fields: map[string][]string{}}
 	counter := &countingWriter{w: file, limit: limit}
@@ -152,10 +198,7 @@ func spoolMultipart(body io.Reader, contentType string, limit int64) (*spooledUp
 		}
 		if err != nil {
 			upload.Close()
-			if counter.exceeded {
-				return nil, &providerRequestError{status: 413, code: "REQUEST_TOO_LARGE", message: "upload exceeds the configured bound"}
-			}
-			return nil, badRequest("invalid multipart body")
+			return nil, cmp.Or(counter.refusal, badRequest("invalid multipart body"))
 		}
 		name := part.FormName()
 		if name == "" {
@@ -171,10 +214,7 @@ func spoolMultipart(body io.Reader, contentType string, limit int64) (*spooledUp
 			// Advance through the file content; the tee writes it to the spool.
 			if _, err := io.Copy(io.Discard, part); err != nil {
 				upload.Close()
-				if counter.exceeded {
-					return nil, &providerRequestError{status: 413, code: "REQUEST_TOO_LARGE", message: "upload exceeds the configured bound"}
-				}
-				return nil, badRequest("invalid multipart file part")
+				return nil, cmp.Or(counter.refusal, badRequest("invalid multipart file part"))
 			}
 			continue
 		}
@@ -186,20 +226,14 @@ func spoolMultipart(body io.Reader, contentType string, limit int64) (*spooledUp
 		value, err := io.ReadAll(io.LimitReader(part, maxMultipartFieldBytes+1))
 		if err != nil || len(value) > maxMultipartFieldBytes {
 			upload.Close()
-			if counter.exceeded {
-				return nil, &providerRequestError{status: 413, code: "REQUEST_TOO_LARGE", message: "upload exceeds the configured bound"}
-			}
-			return nil, badRequest("oversized or invalid form field")
+			return nil, cmp.Or(counter.refusal, badRequest("oversized or invalid form field"))
 		}
 		upload.fields[name] = append(upload.fields[name], string(value))
 	}
 	// Drain any epilogue so the spool holds the complete original body.
 	if _, err := io.Copy(io.Discard, io.TeeReader(body, counter)); err != nil {
 		upload.Close()
-		if counter.exceeded {
-			return nil, &providerRequestError{status: 413, code: "REQUEST_TOO_LARGE", message: "upload exceeds the configured bound"}
-		}
-		return nil, badRequest("invalid multipart body")
+		return nil, cmp.Or(counter.refusal, badRequest("invalid multipart body"))
 	}
 	upload.size = counter.n
 	// The strict structural check, shared with the access point and the

@@ -528,8 +528,9 @@ counters. See [usage ledger units](usage-ledger.md#units-and-modality-splits).
 Multipart uploads are spooled once to a private temporary file while a multipart
 reader walks the copy: form fields (at most 64, 64 KiB each) are kept for
 validation, authorization and the quota payload digest; file parts are only read
-to advance the parser and are never parsed, held in memory or logged. The spooled
-bytes are relayed upstream unchanged. `Options.MaxUploadBytes` bounds the upload
+to advance the parser and are never parsed, held in memory or logged. Only a batch
+input file is read, line by line, for [its models](model-batches.md#models-of-a-batch).
+The spooled bytes are relayed upstream unchanged. `Options.MaxUploadBytes` bounds the upload
 (default 32 MiB, at most 1 GiB); a larger upload is refused with 413 before any
 reservation or provider I/O. The quota payload is the canonical JSON of the form
 fields, not the file bytes.
@@ -547,7 +548,7 @@ the caller gets it and the attempt stays unknown with its exposure.
 
 | Operation | Path |
 | --- | --- |
-| `openai.v1.files-create` | `POST /v1/files` (multipart, `purpose=batch` only; the file id is bound to the caller) |
+| `openai.v1.files-create` | `POST /v1/files` (multipart, `purpose=batch` only; the file id is bound to the caller; [the model of every line](model-batches.md#models-of-a-batch) must be allowed) |
 | `openai.v1.batches-create`, `-get`, `-cancel`, `-list` | `/v1/batches[/{id}[/cancel]]` (create requires an input file the caller uploaded; list requires shared-admin authorization) |
 | `openai.v1.files-content` | `GET /v1/files/{id}/content` (only output/error files of a batch the caller owns) |
 | `anthropic.message-batches-create`, `-get`, `-cancel`, `-list`, `-results` | `/v1/messages/batches[/{id}[/cancel or /results]]` (every request's model must be allowed) |

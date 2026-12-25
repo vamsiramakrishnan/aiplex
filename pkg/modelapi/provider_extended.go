@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
@@ -233,7 +236,7 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 		}
 		upload, err = spoolMultipart(r.Body, r.Header.Get("Content-Type"), g.maxUploadBytes())
 		if err == nil {
-			images, err = g.validateExtendedForm(op, spec, &metadata, upload)
+			images, err = g.validateExtendedForm(r.Context(), op, spec, &metadata, upload)
 			body = upload.canonical()
 		}
 	default:
@@ -241,6 +244,9 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 		if readErr != nil || len(probe) != 0 {
 			err = badRequest("this operation takes no request body")
 		}
+	}
+	if execution.CallerGone(r.Context()) {
+		return true // there is nobody to answer, and the ledger records it
 	}
 	if err != nil {
 		writeProviderRequestError(w, err)
@@ -292,7 +298,7 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 	switch {
 	case upload != nil:
 		if reader, err = upload.reader(); err != nil {
-			errorcode.Refuse(w, http.StatusServiceUnavailable, "UPLOAD_UNAVAILABLE", "upload spool unavailable")
+			writeProviderRequestError(w, errSpoolUnavailable)
 			return true
 		}
 		length = upload.size
@@ -394,16 +400,28 @@ func (g *Gateway) validateBatchCreate(ctx context.Context, owner Owner, spec ext
 			return badRequest("unsupported batch endpoint")
 		}
 		// Only an input file uploaded through this surface by the same owner.
-		metadata.References = append(metadata.References, Resource{openAIBatchFileResource, fileID})
-		if g.options.Ownership == nil || g.options.Ownership.Check(ctx, owner, Resource{openAIBatchFileResource, fileID}) != nil {
+		file := Resource{openAIBatchFileResource, fileID}
+		metadata.References = append(metadata.References, file)
+		models, err := g.options.Ownership.(BatchFiles).FileModels(ctx, owner, file)
+		if err != nil {
 			return forbidden("batch input file ownership denied")
 		}
+		if len(models) == 0 {
+			return badRequest("the models of this input file are unknown; upload the file again")
+		}
+		// The surface can have changed since the upload.
+		for _, model := range models {
+			if !g.allowedModel(model) {
+				return forbidden(fmt.Sprintf("the input file names the model %.128q, which this surface does not serve", model))
+			}
+		}
+		metadata.Models = models
 	case ProviderAnthropic:
 		var requests []struct {
 			CustomID string                     `json:"custom_id"`
 			Params   map[string]json.RawMessage `json:"params"`
 		}
-		if json.Unmarshal(doc["requests"], &requests) != nil || len(requests) == 0 || len(requests) > 100_000 {
+		if json.Unmarshal(doc["requests"], &requests) != nil || len(requests) == 0 || len(requests) > maxBatchRequests {
 			return badRequest("requests must be a non-empty list")
 		}
 		models := map[string]bool{}
@@ -417,18 +435,68 @@ func (g *Gateway) validateBatchCreate(ctx context.Context, owner Owner, spec ext
 			}
 			models[model] = true
 		}
-		if len(models) == 1 {
-			for model := range models {
-				metadata.Model = model
-			}
+		if names := slices.Sorted(maps.Keys(models)); len(names) == 1 {
+			metadata.Model = names[0]
+		} else {
+			metadata.Models = names
 		}
 	}
 	return nil
 }
 
+// maxBatchRequests bounds a batch, because the check of a request costs something however
+// short it is. Anthropic takes 100,000 in a batch and OpenAI 50,000.
+const maxBatchRequests = 100_000
+
+// batchFileModels returns the models that the lines of an uploaded batch file
+// name. The provider runs every line, so one that names no served model refuses
+// the file. A line has the size limit of a request that is sent on its own.
+func (g *Gateway) batchFileModels(ctx context.Context, upload *spooledUpload) ([]string, error) {
+	file, err := upload.onlyFile("file")
+	if err != nil {
+		return nil, err
+	}
+	models, requests := map[string]bool{}, 0
+	lines := newBatchLines(file, g.options.MaxBodyBytes)
+	for number := 1; ; number++ {
+		raw, err := lines.next(ctx)
+		if err == io.EOF {
+			break
+		}
+		if err == errBodyTooLarge {
+			return nil, badRequest("line %d of the batch file exceeds %d bytes, the body limit of this surface", number, g.options.MaxBodyBytes)
+		}
+		if err != nil {
+			return nil, errSpoolUnavailable
+		}
+		if len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		if requests++; requests > maxBatchRequests {
+			return nil, badRequest("the batch file has more than %d requests", maxBatchRequests)
+		}
+		var line, body map[string]json.RawMessage
+		var model string
+		if validateJSON(raw) != nil || json.Unmarshal(raw, &line) != nil {
+			return nil, badRequest("line %d of the batch file is not a JSON object with unique member names", number)
+		}
+		if json.Unmarshal(line["body"], &body) != nil || json.Unmarshal(body["model"], &model) != nil || model == "" {
+			return nil, badRequest("line %d of the batch file names no model; set body.model", number)
+		}
+		if !g.allowedModel(model) {
+			return nil, forbidden(fmt.Sprintf("line %d of the batch file names the model %.128q, which this surface does not serve", number, model))
+		}
+		models[model] = true
+	}
+	if requests == 0 {
+		return nil, badRequest("the batch file has no requests")
+	}
+	return slices.Sorted(maps.Keys(models)), nil
+}
+
 // validateExtendedForm validates the fields of a multipart media request or
 // batch input upload.
-func (g *Gateway) validateExtendedForm(op Operation, spec extendedSpec, metadata *Metadata, upload *spooledUpload) (int64, error) {
+func (g *Gateway) validateExtendedForm(ctx context.Context, op Operation, spec extendedSpec, metadata *Metadata, upload *spooledUpload) (int64, error) {
 	if upload.files == 0 {
 		return 0, badRequest("a file part is required")
 	}
@@ -442,7 +510,8 @@ func (g *Gateway) validateExtendedForm(op Operation, spec extendedSpec, metadata
 			// consumers of this surface.
 			return 0, forbidden("only purpose=batch uploads are served")
 		}
-		return 1, nil
+		metadata.Models, err = g.batchFileModels(ctx, upload)
+		return 1, err
 	}
 	model, ok, err := upload.field("model")
 	if err != nil {

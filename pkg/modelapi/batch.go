@@ -1,17 +1,21 @@
 package modelapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
 // Provider batch jobs.
@@ -300,6 +304,45 @@ func batchTokenCompositionAgrees(provider string, c map[string]int64) bool {
 		return c["thought_tokens"] <= remaining && c["tool_use_tokens"] == remaining-c["thought_tokens"]
 	}
 	return remaining == 0
+}
+
+// batchLines reads the lines of a batch input file or of batch results. It searches
+// every byte for the end of a line once, however long the line is, and checks the bound
+// while it collects one. Like sseFrameReader it stops for a caller that has gone, and
+// leaves a passed deadline to the call that it belongs to.
+type batchLines struct {
+	reader *bufio.Reader
+	max    int64
+	line   bytes.Buffer
+	ended  error
+}
+
+func newBatchLines(reader io.Reader, max int64) *batchLines {
+	return &batchLines{reader: bufio.NewReaderSize(reader, 64<<10), max: max}
+}
+
+// next returns a line with its end, which the last one may lack, and io.EOF after the
+// last one. The line is valid until the next call.
+func (l *batchLines) next(ctx context.Context) ([]byte, error) {
+	l.line.Reset()
+	for l.ended == nil {
+		chunk, err := l.reader.ReadSlice('\n')
+		if execution.CallerGone(ctx) {
+			return nil, context.Canceled
+		}
+		if int64(l.line.Len()+len(chunk)) > l.max {
+			return nil, errBodyTooLarge
+		}
+		_, _ = l.line.Write(chunk)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		l.ended = err
+		if err == nil || err == io.EOF && l.line.Len() > 0 {
+			return l.line.Bytes(), nil
+		}
+	}
+	return nil, l.ended
 }
 
 // parseBatchLines parses a complete JSONL results body. Any malformed line,

@@ -24,9 +24,12 @@ import (
 type memoryOwnership struct {
 	mu     sync.Mutex
 	owners map[string]Owner
+	models map[string][]string
 }
 
-func newOwnership() *memoryOwnership { return &memoryOwnership{owners: map[string]Owner{}} }
+func newOwnership() *memoryOwnership {
+	return &memoryOwnership{owners: map[string]Owner{}, models: map[string][]string{}}
+}
 func (m *memoryOwnership) Bind(_ context.Context, o Owner, r Resource) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -44,6 +47,23 @@ func (m *memoryOwnership) Check(_ context.Context, o Owner, r Resource) error {
 		return fmt.Errorf("not owner")
 	}
 	return nil
+}
+func (m *memoryOwnership) BindFile(ctx context.Context, o Owner, r Resource, models []string) error {
+	if e := m.Bind(ctx, o, r); e != nil {
+		return e
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.models[r.ID] = models
+	return nil
+}
+func (m *memoryOwnership) FileModels(ctx context.Context, o Owner, r Resource) ([]string, error) {
+	if e := m.Check(ctx, o, r); e != nil {
+		return nil, e
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.models[r.ID], nil
 }
 func surface(t *testing.T, origin string, ids ...string) Surface {
 	t.Helper()

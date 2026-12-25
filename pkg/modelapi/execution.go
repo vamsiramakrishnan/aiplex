@@ -73,6 +73,7 @@ func (g *Gateway) lease(r *http.Request, trusted contracts.RequestContext, op Op
 	query := r.URL.Query()
 	stripCredentialQueryParams(query)
 	metadata.References = append([]Resource(nil), metadata.References...)
+	metadata.Models = append([]string(nil), metadata.Models...)
 	metadata.DataURIs = append([]string(nil), metadata.DataURIs...)
 	if trusted.MembershipSnapshotRef != nil {
 		ref := *trusted.MembershipSnapshotRef

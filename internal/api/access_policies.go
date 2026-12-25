@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -320,9 +321,10 @@ func (h *ConnectedHandler) evaluateModelAccessPolicy(
 	if h == nil || h.Store == nil || r == nil {
 		return nil
 	}
-	compiled, err := h.compiledAccessPolicies(r.Context(), tenant)
+	ctx := r.Context()
+	compiled, err := h.compiledAccessPolicies(ctx, tenant)
 	if err != nil {
-		telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "error")
+		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "error")
 		usage.accessPolicyDecision("", "", "access_policy_unavailable")
 		return &execution.StatusError{
 			Status:  http.StatusServiceUnavailable,
@@ -334,74 +336,79 @@ func (h *ConnectedHandler) evaluateModelAccessPolicy(
 		return nil
 	}
 
-	in := h.modelPolicyInput(r, tenant, surfaceID, s, op, m)
-	modelID, alias := in.Model.ID, in.Model.Alias
-	dec := accesspolicy.EvaluateCompiledStack(r.Context(), compiled, in)
-	if len(dec.AuditHits) > 0 {
-		usage.accessPolicyAudit(dec.AuditHits)
-		for _, hit := range dec.AuditHits {
-			outcome := "deny"
-			if hit.Class == accesspolicy.ClassEvalError {
-				outcome = "error"
-			}
-			telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeAudit, outcome)
-		}
+	names := m.NamedModels()
+	if len(names) == 0 {
+		names = []string{""} // an operation on something that exists already
 	}
-
-	enforceEvaluated := dec.Evaluated - len(auditMatchedCount(dec.Matched))
-	if !dec.Allowed {
+	enforced := 0
+	var approval accesspolicy.StackDecision
+	var awaiting []string
+	for _, name := range names {
+		one := m
+		one.Model = name
+		in := h.modelPolicyInput(r, tenant, surfaceID, s, op, one)
+		dec := accesspolicy.EvaluateCompiledStack(ctx, compiled, in)
+		recordAccessPolicyAuditHits(ctx, accesspolicy.PlaneModel, dec.AuditHits, usage)
+		enforced += dec.Evaluated - len(auditMatchedCount(dec.Matched))
 		if dec.Decision == accesspolicy.DecisionRequireApproval {
-			telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "require_approval")
-			canonURI := modelCapabilityURI(tenant, surfaceID, modelID)
-			argsBytes := marshalModelApprovalArgs(surfaceID, modelID, op.ID, alias, m.RequestBody)
-			_, _, stepErr := h.resolveStepUpApproval(r.Context(), r, tenant, accesspolicy.PlaneModel, surfaceID, op.ID, canonURI, argsBytes, dec, usage)
-			if stepErr == nil {
-				telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "allow")
-				return nil
+			awaiting = append(awaiting, in.Model.ID)
+			approval = joinApprovals(approval, dec)
+			continue
+		}
+		if !dec.Allowed {
+			refused := in.Model.ID
+			if refused == "" {
+				refused = surfaceID
 			}
-			return stepErr
-		}
-		outcome := "deny"
-		if dec.Class == accesspolicy.ClassEvalError {
-			outcome = "error"
-		}
-		telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeEnforce, outcome)
-		if dec.Class == accesspolicy.ClassEvalError {
-			usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, "access_policy_unavailable")
-			msg := "access policy evaluation unavailable"
-			if dec.Reason == accesspolicy.ReasonGroupsUnknown {
-				msg = "verified group membership is required to evaluate access policy"
+			refusal := h.handleAccessPolicyFailure(ctx, tenant, accesspolicy.PlaneModel, refused, "model access denied by access policy", dec, usage)
+			if len(names) > 1 {
+				refusal.Message = fmt.Sprintf("model %q: %s", in.Model.ID, refusal.Message)
 			}
-			return &execution.StatusError{
-				Status:  http.StatusServiceUnavailable,
-				Code:    "ACCESS_POLICY_UNAVAILABLE",
-				Message: msg,
-			}
-		}
-		usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, "access_policy_denied")
-		resID := modelID
-		if resID == "" {
-			resID = surfaceID
-		}
-		reason := "access_policy_denied"
-		if dec.RuleID != "" {
-			reason = "rule:" + dec.RuleID
-		}
-		emitPolicyDenialAlert(h.alertSink(), tenant, accesspolicy.PlaneModel, resID, reason)
-		msg := dec.Message
-		if msg == "" {
-			msg = "model access denied by access policy"
-		}
-		return &execution.StatusError{
-			Status:  http.StatusForbidden,
-			Code:    "ACCESS_POLICY_DENIED",
-			Message: msg,
+			return refusal
 		}
 	}
-	if enforceEvaluated > 0 {
-		telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "allow")
+	if len(awaiting) > 0 {
+		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "require_approval")
+		canonURI := modelCapabilityURI(tenant, surfaceID, awaiting[0])
+		if len(awaiting) > 1 {
+			canonURI = modelCapabilityURI(tenant, surfaceID, "")
+			named := awaiting[0]
+			for i, model := range awaiting[1:] {
+				if len(named)+len(model) > 512 {
+					named += fmt.Sprintf(" and %d more", len(awaiting)-1-i)
+					break
+				}
+				named += ", " + model
+			}
+			approval.Message = fmt.Sprintf("models %s: %s", named, cmp.Or(approval.Message, "operation requires step-up approval"))
+		}
+		argsBytes := marshalModelApprovalArgs(surfaceID, strings.Join(awaiting, ","), op.ID, accessPointModelAliasFrom(ctx), m.RequestBody)
+		if _, _, refusal := h.resolveStepUpApproval(ctx, r, tenant, accesspolicy.PlaneModel, surfaceID, op.ID, canonURI, argsBytes, approval, usage); refusal != nil {
+			return refusal
+		}
+	}
+	if enforced > 0 {
+		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "allow")
 	}
 	return nil
+}
+
+// joinApprovals adds what one more model of a request requires to the approval
+// that the request asks for. It asks for one: a grant is spent on its first
+// use, so a caller could never present one for each model.
+func joinApprovals(joined, dec accesspolicy.StackDecision) accesspolicy.StackDecision {
+	if len(joined.ApprovalRequirements) == 0 {
+		return dec
+	}
+	for _, need := range dec.ApprovalRequirements {
+		if !slices.ContainsFunc(joined.ApprovalRequirements, func(have accesspolicy.ApprovalRequirement) bool {
+			return have.PolicyID == need.PolicyID && have.RuleID == need.RuleID
+		}) {
+			joined.ApprovalRequirements = append(joined.ApprovalRequirements, need)
+		}
+	}
+	joined.Approval = accesspolicy.CombineApprovalSpecs(joined.ApprovalRequirements)
+	return joined
 }
 
 func auditMatchedCount(decisions []accesspolicy.Decision) []accesspolicy.Decision {

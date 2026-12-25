@@ -329,7 +329,7 @@ A granted scope that ends in `:*` matches every required scope that begins with 
 | 400 | `UNSUPPORTED_CLIENT_OPERATION` (AIPlex JSON error) | The client path or method has no adapter on this surface, or the path is invalid |
 | 401 | `UNAUTHENTICATED` (AIPlex JSON error) | No verified identity outside development mode |
 | 403 | `FORBIDDEN` (router) | Non-GET method by a caller without `admin` or `deployer` |
-| 403 | `operation denied` (plain text) | The native gateway denied the operation for the caller's scopes |
+| 403 | `missing grant(s): …` (plain text) | The caller lacks scopes that the operation or one of its models needs. The answer names them |
 | 404 | `NOT_FOUND` (AIPlex JSON error) | The surface does not exist in the tenant |
 | 500 | `RESOURCE_ERROR` (AIPlex JSON error) | Resource store unavailable |
 

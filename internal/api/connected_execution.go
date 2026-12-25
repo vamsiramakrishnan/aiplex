@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -172,20 +173,30 @@ func (h *ConnectedHandler) nativeModelOptions(
 	return opts, true
 }
 
-func (h *ConnectedHandler) missingModelGrants(r *http.Request, id string, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) ([]string, error) {
-	// Every required grant is checked (not just the first) so a refusal
-	// through an access point can name all that are missing.
+// requiredModelGrants are the scopes of a model call: its operation, its agent
+// and every model that it runs on.
+func requiredModelGrants(id string, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) ([]string, error) {
 	required := []string{"llm:surface:" + id + ":" + op.ID}
 	if m.Agent != "" {
 		required = append(required, "llm:agent:"+m.Agent)
 	}
-	if m.Model != "" {
-		model, e := s.ModelID(m.Model)
+	for _, name := range m.NamedModels() {
+		model, e := s.ModelID(name)
 		if e != nil {
 			return nil, e
 		}
 		required = append(required, "llm:model:"+model)
 	}
+	return required, nil
+}
+
+func (h *ConnectedHandler) missingModelGrants(r *http.Request, id string, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) ([]string, error) {
+	required, e := requiredModelGrants(id, s, op, m)
+	if e != nil {
+		return nil, e
+	}
+	// Every required grant is checked (not just the first) so a refusal can
+	// name all that are missing.
 	var missing []string
 	for _, scope := range required {
 		if h.authorize(r, scope) != nil {
@@ -222,7 +233,7 @@ func (h *ConnectedHandler) authorizeNativeModel(
 		}
 		call.missingGrant = missingGrantMessage(principal, missing)
 	}
-	return fmt.Errorf("action grant required")
+	return &execution.StatusError{Status: http.StatusForbidden, Code: "ACTION_DENIED", Message: "missing grant(s): " + strings.Join(missing, ", ")}
 }
 
 func (h *ConnectedHandler) dispatchNativeModel(
@@ -599,29 +610,49 @@ func ownershipID(o modelapi.Owner, r modelapi.Resource) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ownedResource is the stored record. Models are those that the lines of a
+// batch input file name; a file that 2.2.0 bound has none.
+type ownedResource struct {
+	modelapi.Owner
+	Models []string `json:"models,omitempty"`
+}
+
 func (s resourceOwnership) Bind(ctx context.Context, o modelapi.Owner, r modelapi.Resource) error {
+	return s.BindFile(ctx, o, r, nil)
+}
+
+func (s resourceOwnership) Check(ctx context.Context, o modelapi.Owner, r modelapi.Resource) error {
+	_, e := s.FileModels(ctx, o, r)
+	return e
+}
+
+func (s resourceOwnership) BindFile(ctx context.Context, o modelapi.Owner, r modelapi.Resource, models []string) error {
 	id := ownershipID(modelapi.Owner{TenantID: o.TenantID, PrincipalID: o.PrincipalID, SurfaceID: o.SurfaceID + "@" + s.namespace}, r)
-	payload, _ := json.Marshal(o)
+	payload, _ := json.Marshal(ownedResource{o, models})
 	_, e := s.store.Put(ctx, resources.Record{TenantID: o.TenantID, Kind: "model-resource-owner", ID: id, Spec: payload}, 0)
-	if errors.Is(e, resources.ErrConflict) {
-		return s.Check(ctx, o, r)
+	if !errors.Is(e, resources.ErrConflict) {
+		return e
+	}
+	bound, e := s.FileModels(ctx, o, r)
+	if e == nil && !slices.Equal(bound, models) {
+		return fmt.Errorf("the file is already bound with other models")
 	}
 	return e
 }
 
-func (s resourceOwnership) Check(ctx context.Context, o modelapi.Owner, r modelapi.Resource) error {
+func (s resourceOwnership) FileModels(ctx context.Context, o modelapi.Owner, r modelapi.Resource) ([]string, error) {
 	rec, e := s.store.Get(ctx, o.TenantID, "model-resource-owner", ownershipID(modelapi.Owner{TenantID: o.TenantID, PrincipalID: o.PrincipalID, SurfaceID: o.SurfaceID + "@" + s.namespace}, r))
 	if e != nil {
-		return e
+		return nil, e
 	}
-	var owner modelapi.Owner
-	if e = json.Unmarshal(rec.Spec, &owner); e != nil {
-		return e
+	var owned ownedResource
+	if e = json.Unmarshal(rec.Spec, &owned); e != nil {
+		return nil, e
 	}
-	if owner != o {
-		return fmt.Errorf("resource owner mismatch")
+	if owned.Owner != o {
+		return nil, fmt.Errorf("resource owner mismatch")
 	}
-	return nil
+	return owned.Models, nil
 }
 
 // copyNativeStream sends the head with the first byte: until then a call that breaks

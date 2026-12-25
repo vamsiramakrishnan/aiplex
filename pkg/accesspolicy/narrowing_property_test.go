@@ -64,7 +64,7 @@ func genInput(t *rapid.T) EvalInput {
 			Roles:       []string{rapid.SampledFrom(propRoles).Draw(t, "in.role")},
 		},
 		AccessPoint: AccessPoint{ID: "ap-a"},
-		Request:     RequestFacts{Operation: rapid.SampledFrom([]string{"read", "write"}).Draw(t, "in.op")},
+		Request:     RequestFacts{Operation: rapid.SampledFrom([]string{"read", "write", BatchFileUpload}).Draw(t, "in.op")},
 	}
 	if rapid.Bool().Draw(t, "in.args") {
 		in.Args = []byte(fmt.Sprintf(`{"command":%q}`, rapid.SampledFrom([]string{"ls", "rm"}).Draw(t, "in.command")))

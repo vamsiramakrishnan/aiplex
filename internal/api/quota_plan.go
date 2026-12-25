@@ -219,8 +219,13 @@ func (h *QuotaHost) planBudgets(ctx context.Context, r *http.Request, p *quotaPl
 		project = p.accessPoint.Project
 	}
 	facts := budgetFactsWithModel(p.demand.Principal, p.demand.Actor, GetWIFIdentity(r.Context()), target, project, in.Model)
+	if len(in.Models) == 1 {
+		facts.Model = in.Models[0]
+	} else {
+		facts.Models = in.Models
+	}
 	if in.Plane == budgets.PlaneModels {
-		facts.CanonicalModel, facts.ModelProvider = in.Model, target.Provider
+		facts.CanonicalModel, facts.ModelProvider = facts.Model, target.Provider
 	}
 	var err error
 	if p.budgets, err = h.resolveBudgets(ctx, in.Context.TenantID, p.tenant, facts, in.Plane, in.DeploymentAction); err != nil {

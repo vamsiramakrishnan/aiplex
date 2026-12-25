@@ -43,6 +43,8 @@ callers.
    them now.
 8. If you send all traffic with one service identity, check that
    [three quarters of the slots](#load-shedding-and-request-bodies) of a replica are enough.
+9. If callers run batches on a model that a token or cost budget selects, give the create a
+   [`batch-usage` binding](#model-batches-and-stored-responses).
 
 **While both versions run**, do not
 
@@ -64,6 +66,8 @@ callers.
    save the [webhooks](#alert-webhooks) again that 2.2.0 had switched off.
 4. Let users repeat the [sign-outs](#delegated-oauth-sessions) that answered `502` in the
    meantime.
+5. Tell callers to [upload input files again](#model-batches-and-stored-responses) that they
+   have not used in a batch yet.
 
 **Before a rollback**
 
@@ -377,6 +381,37 @@ left no trace: repeat it. While a replica cannot read the first secret, calls ge
 - A member of `params` that is `id` in other letter case is refused with `400` on every
   route. 2.2.0 passed it on.
 
+### Model batches and stored responses
+
+**Models of a batch**
+
+- A batch and an uploaded input file need the
+  [rights to each of their models](model-batches.md#models-of-a-batch). What 2.2.0 accepted
+  can now get `403 ACTION_DENIED` or `403 ACCESS_POLICY_DENIED`. A 2.2.0 replica still takes
+  every model until the rollout is over, and again after a rollback.
+- If a model needs an approval, the create of the batch asks for it, once for all of its
+  models. The upload of an input file asks only for rules that look at the operation, or that
+  select no model.
+- An OpenAI input file that was uploaded before the upgrade, or through a 2.2.0 replica, has
+  no known models. The batch create answers `400` with `the models of this input file are
+  unknown`. Upload the file again.
+- An input file is refused with `400` if a line is no JSON object whose `body` is an object
+  with a `model`, also for `/v1/moderations` and `/v1/images/generations`, where the provider
+  has a default. So is a file with a byte order mark, with member names that differ at most in
+  letter case, with a line that is longer than a direct request may be (8 MiB, or
+  `AIPLEX_MAX_MODEL_BODY_BYTES`), or with more than 100,000 requests.
+- If the temporary file of an upload cannot be made, written or read back, every multipart
+  upload gets `503 UPLOAD_UNAVAILABLE` instead of `403 FORBIDDEN` or `400`.
+- A Vertex AI batch job needs `model` itself. With only `baseModel` or `agent` it gets `403`.
+- A budget that selects a model now also counts OpenAI batches and Anthropic batches on
+  several models when they run on it. Without a
+  [`batch-usage` binding](model-batches.md#admission-at-create) a token budget refuses the
+  create with `403 QUOTA_BUDGET_UNSUPPORTED_OPERATION`. For a cost budget the price of such a
+  create is [unknown](budgets.md#cost-and-unknown-prices), unless the price book prices the
+  request itself.
+- A caller who lacks a grant on a model surface gets `403` with `missing grant(s):` and the
+  scopes instead of `operation denied`. The code is still `ACTION_DENIED`.
+
 ### Requests with text that cannot be stored
 
 A path or query that does not decode to UTF-8 without NUL is refused with
@@ -595,7 +630,7 @@ For programs that import packages of this repository:
 
 | Package | Change |
 | --- | --- |
-| `pkg/modelapi` | `Options.ObserveStreamReadError` is removed. `Options.OnUpstreamFailure` reports every call without a complete answer, and `Options.AbortResponse` breaks the connection to the caller. Without `AbortResponse` the gateway panics with `http.ErrAbortHandler`, so a middleware that recovers has to pass this value on. A program that sends one call to several gateways sets `Options.SentBefore` when an earlier attempt may have reached a provider, so that the answer does not call a repeat safe. |
+| `pkg/modelapi` | `Options.ObserveStreamReadError` is removed. `Options.OnUpstreamFailure` reports every call without a complete answer, and `Options.AbortResponse` breaks the connection to the caller. Without `AbortResponse` the gateway panics with `http.ErrAbortHandler`, so a middleware that recovers has to pass this value on. A program that sends one call to several gateways sets `Options.SentBefore` when an earlier attempt may have reached a provider, so that the answer does not call a repeat safe. With `openai.v1.files-create` or `openai.v1.batches-create`, `Options.Ownership` must also implement `BatchFiles`, which keeps the models of an input file with its owner. `Metadata.NamedModels` returns every model of a request; `Metadata.Model` is empty for a batch on several. |
 | `pkg/execution` | `TraceDispatch` replaces `ConnectionTrace`. |
 | `pkg/accounting` | `Finish` of a complete answer without usage, or whose usage lacks a metered counter, returns an error that also matches `execution.ErrUsageUnresolved`. The attempt is recorded as unknown then, and the answer may be delivered. |
 | `pkg/alerts` | `Dispatcher.Close` sends what is queued instead of dropping it, and waits until that has ended. `Dispatcher.Shutdown` takes a context that limits the wait. |
@@ -604,6 +639,8 @@ For programs that import packages of this repository:
 | `pkg/trust` | `Policy` has no `QuarantineConsecutiveErrors` and no `QuarantinePolicyDenials`: errors and refusals quarantine nothing. `QuarantineRecord.Holds` tells whether a stored record locks its version. `Service.ClearQuarantine` with an empty digest needs the digests of all versions as further parameters and stores the decision for each of them. Without them it returns `ErrInvalid`. It returns `ErrQuarantineChanged`, with the new reason, if another decision about the quarantine was stored meanwhile. |
 | `pkg/a2aprotocol` | `ResourceTaskStore` keeps the owner of a task for good. An owner belongs to a task ID at one agent, which is the same `ConnectionID` or the same `Endpoint`, a new field of `TaskOwner`. `VerifyOwner` takes a `TaskOwner` and returns only an error. `MemoryTaskStore`, `TaskOwnershipStore`, `CleanupExpired`, `WithTaskTTL`, `WithMaxTasks`, `DefaultTaskTTL`, `DefaultMaxTasks`, `ErrTaskExpired` and `ErrTaskStoreFull` are removed. A `ResourceTaskStore` over `resources.NewMemoryStore()` replaces the store in memory. |
 | `pkg/cloudagents` | An A2A agent serves any caller who knows the ID of a task. `Action` tells an `Authorizer` that ID as `TaskID`, and with `Dispatch` that the call goes to the agent next. |
+| `pkg/accesspolicy` | `BatchFileUpload` names the operation `openai.v1.files-create`. An approval rule that selects models and does not look at the operation lets it pass, because the batch that is made of the file asks. |
+| `pkg/budgets` | `Facts.Models` holds the models of a batch on several; `Facts.Model` is empty then. |
 | `sdk/aiplex` | `AlertEventCatalog` is now an alias of `alerts.Catalog`. |
 
 ## Upgrade from 2.1.0

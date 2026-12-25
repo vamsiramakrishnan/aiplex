@@ -3,8 +3,13 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"mime/multipart"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,6 +79,78 @@ func TestAdmittedNoRoleCallerNeedsModelGrants(t *testing.T) {
 	}
 	notContains(t, strings.ToLower(r.Body), "admits you", "not-admitted caller told about grants")
 	notContains(t, r.Body, "user-scopes", "not-admitted caller told about grants")
+}
+
+// The models of a batch file are checked at the upload and again at the create,
+// which another replica may serve.
+func TestBatchFileNeedsTheRightsForEveryModel(t *testing.T) {
+	var objects atomic.Int64
+	provider, origin, err := devstack.Listen(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"id":"object-%d","status":"validating"}`, objects.Add(1))
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = provider.Close() })
+	e := start(t, withProviderSecrets, func(o *devstack.Options) { o.ExtraOrigins = append(o.ExtraOrigins, origin) })
+	e.mustCLI("llm", "surfaces", "create", "batches", "--provider", "openai", "--models", "small,big",
+		"--operations", "openai.v1.files-create,openai.v1.batches-create", "--origin", origin, "--secret-ref", "openai-key")
+	bob, err := e.stack.Issuer.Mint(map[string]any{"sub": "bob"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := func(models string) {
+		e.mustCLI("agents", "user-scopes", "set", auth.CanonicalPrincipalID(e.stack.IssuerURL, devstack.DevPoolID, "bob"), "--scopes", "llm:surface:batches:*,"+models)
+	}
+	post := func(operation, contentType, body string) httpResp {
+		return e.do("POST", "/api/v1/llm/native/batches/v1/"+operation, body, "Authorization", "Bearer "+bob, "Content-Type", contentType)
+	}
+	upload := func(models ...string) httpResp {
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		_ = form.WriteField("purpose", "batch")
+		file, _ := form.CreateFormFile("file", "in.jsonl")
+		for i, model := range models {
+			_, _ = fmt.Fprintf(file, `{"custom_id":"r%d","method":"POST","url":"/v1/chat/completions","body":{"model":%q,"messages":[]}}`+"\n", i, model)
+		}
+		_ = form.Close()
+		return post("files", form.FormDataContentType(), body.String())
+	}
+	create := func(file any) httpResp {
+		return post("batches", "application/json", fmt.Sprintf(`{"input_file_id":%q,"endpoint":"/v1/chat/completions","completion_window":"24h"}`, file))
+	}
+	expect := func(what string, r httpResp, status int, text string) httpResp {
+		t.Helper()
+		if r.Status != status || !strings.Contains(r.Body, text) {
+			t.Errorf("%s: %d %s", what, r.Status, r.Body)
+		}
+		return r
+	}
+
+	grant("llm:model:small,llm:model:big")
+	both := expect("upload for two models", upload("small", "big"), 200, "object-").JSON(t)["id"]
+	expect("batch for two models", create(both), 200, "object-")
+
+	grant("llm:model:small")
+	expect("batch after a grant is withdrawn", create(both), 403, "llm:model:big")
+	expect("upload without the grant", upload("small", "big"), 403, "llm:model:big")
+
+	grant("llm:model:small,llm:model:big")
+	e.mustCLI("policies", "apply", "small-only", "-f", writeFile(t, "policy.yaml", `id: small-only
+mode: enforce
+scope: {kind: tenant}
+planes: [model]
+default_effect: deny
+rules:
+  - {id: small, effect: allow, subjects: {any: true}, targets: {models: [small]}}
+`))
+	expect("batch after the policy", create(both), 403, `"big"`)
+	small := expect("upload for the allowed model", upload("small"), 200, "object-").JSON(t)["id"]
+	expect("batch for the allowed model", create(small), 200, "object-")
+	if n := objects.Load(); n != 4 {
+		t.Errorf("the provider got %d requests, want 4", n)
+	}
 }
 
 // `aiplex llm costs` reads the usage ledger: a priced model call shows its

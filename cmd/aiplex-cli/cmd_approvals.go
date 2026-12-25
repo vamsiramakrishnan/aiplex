@@ -188,6 +188,9 @@ func renderApprovalDetail(out io.Writer, a *aiplex.ApprovalRequest) {
 	_, _ = fmt.Fprintf(out, "Args Digest:    %s\n", spDash(a.ArgsDigest))
 	_, _ = fmt.Fprintf(out, "Access Point:   %s\n", spDash(a.AccessPointID))
 	_, _ = fmt.Fprintf(out, "Policy / Rule:  %s / %s\n", spDash(a.PolicyID), spDash(a.RuleID))
+	if a.Justification != "" {
+		_, _ = fmt.Fprintf(out, "Justification:  %s\n", a.Justification)
+	}
 	_, _ = fmt.Fprintf(out, "Uses:           %d / %d\n", a.UseCount, a.MaxUses)
 	_, _ = fmt.Fprintf(out, "Grant TTL:      %ds\n", a.GrantTTLSeconds)
 	_, _ = fmt.Fprintf(out, "Expires At:     %s\n", runsTime(a.ExpiresAt))

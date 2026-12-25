@@ -135,10 +135,11 @@ var (
 )
 
 type compiledRule struct {
-	rule     Rule
-	planes   map[string]struct{}
-	whenProg cel.Program
-	usesArgs bool
+	rule      Rule
+	planes    map[string]struct{}
+	whenProg  cel.Program
+	usesArgs  bool
+	modelOnly bool
 }
 
 // CompiledPolicy is a validated and precompiled access policy ready for fast concurrent evaluation.
@@ -190,6 +191,7 @@ func CompilePolicy(p Policy) (*CompiledPolicy, error) {
 			rule:   r,
 			planes: sliceToSet(r.Planes),
 		}
+		var when *celast.AST
 		if r.When != "" {
 			if env == nil {
 				var err error
@@ -205,7 +207,8 @@ func CompilePolicy(p Policy) (*CompiledPolicy, error) {
 			if compiledAST.OutputType() != cel.BoolType {
 				return nil, fmt.Errorf("%w: rule %q: expression must evaluate to bool, got %s", ErrInvalidExpression, r.ID, compiledAST.OutputType())
 			}
-			usesArgs, err := inspectAST(compiledAST.NativeRep().Expr())
+			when = compiledAST.NativeRep()
+			usesArgs, err := inspectAST(when.Expr())
 			if err != nil {
 				return nil, fmt.Errorf("%w: rule %q: %v", ErrInvalidExpression, r.ID, err)
 			}
@@ -220,6 +223,7 @@ func CompilePolicy(p Policy) (*CompiledPolicy, error) {
 			cr.whenProg = prog
 			cr.usesArgs = usesArgs
 		}
+		cr.modelOnly = modelOnly(r.Targets, when)
 		compiledRules = append(compiledRules, cr)
 	}
 	return &CompiledPolicy{
@@ -309,6 +313,31 @@ func inspectAST(root celast.Expr) (bool, error) {
 		return false, err
 	}
 	return usesArgs, nil
+}
+
+// modelOnly reports whether a rule selects models and does not look at the operation, so
+// that it says the same of everything that is done with a model.
+func modelOnly(targets TargetSpec, when *celast.AST) bool {
+	if len(targets.Operations) > 0 {
+		return false
+	}
+	model := len(targets.Models)+len(targets.NativeModels)+len(targets.ModelLabels) > 0
+	if when == nil {
+		return model
+	}
+	for _, ident := range celast.MatchDescendants(celast.NavigateAST(when), celast.KindMatcher(celast.IdentKind)) {
+		fact := strings.TrimPrefix(ident.AsIdent(), ".") // ".request" where a loop variable is called request
+		if parent, ok := ident.Parent(); ok && fact == "model" && parent.Kind() == celast.SelectKind {
+			fact = "model." + parent.AsSelect().FieldName()
+		}
+		switch fact {
+		case "model.id", "model.alias", "model.native_model", "model.labels":
+			model = true
+		case "model.operation", "model", "request":
+			return false
+		}
+	}
+	return model
 }
 
 func selectsRoot(e celast.Expr, name string) bool {
@@ -441,7 +470,7 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 			}
 		}
 
-		missingOp := len(r.Targets.Operations) > 0 && firstNonEmpty(in.Model.Operation, in.Request.Operation, in.Memory.Operation) == ""
+		missingOp := len(r.Targets.Operations) > 0 && in.operation() == ""
 		missingArgs := cr.usesArgs && len(in.Args) == 0
 		undecidableInDiscovery := discoveryMode && (missingOp || missingArgs)
 
@@ -552,7 +581,9 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 			d.Message = r.Message
 			return d
 		}
-		if r.Effect == EffectRequireApproval {
+		// On the agent plane the caller names the operation, and no batch follows.
+		leftToBatch := cr.modelOnly && in.Plane == PlaneModel && in.operation() == BatchFileUpload
+		if r.Effect == EffectRequireApproval && !leftToBatch {
 			requireApprovals = append(requireApprovals, cr)
 			continue
 		}
@@ -764,8 +795,7 @@ func matchTargetSpec(in EvalInput, t TargetSpec, ignoreOperations bool) bool {
 		}
 	}
 	if len(t.Operations) > 0 && !ignoreOperations {
-		op := firstNonEmpty(in.Model.Operation, in.Request.Operation, in.Memory.Operation)
-		if op == "" || !matchAnyPattern(t.Operations, op) {
+		if op := in.operation(); op == "" || !matchAnyPattern(t.Operations, op) {
 			return false
 		}
 	}

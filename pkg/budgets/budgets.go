@@ -1378,8 +1378,9 @@ type Facts struct {
 	Provider       string
 	SurfaceID      string // verified model-surface id
 	Model          string
-	CanonicalModel string // server-resolved model on a verified surface
-	ModelProvider  string // provider of the server-resolved model
+	Models         []string // those of a batch on several, which has no Model; one match counts it
+	CanonicalModel string   // server-resolved model on a verified surface
+	ModelProvider  string   // provider of the server-resolved model
 }
 
 // Match is one budget a request draws from and why.
@@ -1488,7 +1489,7 @@ func (b Budget) Reasons(f Facts) []string {
 			// will require the missing dimension before reserving a draw.
 			return append(out, "model_unresolved")
 		}
-		reason, ok := b.matchModelReason(model)
+		reason, ok := b.matchModelReason(append([]string{model}, f.Models...))
 		if !ok {
 			return nil
 		}
@@ -1537,15 +1538,14 @@ func containsGroupRef(list []quotaplex.GroupRef, target quotaplex.GroupRef) bool
 	return false
 }
 
-func (b Budget) matchModelReason(model string) (string, bool) {
-	if model == "" {
-		return "", false
-	}
-	if hasString(b.Members.Models, model) {
-		return "model:" + model, true
-	}
-	if prefix := longestMatchingPrefix(b.Members.ModelPrefixes, model); prefix != "" {
-		return "model_prefix:" + prefix, true
+func (b Budget) matchModelReason(models []string) (string, bool) {
+	for _, model := range models {
+		if hasString(b.Members.Models, model) {
+			return "model:" + model, true
+		}
+		if prefix := longestMatchingPrefix(b.Members.ModelPrefixes, model); prefix != "" {
+			return "model_prefix:" + prefix, true
+		}
 	}
 	return "", false
 }

@@ -22,10 +22,52 @@ observation level for each provider.
 
 OpenAI batches need an input file that the caller uploaded. Only the `batch` purpose is
 accepted for file creation. Output and error files are readable only for a batch that the
-caller owns. Anthropic requests must name models on the surface's allowlist.
+caller owns.
 
 Vertex AI batch prediction is not settled through the gateway. Its output is written to
 Cloud Storage or BigQuery, which the gateway does not read. See [limits](#limits).
+
+## Models of a batch
+
+A batch needs the caller's rights to every model that it runs on. The surface must serve
+each of them, the caller must hold the [grant](access-points.md#admission-is-not-a-grant) for
+each, and the [access policies](access-policies.md) must allow each. One refused model refuses
+the whole batch.
+
+Grants and policies do not see which operation a request in a batch uses. Whoever may create
+batches can run `/v1/chat/completions` or `/v1/images/generations` there without the grant for
+the direct call, also where a rule with `targets.operations` denies that call. Give the batch
+operations only to callers who may use their models with every operation.
+
+- **Anthropic** requests stand in the body of the create, and each names its model.
+- **Gemini** names the model in the path, **Vertex AI** (`batch.create`) in the `model` of the
+  job, which the body must have. AIPlex checks the rights to this model and does not read inputs
+  that the request only refers to: a Gemini file (`inputConfig.fileName`), Cloud Storage or
+  BigQuery. A Vertex AI job runs on its `model`. Google does not say what happens to a request in
+  a Gemini file that names another model. Only somebody with a key of the provider can place such
+  a file, because no operation of a `gemini-developer` surface uploads files.
+- **OpenAI** requests stand in the input file, which is checked at the upload. Every line must be
+  a JSON object without a byte order mark or member names that differ at most in letter case, and
+  its `body` an object with a `model`, also where the provider has a default. A refusal names the
+  line. A line can have 8 MiB, like the body of a direct request (`AIPLEX_MAX_MODEL_BODY_BYTES`),
+  and a file 32 MiB and 100,000 requests. `limits.max_body_bytes` of the surface replaces both
+  sizes, so it must hold the whole upload, not only the longest line. AIPlex keeps the names of
+  the models, not the file. The create checks them again, because grants and policies can change
+  in between. If it answers `400` with `the models of this input file are unknown`, version 2.2.0
+  or earlier took the upload: send the file again.
+
+When access policies require an approval for several of the models, the batch needs one
+approval, and its approver must satisfy all of those rules. The upload of an input file runs no
+model, so a rule that selects models asks at the create. A rule that also looks at the operation
+(`targets.operations`, or `model.operation` or `request` in `when`) or that selects no model asks
+wherever it matches, also at the upload. The approval of an upload is for the models that need it,
+not for the content of the file.
+
+A [budget](budgets.md#members) that selects models counts the whole batch when it selects one
+of them, but not the upload of the input file. A token budget needs a
+[`batch-usage` binding](#admission-at-create) and otherwise refuses the create with
+`403 QUOTA_BUDGET_UNSUPPORTED_OPERATION`. For a cost budget without this binding see
+[cost and unknown prices](budgets.md#cost-and-unknown-prices).
 
 ## Admission at create
 

@@ -326,6 +326,21 @@ CONTRACTS = {
             "TestHookPolicyDryRunNeverRecords", "TestRoutedModelRunsRequestHooksOnce",
         ),
     },
+    "batch.models": {
+        "pkg/modelapi": (
+            "TestEveryModelOfABatchIsAuthorized", "TestBatchFileNamesItsModels", "TestBatchUploadHasOneFile",
+            "TestBatchAsksAgainForTheModelsOfItsFile", "TestVertexBatchJobNeedsItsModel",
+            "TestBatchLinesAreSearchedOnce", "TestBatchFileCheckIsInterrupted",
+            "TestUploadNeedsItsTemporaryFile",
+        ),
+        "pkg/accesspolicy": ("TestNoApprovalOfABatchFileIsLost",),
+        "internal/api": (
+            "TestBatchNeedsTheRightsForEachOfItsModels", "TestBatchOfAFileAsksForItsModelsAgain",
+            "TestBatchNeedsOneApprovalForItsModels", "TestApprovalNamesTheModelsOfABatch",
+            "TestUploadLeavesTheApprovalOfItsModelsToTheBatch", "TestApprovalOfAnUploadIsForItsModels",
+        ),
+        "cmd/aiplex-cli": ("TestApprovalDetailShowsTheJustification",),
+    },
     "agent.delegation": {
         "pkg/a2aprotocol": (
             "TestValidateTaskStreamBoundsAndTermination", "TestBuildAccessPointCardDeterministicAndClean",

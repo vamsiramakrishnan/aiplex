@@ -234,6 +234,12 @@ CASES = (
         "if a.TaskID != \"\" {",
         "TestTaskBelongsToItsFirstCallerOnEveryWay", "of alice's task",
     ),
+    Mutation(
+        "hide-models-of-a-batch", "pkg/modelapi/gateway.go",
+        "return m.Models\n",
+        "return nil\n",
+        "TestBatchAsksAgainForTheModelsOfItsFile", "a batch without the right to a model",
+    ),
 )
 
 

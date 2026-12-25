@@ -60,25 +60,28 @@ func TestTranscriptionDurationIsObservedAsMilliseconds(t *testing.T) {
 
 func TestTranscriptionModelAndUploadBoundsAreChecked(t *testing.T) {
 	calls := 0
-	g, _ := mediaGateway(t, []string{"openai.v1.audio-transcriptions"}, []string{"fixture-asr"}, func(w http.ResponseWriter, r *http.Request) { calls++ }, func(o *Options) { o.MaxUploadBytes = 1024 })
+	g, _ := mediaGateway(t, []string{"openai.v1.audio-transcriptions"}, []string{"fixture-asr"}, func(w http.ResponseWriter, r *http.Request) { calls++ }, func(o *Options) { o.MaxUploadBytes = 16 << 10 })
+	forbidden, _ := fixtureForm(map[string]string{"model": "other"})
+	unnamed, _ := fixtureForm(map[string]string{})
+	form, contentType := fixtureForm(map[string]string{"model": "fixture-asr", "response_format": "json"})
+	long := strings.Repeat("a line of a body over the limit\n", 1<<10)
 	for _, test := range []struct {
-		name   string
-		fields map[string]string
-		pad    int
-		want   int
+		name, body string
+		want       int
 	}{
-		{"model not allowed", map[string]string{"model": "other"}, 0, 403},
-		{"no model", map[string]string{}, 0, 403},
-		{"too large", map[string]string{"model": "fixture-asr"}, 4096, 413},
+		{"model not allowed", forbidden, 403},
+		{"no model", unnamed, 403},
+		{"too large before the first part", long + form, 413},
+		{"too large in the file", strings.Replace(form, "RIFF-synthetic-audio", long, 1), 413},
+		{"too large in a field", strings.Replace(form, "json", long, 1), 413},
+		{"too large after the last part", form + long, 413},
 	} {
-		body, contentType := fixtureForm(test.fields)
-		body = strings.Replace(body, "RIFF-synthetic-audio", strings.Repeat("A", test.pad+1), 1)
-		r := httptest.NewRequest("POST", "/v1/audio/transcriptions", strings.NewReader(body))
+		r := httptest.NewRequest("POST", "/v1/audio/transcriptions", strings.NewReader(test.body))
 		r.Header.Set("Content-Type", contentType)
 		w := httptest.NewRecorder()
 		g.ServeHTTP(w, r)
 		if w.Code != test.want {
-			t.Fatalf("%s: %d %s", test.name, w.Code, w.Body)
+			t.Errorf("%s: %d %s", test.name, w.Code, w.Body)
 		}
 	}
 	if calls != 0 {
