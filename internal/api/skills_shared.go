@@ -117,7 +117,7 @@ func (h *ConnectedHandler) skillTierLookup(tenant string) skillsplex.TierLookup 
 				prov = sk.Provenance
 			}
 		}
-		sum, err := evaluateTrustWithQuarantineAlert(ctx, h.Store, h.alertSink(), ts, trust.Target{
+		sum, err := ts.Evaluate(ctx, trust.Target{
 			TenantID:     tenant,
 			Plane:        usageledger.PlaneSkills,
 			ResourceID:   skillID,
@@ -148,7 +148,7 @@ func (h *ConnectedHandler) evaluateSkillTrust(ctx context.Context, tenant string
 		prov = sk.Provenance
 		skillID = sk.ID
 	}
-	return evaluateTrustWithQuarantineAlert(ctx, h.Store, h.alertSink(), ts, trust.Target{
+	return ts.Evaluate(ctx, trust.Target{
 		TenantID:     tenant,
 		Plane:        usageledger.PlaneSkills,
 		ResourceID:   skillID,

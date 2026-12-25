@@ -79,16 +79,14 @@ func TestClearQuarantinePropagatesErrors(t *testing.T) {
 func TestOnAutoQuarantineHookInvokedOnceOnTransition(t *testing.T) {
 	ctx := context.Background()
 	ledger := usageledger.NewMemoryStore()
+	judgements := usageledger.NewMemoryFeedbackStore(0)
 	rs := resources.NewMemoryStore()
 	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	digest := "sha256:" + strings.Repeat("b", 64)
 
-	pol := DefaultPolicy()
-	pol.QuarantineConsecutiveErrors = 3
-
 	for i := 0; i < 3; i++ {
-		if err := ledger.Append(ctx, usageledger.Record{
-			ID:             fmt.Sprintf("ul_err_%d", i),
+		record := usageledger.Record{
+			ID:             fmt.Sprintf("ul_%d", i),
 			TenantID:       "t1",
 			StartedAt:      base.Add(time.Duration(i) * time.Second),
 			FinishedAt:     base.Add(time.Duration(i)*time.Second + time.Millisecond),
@@ -97,11 +95,16 @@ func TestOnAutoQuarantineHookInvokedOnceOnTransition(t *testing.T) {
 			ResourceID:     "skill-flaky",
 			ResourceDigest: digest,
 			PrincipalID:    fmt.Sprintf("user-%d", i),
-			Status:         usageledger.StatusError,
-			ErrorClass:     "upstream_error",
+			Status:         usageledger.StatusOK,
 			Source:         usageledger.SourceManaged,
 			Requests:       1,
 			Cost:           usageledger.UnknownCost(),
+		}
+		if err := ledger.Append(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		if err := judgements.Append(ctx, usageledger.Feedback{
+			ID: fmt.Sprintf("fb_%d", i), TenantID: "t1", RecordID: record.ID, By: record.PrincipalID, CreatedAt: record.FinishedAt, Score: -1,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +113,7 @@ func TestOnAutoQuarantineHookInvokedOnceOnTransition(t *testing.T) {
 	var calls int
 	var gotTarget Target
 	var gotVerdict Verdict
-	svc := NewService(ledger, rs, WithPolicy(pol), WithOnAutoQuarantine(func(_ context.Context, target Target, verdict Verdict) {
+	svc := NewService(ledger, rs, WithFeedbackStore(judgements), WithOnAutoQuarantine(func(_ context.Context, target Target, verdict Verdict) {
 		calls++
 		gotTarget = target
 		gotVerdict = verdict
@@ -132,7 +135,7 @@ func TestOnAutoQuarantineHookInvokedOnceOnTransition(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("OnAutoQuarantine calls = %d, want 1", calls)
 	}
-	if gotTarget.ResourceID != "skill-flaky" || !gotVerdict.Summary.Quarantined || !strings.Contains(gotVerdict.Reason, "consecutive errors") {
+	if gotTarget.ResourceID != "skill-flaky" || !gotVerdict.Summary.Quarantined || !strings.Contains(gotVerdict.Reason, "3 negative feedback principals") {
 		t.Fatalf("unexpected hook args: target=%+v verdict=%+v", gotTarget, gotVerdict)
 	}
 

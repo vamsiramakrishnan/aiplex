@@ -25,7 +25,7 @@ can observe and the decisions that prevent it.
 | `connect` | Use a team route with an existing client and undo the change. | An edited config or a working tool connection is mistaken for a governed model or voice session. | `onboarding.context`, `onboarding.files`, `onboarding.team`, `voice.native`, `fleet.rollout` |
 | `identity` | Carry the verified tenant, person and actor through every handoff. | A suspended user, unverified group or different device inherits access. | `tenant.lifecycle`, `identity.federation`, `identity.membership`, `edge.enrollment`, `agent.delegation`, `request.ownership` |
 | `credentials` | Keep credentials on the server and retire them when their work ends. | An outage revives a revoked grant or each refresh leaves another billable copy. | `session.refresh`, `session.record`, `session.storage`, `session.recovery`, `tools.lifetime` |
-| `authorize` | Use only approved tools, models, skills, memory and agents. | A new protocol, delegated call or changed artifact bypasses review. | `policy.decision`, `policy.content`, `tools.discovery`, `tools.dispatch`, `tools.compose`, `catalog.publish`, `workspace.evidence`, `edge.forward` |
+| `authorize` | Use only approved tools, models, skills, memory and agents. | A new protocol, delegated call or changed artifact bypasses review. | `policy.decision`, `policy.content`, `tools.discovery`, `tools.dispatch`, `tools.compose`, `catalog.publish`, `trust.quarantine`, `workspace.evidence`, `edge.forward` |
 | `allocate` | Share capacity across workloads while preserving individual limits. | Concurrent admits overdraw a budget or a retried approval creates credit twice. | `budget.authority`, `budget.grant`, `budget.edit`, `budget.batch`, `budget.refusal`, `quota.capacity`, `rate.caller`, `task.verification`, `sandbox.release` |
 | `deliver` | Finish a managed request or report its last known state. | Failover repeats a side effect, loses a stream or bills for a denied attempt. | `routing.retry`, `routing.health`, `upstream.failure`, `stream.completion`, `stream.disconnect`, `voice.session` |
 | `settle` | Bound spend before dispatch and settle from durable evidence. | A timeout releases unproven exposure or an old worker charges a caller twice. | `spend.reserve`, `spend.settle`, `spend.estimate`, `spend.overrun`, `spend.renew`, `batch.settlement`, `recovery.settlement` |
@@ -415,6 +415,14 @@ Concurrent publishers cannot replace an immutable skill version. Validate
 agent dependency graphs before sharing. Evaluate tenant, visibility, version
 pins, delegation and trust on each use. Reported analytics cannot establish
 managed trust. Re-evaluate it after a digest change or quarantine.
+
+### `trust.quarantine` Let nobody lock an agent for the others
+
+Count against a version only what it failed itself. A refusal by AIPlex, a mistake
+of a caller and an error class that nobody has judged say nothing about it. One
+person cannot lower the tier of a version for the others. Only an operator or
+the judgement of several people quarantines it. The record says why, and an
+operator can end it for every kind that can be quarantined.
 
 ### `workspace.evidence` Distinguish stored facts from unverified reports
 

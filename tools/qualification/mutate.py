@@ -222,6 +222,12 @@ CASES = (
         "program.Catalog != result.Catalog", "result.Catalog == \"\"",
         "TestCatalogConsistency", "stale view reached dispatch",
     ),
+    Mutation(
+        "lock-agent-for-refusals", "pkg/trust/tally.go",
+        "failed := r.Status == usageledger.StatusError && ResourceFailure(r.ErrorClass)",
+        "failed := r.Status != usageledger.StatusOK",
+        "TestOnlyFailuresOfAnAgentCountAgainstIt", "before {", "internal/api",
+    ),
 )
 
 

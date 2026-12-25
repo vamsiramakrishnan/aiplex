@@ -169,8 +169,8 @@ func TestAdversary_AuthorSelfUsesPadDeduplicatedUsesAndWilsonToTrusted(t *testin
 	}
 }
 
-// Repro 4: Callers whose requests were DENIED (StatusDenied — never executed the skill!)
-// can submit -1.0 feedback on their denied ledger records to auto-quarantine a legitimate skill.
+// Repro 4: negative feedback on calls that were denied, and so never used the skill, does
+// not quarantine it.
 func TestAdversary_DeniedCallersPostNegativeFeedbackToQuarantineNeverUsedSkill(t *testing.T) {
 	ctx := context.Background()
 	ledger := usageledger.NewMemoryStore()

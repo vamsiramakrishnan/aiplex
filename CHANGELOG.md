@@ -159,6 +159,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A panic is logged with the request ID and its stack, and nothing is appended to an answer that had begun.
 - A WebSocket close reason is never cut in the middle of a character.
 - Calls that find the credential of a tool server or the token of `aiplex auth token-proxy` expired at the same moment ask for a new one once. A call that looked just before the new one was stored asked again.
+- Five failed calls in a row, also those of one caller, locked an agent, an agent connection or a skill for the whole tenant, and so did the refusal of five callers by a policy. The lock stayed when the agent worked again. [Only an operator, or the negative feedback of three people](docs/a2a-skills-audit.md#how-trust-is-earned-and-lost), does that now, and only failures of the agent itself count against its trust.
 
 **Limits, load shedding and the audit log**
 

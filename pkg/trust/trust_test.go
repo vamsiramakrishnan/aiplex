@@ -327,25 +327,31 @@ func TestAutoQuarantineOperatorClearAttestationAndEndToEndSkillsPolicy(t *testin
 		t.Fatalf("expected Bob GetBundle to succeed once verified: %v", err)
 	}
 
-	// Trigger AUTO-QUARANTINE via 5 consecutive managed errors -> overrides attestation!
-	for i := 0; i < 5; i++ {
+	// Three people who used the skill judge it negatively -> AUTO-QUARANTINE overrides attestation!
+	judgeNegatively := func(who string) {
 		curTime = curTime.Add(time.Second)
 		_ = ledger.Append(ctx, usageledger.Record{
-			ID:             fmt.Sprintf("err_%d", i),
+			ID:             "use_" + who,
 			TenantID:       "t1",
 			StartedAt:      curTime,
-			FinishedAt:     curTime.Add(5 * time.Millisecond),
-			LatencyMS:      5,
+			FinishedAt:     curTime.Add(time.Millisecond),
+			LatencyMS:      1,
 			Plane:          usageledger.PlaneSkills,
 			ResourceID:     "deploy-helper",
 			ResourceDigest: ver.Digest,
-			PrincipalID:    fmt.Sprintf("p-user-%d", i),
+			PrincipalID:    who,
 			CallerKind:     "user",
-			Status:         usageledger.StatusError,
+			Status:         usageledger.StatusOK,
 			Source:         usageledger.SourceManaged,
 			Requests:       1,
 			Cost:           usageledger.UnknownCost(),
 		})
+		_ = fbStore.Append(ctx, usageledger.Feedback{
+			ID: "fb_" + who, TenantID: "t1", RecordID: "use_" + who, By: who, CreatedAt: curTime, Score: -1.0,
+		})
+	}
+	for i := 0; i < 3; i++ {
+		judgeNegatively(fmt.Sprintf("p-user-%d", i))
 	}
 
 	qSum, err := eval.Evaluate(ctx, trust.Target{
@@ -358,8 +364,8 @@ func TestAutoQuarantineOperatorClearAttestationAndEndToEndSkillsPolicy(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !qSum.Quarantined || qSum.Tier != trust.TierQuarantined || qSum.ConsecutiveErrors != 5 {
-		t.Fatalf("expected auto-quarantine after 5 consecutive errors, got %+v", qSum)
+	if !qSum.Quarantined || qSum.Tier != trust.TierQuarantined || qSum.NegativeFeedbackPrincipals != 3 {
+		t.Fatalf("expected auto-quarantine after the negative feedback of 3 people, got %+v", qSum)
 	}
 	// Quarantined skill is now blocked in BOTH skillsplex AND toolpolicy!
 	if _, _, err := skillSvc.GetBundle(ctx, bob, "deploy-helper", "v1", tierLookup); !errors.Is(err, skillsplex.ErrForbidden) {
@@ -380,7 +386,7 @@ func TestAutoQuarantineOperatorClearAttestationAndEndToEndSkillsPolicy(t *testin
 
 	// Operator explicitly clears quarantine at a newer revision!
 	curTime = curTime.Add(time.Minute)
-	clearRec, err := eval.ClearQuarantine(ctx, operator, usageledger.PlaneSkills, "deploy-helper", ver.Digest, "transient upstream outage resolved")
+	clearRec, err := eval.ClearQuarantine(ctx, operator, usageledger.PlaneSkills, "deploy-helper", ver.Digest, "reviewed, the feedback was about something else")
 	if err != nil || clearRec.Revision < 2 {
 		t.Fatalf("ClearQuarantine failed: rec=%+v err=%v", clearRec, err)
 	}
@@ -401,32 +407,7 @@ func TestAutoQuarantineOperatorClearAttestationAndEndToEndSkillsPolicy(t *testin
 
 	// 3 NEW distinct principals posting negative feedback AFTER the clear re-triggers auto-quarantine!
 	for i := 0; i < 3; i++ {
-		curTime = curTime.Add(time.Second)
-		recID := fmt.Sprintf("post_clear_%d", i)
-		_ = ledger.Append(ctx, usageledger.Record{
-			ID:             recID,
-			TenantID:       "t1",
-			StartedAt:      curTime,
-			FinishedAt:     curTime.Add(time.Millisecond),
-			LatencyMS:      1,
-			Plane:          usageledger.PlaneSkills,
-			ResourceID:     "deploy-helper",
-			ResourceDigest: ver.Digest,
-			PrincipalID:    fmt.Sprintf("p-critic-%d", i),
-			CallerKind:     "user",
-			Status:         usageledger.StatusOK,
-			Source:         usageledger.SourceManaged,
-			Requests:       1,
-			Cost:           usageledger.UnknownCost(),
-		})
-		_ = fbStore.Append(ctx, usageledger.Feedback{
-			ID:        fmt.Sprintf("fb_neg_%d", i),
-			TenantID:  "t1",
-			RecordID:  recID,
-			By:        fmt.Sprintf("p-critic-%d", i),
-			CreatedAt: curTime,
-			Score:     -1.0,
-		})
+		judgeNegatively(fmt.Sprintf("p-critic-%d", i))
 	}
 	reqSum, err := eval.Evaluate(ctx, trust.Target{
 		TenantID:     "t1",

@@ -137,7 +137,7 @@ func (h *ConnectedHandler) agentTierLookup(tenant string) agentplex.TierLookup {
 				prov = ag.Provenance
 			}
 		}
-		sum, err := evaluateTrustWithQuarantineAlert(ctx, h.Store, h.alertSink(), ts, trust.Target{
+		sum, err := ts.Evaluate(ctx, trust.Target{
 			TenantID:     tenant,
 			Plane:        usageledger.PlaneA2A,
 			ResourceID:   agentID,
@@ -168,7 +168,7 @@ func (h *ConnectedHandler) evaluateAgentTrust(ctx context.Context, tenant string
 		prov = ag.Provenance
 		agentID = ag.ID
 	}
-	return evaluateTrustWithQuarantineAlert(ctx, h.Store, h.alertSink(), ts, trust.Target{
+	return ts.Evaluate(ctx, trust.Target{
 		TenantID:     tenant,
 		Plane:        usageledger.PlaneA2A,
 		ResourceID:   agentID,
@@ -187,7 +187,7 @@ func (h *ConnectedHandler) evaluateConnectionTrust(ctx context.Context, tenant, 
 	if ts == nil {
 		return trust.Summary{Tier: trust.TierUnverified, Digest: connDigest}, nil
 	}
-	return evaluateTrustWithQuarantineAlert(ctx, h.Store, h.alertSink(), ts, trust.Target{
+	return ts.Evaluate(ctx, trust.Target{
 		TenantID:     tenant,
 		Plane:        usageledger.PlaneA2A,
 		ResourceID:   connID,

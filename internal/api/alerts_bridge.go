@@ -341,7 +341,7 @@ func isTrustRecordQuarantined(ctx context.Context, store resources.Store, tenant
 		if json.Unmarshal(rec.Spec, &q) != nil {
 			return false
 		}
-		return q.Active
+		return q.Holds()
 	}
 	if checkKey(digest) {
 		return true
@@ -350,23 +350,6 @@ func isTrustRecordQuarantined(ctx context.Context, store resources.Store, tenant
 		return true
 	}
 	return false
-}
-
-func evaluateTrustWithQuarantineAlert(ctx context.Context, store resources.Store, sink alerts.EventSink, ts *trust.Service, target trust.Target) (trust.Summary, error) {
-	shouldFallbackEmit := sink != nil && (ts == nil || ts.OnAutoQuarantine == nil)
-	wasQuarantined := false
-	if shouldFallbackEmit {
-		wasQuarantined = isTrustRecordQuarantined(ctx, store, target.TenantID, target.Plane, target.ResourceID, target.TargetDigest)
-	}
-	sum, err := ts.Evaluate(ctx, target)
-	if err == nil && shouldFallbackEmit && sum.Quarantined && !wasQuarantined {
-		reason := sum.QuarantineReason
-		if reason == "" {
-			reason = "auto-quarantined"
-		}
-		emitTrustQuarantinedAlert(sink, target.TenantID, target.Plane, target.ResourceID, target.TargetDigest, reason)
-	}
-	return sum, err
 }
 
 // UnknownExposureCondition describes quota attempts whose outcome has been

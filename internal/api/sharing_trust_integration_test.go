@@ -18,6 +18,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/a2aprotocol"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -169,9 +170,10 @@ func newSharingTrustEnv(t *testing.T) *sharingTrustEnv {
 			next.ServeHTTP(w, req.WithContext(ctx))
 		})
 	})
-	h.MountAccessPointEndpoints(r)
+	h.MountAccessPointEndpoints(r, NewA2AGatewayHandler(h, a2aprotocol.NewResourceTaskStore(resStore)).MountAP)
 	r.Route("/api/v1", func(r chi.Router) {
 		h.MountAccessPoints(r)
+		NewMarketplaceHandler(h, ledger).MountAPI(r)
 		r.Get("/skills", h.ListSharedSkills)
 		r.Post("/skills", h.CreateSharedSkill)
 		r.Get("/skills/{id}", h.GetSharedSkill)

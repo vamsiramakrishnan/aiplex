@@ -68,10 +68,8 @@ func federatedBranchyardIdentityForTagsTest() *models.WIFIdentity {
 	}
 }
 
-// Repro 1: Pre-authorization beginUsage in ConnectedHandler.InvokeAgent lets an
-// UNAUTHORIZED caller (403 ACTION_DENIED, zero scopes, zero share grants) send 5
-// requests to POST /api/v1/a2a/connections/{id}/invoke and PERMANENTLY AUTO-QUARANTINE
-// a legitimate admin-attested native cloud agent connection across the entire tenant!
+// Repro 1: a caller without scopes and share grants, who gets 403 ACTION_DENIED five times
+// from POST /api/v1/a2a/connections/{id}/invoke, does not lock an attested agent connection.
 func TestAdversary_Unauthorized403QuarantinesAttestedNativeAgentConnection(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	connDigest := seedNativeAgentConnection(t, env, "prod-cloud-agent")
@@ -109,9 +107,8 @@ func TestAdversary_Unauthorized403QuarantinesAttestedNativeAgentConnection(t *te
 	}
 }
 
-// Repro 2: A single caller denied by a caller-scoped CEL SkillRule on an access point
-// sends 5 requests and PERMANENTLY AUTO-QUARANTINES even an ADMIN-ATTESTED (TierVerified)
-// skill across the entire tenant!
+// Repro 2: a caller whom a CEL SkillRule of an access point denies five times does not lock
+// an attested skill.
 func TestAdversary_SingleCallerCELDenialQuarantinesAdminAttestedSkill(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	env.putAccessPoint(AccessPoint{
@@ -158,9 +155,8 @@ func TestAdversary_SingleCallerCELDenialQuarantinesAdminAttestedSkill(t *testing
 	}
 }
 
-// Repro 3: Sending 5 empty-body `{}` (400 Bad Request) calls to POST /ap/{apid}/agents/{id}/invoke
-// records 5 StatusError entries inside parentUsage and PERMANENTLY AUTO-QUARANTINES
-// even an ADMIN-ATTESTED SharedAgent!
+// Repro 3: five calls of POST /ap/{apid}/agents/{id}/invoke with the body {}, which answer
+// 400, do not lock an attested shared agent.
 func TestAdversary_EmptyBody400QuarantinesAdminAttestedSharedAgent(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	env.putAccessPoint(AccessPoint{

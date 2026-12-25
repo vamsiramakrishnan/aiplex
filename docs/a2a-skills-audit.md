@@ -47,8 +47,54 @@ Alongside deployed-instance discovery, reported history, and the unified [Market
 - **Non-invasive harness OTel skill observability**: AIPlex also ingests native harness OTLP logs (`claude_code.skill_activated`, `plugin_installed`, `plugin_loaded`, `Skill`-only `tool_result`, optional `skill.name` on `api_request`, `gemini_cli.tool_call` skill loaders, `gen_ai.skill.*`, `codex.skill_invocation`) and allowlisted Delta-only `codex.skill.injected` metrics (`/otlp/v1/metrics`) into `plane=skillsplex`, `source=reported` ledger records without altering harness behavior or adding hot-path latency.
 - **Shared agents (`/api/v1/a2a/shared`, `/ap/{id}/agents`)**: immutable, secret-free declarative or delegating agent versions (`aiplex a2a shared create`, `publish`, `share`, `fork`, `invoke`, `trust`, `attest`, `quarantine`) that pin `skill_refs` by version, digest, and minimum trust tier. Saved `agent-connection` resources also support companion sharing policies (`aiplex a2a connections share` and `trust`) without embedding ACLs inside provider connection specs. Invoking a shared agent resolves each pinned skill under the caller's own identity, injects verified `SKILL.md` instructions, dispatches through the access point's model surface or delegated connection, and correlates child `skillsplex` and `llmplex` ledger records to the parent `a2aplex` exchange via `parent_request_id`.
 - **What a shared-agent version runs, and what it only declares**: at run time the API reads the version's model or `delegate_connection_id`, and its pinned `skill_refs`. A version can also specify digest-pinned `delegation.children` as described below. A version with `delegate_connection_id` (`--delegate` on `aiplex a2a shared create` and `publish`) sends one managed invocation to that saved agent connection instead of calling a model; the invoking caller must be allowed to invoke the connection, and the publisher must be allowed to when the version is published. That invocation records no delegation history. `tool_refs` (`--tool-ref`) and `subagent_refs` (`--subagent-ref`) are descriptive: they are checked for shape (subagent references also for self-reference, cycles and depth among the stored shared agents) and stored with the version, but nothing calls those tools or spawns those agents at run time, so no grant, budget or trust check applies to them. The CLI help says so, and `aiplex a2a shared get` shows them as declared, not executed (`TestA2ASharedAgentFlagsSayWhatRunsAndWhatIsOnlyDeclared`).
-- **Earned trust vs reported history**: earned trust tiers (`quarantined` < `unverified` < `emerging` < `trusted` < `verified`) are computed strictly per canonical `resource_digest` from `source=managed` ledger records (Sybil-capped per principal per UTC day, requiring non-owner peer breadth and Wilson 95% confidence lower bounds, plus admin attestation for `verified` and automatic/operator quarantine). Reported records (`POST /api/v1/a2a/delegations`, `POST /api/v1/skills/invocations`, OTLP `source=reported` logs and metrics—even when trace-corroborated against a managed `PlaneLLM` exchange) appear only in advisory counters (`reported_uses_advisory`, `activations`) and **never** promote earned trust tiers. Unknown ratios on zero attempts are omitted (`unknown` in the CLI), never zero.
+- **Reported history does not earn trust**: records that a harness or agent sent about its own work (`POST /api/v1/a2a/delegations`, `POST /api/v1/skills/invocations`, OTLP `source=reported` logs and metrics, even when trace-corroborated against a managed `PlaneLLM` exchange) appear only in advisory counters (`reported_uses_advisory`, `activations`). Unknown ratios on zero attempts are omitted (`unknown` in the CLI), never zero.
 
+### How trust is earned and lost
+
+AIPlex computes trust for one version, by its `resource_digest`, from the managed records of
+its calls that the [usage ledger](usage-ledger.md) still holds (90 days by default).
+
+| A call counts as | Records |
+| --- | --- |
+| answered | Status `ok` |
+| failed | Status `error` with a class that names a failure of the agent or skill itself: `upstream_error`, `timeout`, `model_invocation_failed`, `delegate_invocation_failed`, `child_invocation_failed` |
+| neither | All others. A refusal by a policy, share, scope, approval or quota, a mistake of the caller and a fault of AIPlex say nothing about the version. They appear in `total_managed_uses` and `denied` only |
+
+The calls of others earn the tier, not those of the owner and the creator. Of each caller the
+first five calls of a day (UTC) count. Calls of an agent connection on the A2A route,
+`/ap/{id}/a2a/{agent}`, neither earn nor cost trust, because their records name no
+`resource_digest`. A connection that is called only there stays `unverified`.
+
+| Tier | Needs |
+| --- | --- |
+| `unverified` | nothing |
+| `emerging` | 5 calls of at least 2 callers, and a lower bound of the success rate (Wilson, 95%) of 0.50 |
+| `trusted` | 20 calls of at least 5 callers, and a lower bound of 0.75 |
+| `verified` | the attestation of an operator |
+| `quarantined` | a quarantine, which overrides the others |
+
+The failures of the one caller who had the most are left out, from the number of calls too,
+and a caller counts once a call of theirs was answered. So nobody alone can keep a version
+from its tier, or lift it to one, by calls that fail. A tier once earned stays while the
+ledger holds the calls that earned it. Failures do not end it: where a share or an access
+point asks for a tier, no call could then show that an outage is over. They appear in
+`errors`, `consecutive_errors` and `success_rate`. That rate includes the calls of every
+caller, so one of them can lower it. `wilson_lower_bound` and `trust_score` leave the one
+caller out too.
+
+A quarantined version refuses every call with a `403` until an operator clears it. Two things
+quarantine a version:
+
+- An operator does (`aiplex a2a shared quarantine <id>`, `aiplex skills quarantine <id>`).
+- Three people judge calls of it [negatively](usage-ledger.md#feedback). The last judgement
+  of each person counts, if it is later than the last quarantine or clear of the version or
+  of all versions.
+
+Errors do not, however many come in a row: calls go on to a failing agent, get its own error,
+and work again as soon as it does. A quarantine that release 2.2.0 stored for errors in a row
+or for refused callers does not hold. `aiplex a2a shared trust <id>` and
+`aiplex skills trust <id>` show the reason of a quarantine, and `quarantine <id> --clear`
+ends it.
 
 ### Invoke pinned child agents
 

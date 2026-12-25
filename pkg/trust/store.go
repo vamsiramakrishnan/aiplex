@@ -10,7 +10,6 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
-	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // Attestation records an operator's cryptographic digest-pinned endorsement of a resource version.
@@ -40,6 +39,12 @@ type QuarantineRecord struct {
 	ClearedNegativePrincipals int64      `json:"cleared_negative_principals,omitempty"`
 	ClearedPolicyDenials      int64      `json:"cleared_policy_denials,omitempty"`
 	Revision                  uint64     `json:"revision,omitempty"`
+}
+
+// Holds reports whether q locks its version. 2.2.0 also stored an automatic quarantine
+// for errors in a row and for refused callers. Those do not hold.
+func (q *QuarantineRecord) Holds() bool {
+	return q != nil && q.Active && (!q.Auto || strings.Contains(q.Reason, "negative feedback"))
 }
 
 func requireOperator(caller sharing.Caller) error {
@@ -278,9 +283,9 @@ func (s *Service) Quarantine(ctx context.Context, caller sharing.Caller, plane, 
 	return QuarantineRecord{}, resources.ErrConflict
 }
 
-// ClearQuarantine clears manual or automatic quarantine at a newer revision,
-// recording current denial and negative-feedback watermarks so historical
-// events prior to the clear do not immediately re-trigger auto-quarantine.
+// ClearQuarantine clears manual or automatic quarantine at a newer revision, so that only
+// newer feedback can quarantine the version again. Replicas of 2.2.0 do not go by the time.
+// They need the number of judgements and of refusals so far.
 func (s *Service) ClearQuarantine(ctx context.Context, caller sharing.Caller, plane, resourceID, digest, reason string) (QuarantineRecord, error) {
 	if err := requireOperator(caller); err != nil {
 		return QuarantineRecord{}, err
@@ -292,32 +297,18 @@ func (s *Service) ClearQuarantine(ctx context.Context, caller sharing.Caller, pl
 		return QuarantineRecord{}, err
 	}
 
-	records, _, err := s.scanResourceRecords(ctx, caller.TenantID, plane, resourceID)
-	if err != nil {
-		return QuarantineRecord{}, err
-	}
-
-	watermarkForDigest := func(targetDigest string) (int64, int64, error) {
+	policy := s.policy.normalized()
+	watermarkForDigest := func(targetDigest string) (denied, negative int64, err error) {
 		if targetDigest == "" {
 			return 0, 0, nil
 		}
-		var matchingIDs []string
-		deniedPrincipals := make(map[string]bool)
-		for _, r := range records {
-			if r.Source == usageledger.SourceManaged && r.ResourceDigest == targetDigest {
-				if r.Status != usageledger.StatusDenied && !isClientRequestError(r) {
-					matchingIDs = append(matchingIDs, r.ID)
-				}
-				if r.Status == usageledger.StatusDenied && !isCallerEligibilityDenial(r) {
-					deniedPrincipals[denialPrincipalKey(r)] = true
-				}
-			}
+		target := Target{TenantID: caller.TenantID, Plane: plane, ResourceID: resourceID, TargetDigest: targetDigest}
+		t, _, _, err := s.count(ctx, target, policy)
+		if err != nil {
+			return 0, 0, err
 		}
-		_, negFB, fbErr := s.countFeedbackByPrincipal(ctx, caller.TenantID, matchingIDs)
-		if fbErr != nil {
-			return 0, 0, fbErr
-		}
-		return int64(len(deniedPrincipals)), negFB, nil
+		sum := t.summary(policy)
+		return sum.Denied, sum.NegativeFeedbackPrincipals, nil
 	}
 
 	curDenied, curNegFB, err := watermarkForDigest(digest)

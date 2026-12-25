@@ -33,7 +33,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
-	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -901,44 +900,31 @@ func TestWave2A_AlertsPolicyQuarantineAndBudgets(t *testing.T) {
 		}
 	}
 
-	// 3. Auto-quarantine transition alert verification.
-	autoStore := resources.NewMemoryStore()
-	autoRec := &wave2aAlertSink{}
-	autoDigest := "sha256:" + strings.Repeat("a", 64)
-	curT := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-	autoLedger := usageledger.NewMemoryStore(usageledger.WithClock(func() time.Time { return curT }))
-	ts := trust.NewService(autoLedger, autoStore, trust.WithClock(func() time.Time { return curT }))
-	for i := 0; i < 5; i++ {
-		curT = curT.Add(time.Second)
-		_ = autoLedger.Append(context.Background(), usageledger.Record{
-			ID:             "r-" + string(rune('a'+i)),
-			TenantID:       "t1",
-			StartedAt:      curT,
-			FinishedAt:     curT.Add(time.Millisecond),
-			LatencyMS:      1,
-			Plane:          usageledger.PlaneSkills,
-			ResourceID:     "auto-sk",
-			ResourceDigest: autoDigest,
-			PrincipalID:    "user-" + string(rune('1'+i)),
-			CallerKind:     "user",
-			Status:         usageledger.StatusError,
-			Source:         usageledger.SourceManaged,
-			Requests:       1,
-			Cost:           usageledger.UnknownCost(),
-		})
+	// 3. The negative feedback of three people quarantines a skill, and one alert says so.
+	env.asUser("alice", []models.IAMRole{models.RoleAdmin}, []string{"seniors"})
+	if w := env.do(http.MethodPost, "/api/v1/skills", `{"id":"poor-skill","name":"poor-skill","description":"ops","visibility":"tenant","version":"v1","files":[{"path":"SKILL.md","content":"# ops\n"}]}`); w.Code != 201 {
+		t.Fatalf("create skill: %d %s", w.Code, w.Body.String())
 	}
-	sum, tErr := evaluateTrustWithQuarantineAlert(context.Background(), autoStore, autoRec, ts, trust.Target{
-		TenantID: "t1", Plane: usageledger.PlaneSkills, ResourceID: "auto-sk",
-		TargetDigest: autoDigest,
-	})
-	if tErr != nil || !sum.Quarantined || !slices.Contains(autoRec.types(), alerts.EventTrustQuarantined) {
-		t.Fatalf("auto-quarantine alert failed: sum=%+v err=%v alerts=%v", sum, tErr, autoRec.types())
+	for _, who := range []string{"carol", "dave", "erin"} {
+		env.asUser(who, nil, []string{"seniors"})
+		used := env.do(http.MethodGet, "/ap/team-ap/skills/poor-skill/bundle", "")
+		if w := env.do(http.MethodPost, "/ap/team-ap/usage/records/"+used.Header().Get(AccessPointRequestIDHeader)+"/feedback", `{"score":-1}`); w.Code >= 300 {
+			t.Fatalf("feedback of %s: %d %s (%d %s)", who, w.Code, w.Body.String(), used.Code, used.Body.String())
+		}
 	}
-	if _, tErr2 := evaluateTrustWithQuarantineAlert(context.Background(), autoStore, autoRec, ts, trust.Target{
-		TenantID: "t1", Plane: usageledger.PlaneSkills, ResourceID: "auto-sk",
-		TargetDigest: autoDigest,
-	}); tErr2 != nil || len(autoRec.snapshot()) != 1 {
-		t.Fatalf("expected single auto-quarantine transition alert, got %+v err=%v", autoRec.snapshot(), tErr2)
+	for range 2 {
+		if w := env.do(http.MethodGet, "/ap/team-ap/skills/poor-skill/bundle", ""); w.Code != 403 || w.Header().Get(errorcode.Header) != "TRUST_POLICY_DENIED" {
+			t.Fatalf("a skill that three people judged negatively: %d %s", w.Code, w.Body.String())
+		}
+	}
+	var reasons []string
+	for _, ev := range recSink.snapshot() {
+		if ev.Type == alerts.EventTrustQuarantined && ev.ResourceID == "poor-skill" {
+			reasons = append(reasons, ev.Reason)
+		}
+	}
+	if len(reasons) != 1 || !strings.Contains(reasons[0], "3 negative feedback principals") {
+		t.Fatalf("alerts for its quarantine: %q", reasons)
 	}
 }
 

@@ -411,6 +411,13 @@ CONTRACTS = {
             "TestAutoQuarantineOperatorClearAttestationAndEndToEndSkillsPolicy",
         ),
     },
+    "trust.quarantine": {
+        "pkg/trust": (
+            "TestOnePersonDoesNotDecideTheTier", "TestAutomaticQuarantinesOf220",
+            "TestFailuresOfOnePersonEarnNothing", "TestOneDecisionOpensAnAgent",
+        ),
+        "internal/api": ("TestOneCallerChangesNothingForOthers", "TestOnlyFailuresOfAnAgentCountAgainstIt"),
+    },
     "workspace.evidence": {
         "pkg/memplex": (
             "TestNamespaceLifecycleDefaultsValidationCASAndCleanup",
