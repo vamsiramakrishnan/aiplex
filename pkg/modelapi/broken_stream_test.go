@@ -264,6 +264,82 @@ func TestBrokenStreamEndsWithEventAndAbort(t *testing.T) {
 	}
 }
 
+// eventEnds returns where each event of a stream ends.
+func eventEnds(t *testing.T, media string, stream []byte) (ends []int) {
+	t.Helper()
+	frames := bufio.NewReader(bytes.NewReader(stream))
+	for end := 0; end < len(stream); ends = append(ends, end) {
+		if media == sseMedia {
+			end += bytes.Index(stream[end:], []byte("\n\n")) + 2
+			continue
+		}
+		event, err := readEventMessage(frames)
+		if err != nil {
+			t.Fatal(err)
+		}
+		end += len(event.raw)
+	}
+	return ends
+}
+
+// Wherever a stream breaks, its caller gets only whole events of the provider and is
+// told that the answer is not complete. The books say the same.
+func TestStreamCutAnywhere(t *testing.T) {
+	for _, stream := range wireStreams(t) {
+		whole, start := stream.whole(), 0
+		ends := eventEnds(t, stream.media, whole)
+		for _, end := range ends {
+			for _, cut := range []int{start, start + 1, (start + end) / 2, end - 1} {
+				for _, dropped := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/%d of %d/dropped %t", stream.name, cut, len(whole), dropped), func(t *testing.T) {
+						upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							_, _ = io.Copy(io.Discard, r.Body)
+							w.Header().Set("Content-Type", stream.media)
+							_, _ = w.Write(whole[:cut])
+							w.(http.Flusher).Flush()
+							if dropped {
+								panic(http.ErrAbortHandler)
+							}
+						}))
+						defer upstream.Close()
+						lease := &modelLease{}
+						g, _ := failureGateway(t, stream.surface(upstream.URL), lease, nil)
+						front := serveOver(t, g, false)
+						response, err := front.Client().Post(front.URL+stream.path, "application/json", strings.NewReader(stream.body))
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer response.Body.Close()
+						got, err := io.ReadAll(response.Body)
+						told := response.StatusCode != 200 || err != nil
+						if !told && cut < len(stream.shown)+len(stream.end[0]) {
+							t.Errorf("nobody can see that the answer broke off: %q", got)
+						}
+						if len(lease.results) != 1 || lease.results[0].ResponseComplete == told {
+							t.Errorf("the caller was told: %t; the call was settled as %+v", told, lease.results)
+						}
+						if response.StatusCode != 200 {
+							return
+						}
+						given := 0
+						for _, end := range ends {
+							if end <= cut && bytes.HasPrefix(got, whole[:end]) {
+								given = end
+							}
+						}
+						if rest := got[given:]; told {
+							wantErrorEvent(t, stream, rest, 502, "UPSTREAM_RESPONSE_INCOMPLETE")
+						} else if len(rest) != 0 {
+							t.Errorf("the provider did not send %q", rest)
+						}
+					})
+				}
+			}
+			start = end
+		}
+	}
+}
+
 // Until its first byte is out, a broken stream is refused with a status. For a stream
 // that is inspected first, that is all of it.
 func TestBrokenStreamBeforeFirstByteHasStatus(t *testing.T) {

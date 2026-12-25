@@ -499,6 +499,7 @@ CONTRACTS = {
             "TestStreamTerminalEvidence", "TestBedrockStreamTerminalEvidence",
             "TestMediaStreamTerminalEvidence", "TestSpeechOptionalSentinelPreserved",
             "TestBrokenStreamEndsWithEventAndAbort", "TestBrokenStreamBeforeFirstByteHasStatus",
+            "TestStreamCutAnywhere",
             "TestAdvisoryCleanEndStaysClean", "TestDroppedSessionCloseCode",
             "TestIncompleteUsageReport", "TestTimeLimitEndsStream",
         ),

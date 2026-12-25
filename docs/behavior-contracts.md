@@ -487,10 +487,10 @@ An advisory relay may already have delivered bytes. Bound retained frame
 storage. Preserve native bytes and event IDs while sharing decoded events
 across readers. A reused buffer cannot change an earlier decision.
 
-A broken stream must not end like a complete one. Answer with a status before
-the first byte. After it, send an error event in the caller's protocol and
-break the transfer, once the attempt, the ledger record, the route outcome
-and the audit entry are written. Deliver a complete answer whose usage is
+A broken stream must not end like a complete one, wherever it breaks. Answer
+with a status before the first byte. After it, send an error event in the
+caller's protocol and break the transfer, once the attempt, the ledger record,
+the route outcome and the audit entry are written. Deliver a complete answer whose usage is
 missing or incomplete once the attempt is recorded as unknown, and keep its
 hold. If that cannot be recorded, withhold the answer and tell the caller not
 to repeat the call.
