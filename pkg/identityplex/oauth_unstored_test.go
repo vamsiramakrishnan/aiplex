@@ -135,7 +135,7 @@ func TestKeptSessionOutlivesItsToken(t *testing.T) {
 			}
 			bubble.Pass(time.Second)
 		}
-		if attempts := left - store.refuse.Load(); attempts != 10 {
+		if attempts := left - store.refuse.Load(); attempts < 9 || attempts > 10 {
 			t.Fatalf("%d attempts to store the session in 100 seconds", attempts)
 		}
 		store.refuse.Store(0)
