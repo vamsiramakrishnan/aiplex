@@ -416,7 +416,10 @@ CONTRACTS = {
             "TestOnePersonDoesNotDecideTheTier", "TestAutomaticQuarantinesOf220",
             "TestFailuresOfOnePersonEarnNothing", "TestOneDecisionOpensAnAgent",
         ),
-        "internal/api": ("TestOneCallerChangesNothingForOthers", "TestOnlyFailuresOfAnAgentCountAgainstIt"),
+        "internal/api": (
+            "TestOneCallerChangesNothingForOthers", "TestOnlyFailuresOfAnAgentCountAgainstIt", "TestRecordsTellWhoFailed",
+            "TestNestedRefusalDoesNotCountOn220",
+        ),
     },
     "workspace.evidence": {
         "pkg/memplex": (

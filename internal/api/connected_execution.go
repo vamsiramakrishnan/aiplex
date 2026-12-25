@@ -536,7 +536,7 @@ func writeAgentInvokeResponse(w http.ResponseWriter, r *http.Request, id string,
 	if response.StatusCode >= http.StatusBadRequest {
 		// The end of the body settles the lease. If that fails too, it is not the reason
 		// for this answer.
-		usage.noteClass(errorClass(response.StatusCode))
+		usage.noteClass(agentErrorClass(response.StatusCode))
 	}
 	return copyNativeStream(w, usage.agentBody(response.Body), func() {
 		for _, name := range []string{"Content-Type", "Cache-Control", "Retry-After"} {

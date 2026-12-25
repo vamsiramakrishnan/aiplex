@@ -110,6 +110,7 @@ func (t upstreamTarget) reached(r *http.Request, runtime *connections.Runtime, f
 
 // noteAgentFailure is noteUpstreamFailure for an agent connection.
 func noteAgentFailure(r *http.Request, runtime *connections.Runtime, usage *usageCapture, tenant, connectionID, operation string, limit time.Duration, failure *execution.UpstreamError) {
+	usage.set(func(*usageledger.Record) { usage.agentFailed = true })
 	noteUpstreamFailure(r, runtime, usage, upstreamTarget{
 		tenant: tenant, plane: usageledger.PlaneA2A, resourceID: connectionID,
 		limitName: "agent_call_limit", limit: limit,
@@ -137,4 +138,13 @@ func writeAgentFailure(w http.ResponseWriter, r *http.Request, failure *executio
 		refusal.Code = code
 	}
 	writeQuotaFailure(w, r, refusal)
+}
+
+// agentErrorClass is the class of an error that the agent itself answered. A server
+// error is a failure of the agent, whatever its number.
+func agentErrorClass(status int) string {
+	if status >= http.StatusInternalServerError {
+		return "upstream_error"
+	}
+	return errorClass(status)
 }

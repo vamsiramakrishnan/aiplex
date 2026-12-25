@@ -1,6 +1,8 @@
 package api
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +13,8 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -129,7 +133,7 @@ func TestOnlyFailuresOfAnAgentCountAgainstIt(t *testing.T) {
 	neutral := strings.Fields(`
 		access_denied access_policy_denied access_policy_unavailable approval_invalid approval_required approval_unavailable
 		client_disconnected client_error conflict delegated_oauth_required delegated_oauth_unavailable execution_admission_denied
-		forbidden identity_error invalid_request model_not_found not_found rate_limited scope_denied
+		forbidden identity_error invalid_request invocation_failed model_not_found not_found rate_limited scope_denied
 		server_error share_denied share_policy_unavailable stream_aborted task_forbidden task_not_found task_store_unavailable
 		trust_quarantined trust_tier_denied trust_unavailable unauthenticated unavailable unsupported upstream_auth
 		a_class_that_nobody_knows`)
@@ -169,5 +173,78 @@ func TestOnlyFailuresOfAnAgentCountAgainstIt(t *testing.T) {
 	got := evaluate()
 	if got.Quarantined || got.Tier != trust.TierTrusted || *got.TrustScore != *want.TrustScore || *got.WilsonLowerBound != *want.WilsonLowerBound || *got.SuccessRate != 1 {
 		t.Errorf("before %+v\nafter  %+v", want, got)
+	}
+}
+
+// A record names the agent's failure as one, and what AIPlex or a caller did wrong as
+// something else, for a saved agent and for the shared agent that calls it.
+func TestRecordsTellWhoFailed(t *testing.T) {
+	const query = `{"operation":"query","payload":{"class_method":"query","input":{}}}`
+	answer := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }
+	}
+	for _, test := range []struct {
+		name          string
+		agent         http.HandlerFunc
+		body          string
+		arrange       func()
+		helper, outer string
+	}{
+		{name: "server error", agent: answer(500), helper: "upstream_error", outer: "delegate_invocation_failed"},
+		{name: "unavailable", agent: answer(503), helper: "upstream_error", outer: "delegate_invocation_failed"},
+		{name: "connection lost", agent: dropConnection, helper: "upstream_error", outer: "delegate_invocation_failed"},
+		{name: "answer cut", agent: cutAnswer, helper: "stream_aborted", outer: "delegate_invocation_failed"},
+		{name: "refuses the input", agent: answer(400), helper: "invalid_request", outer: "invalid_request"},
+		{name: "knows no such session", agent: answer(404), helper: "not_found", outer: "not_found"},
+		{name: "refuses the credential of the connection", agent: answer(403), helper: "upstream_auth", outer: "upstream_auth"},
+		{name: "operation that the agent does not have", agent: agentAnswers, body: `{"operation":"none","payload":{}}`, helper: "invocation_failed", outer: "invocation_failed"},
+		{name: "no credential", agent: agentAnswers, arrange: func() { t.Setenv("TEST_AGENT_BEARER", "") }, helper: "invocation_failed", outer: "invocation_failed"},
+	} {
+		env := newTrustTeam(t, test.agent)
+		if test.arrange != nil {
+			test.arrange()
+		}
+		for name, want := range map[string]string{"helper": test.helper, "outer": test.outer} {
+			w := env.do("POST", "/ap/team-ap/agents/"+name+"/invoke", cmp.Or(test.body, query))
+			page, err := env.ledger.List(t.Context(), "tenant-a", usageledger.Query{Filter: usageledger.Filter{ResourceID: name}, Limit: 1})
+			if err != nil || len(page.Records) == 0 || page.Records[0].ErrorClass != want {
+				t.Errorf("%s: %s is not recorded as %q: %d %s\n%+v %v", test.name, name, want, w.Code, w.Body, page.Records, err)
+			}
+		}
+	}
+}
+
+// countedBy220 tells whether a replica of version 2.2.0 counts a refusal against the agent
+// whose version the record names. It locks that version after five callers. The classes are
+// those of isCallerEligibilityDenial in its pkg/trust.
+func countedBy220(r usageledger.Record) bool {
+	known := []string{"unauthenticated", "unauthorized", "forbidden", "permission_denied", "action_denied", "caller_not_allowed", "share_access_denied",
+		"trust_policy_denied", "caller_eligibility_denied", "rate_limited", "quota_exceeded", "budget_exceeded", "capacity_shed", "tool_policy_denied"}
+	return r.Status == usageledger.StatusDenied && r.ResourceDigest != "" && r.HTTPStatus == http.StatusForbidden &&
+		!strings.HasPrefix(r.ErrorClass, "quota_") && !slices.Contains(known, r.ErrorClass)
+}
+
+// An access policy refuses a caller the model of a shared agent. A replica of version 2.2.0
+// does not count that against the agent. The record of the nested call says who refused.
+func TestNestedRefusalDoesNotCountOn220(t *testing.T) {
+	env := sharedAgent(t, sharedAgentKinds[1].spec, agentAnswers)
+	policy, _ := json.Marshal(accesspolicy.Policy{
+		ID: "no-model", Scope: accesspolicy.Scope{Kind: accesspolicy.ScopeTenant}, Planes: []string{accesspolicy.PlaneModel},
+		Mode: accesspolicy.ModeEnforce, DefaultEffect: accesspolicy.EffectDeny,
+	})
+	if _, err := env.store.Put(t.Context(), resources.Record{TenantID: "tenant-a", Kind: AccessPolicyKind, ID: "no-model", Spec: policy}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if w := env.do("POST", "/ap/team-ap/agents/outer/invoke", sharedAgentKinds[1].input); w.Code != http.StatusForbidden {
+		t.Fatal(w.Code, w.Body)
+	}
+	page, err := env.ledger.List(t.Context(), "tenant-a", usageledger.Query{})
+	if err != nil || len(page.Records) != 2 {
+		t.Fatal(page.Records, err)
+	}
+	for _, r := range page.Records {
+		if r.Status != usageledger.StatusDenied || countedBy220(r) || r.Plane == usageledger.PlaneLLM && r.ErrorClass != "access_policy_denied" {
+			t.Errorf("record %+v", r)
+		}
 	}
 }

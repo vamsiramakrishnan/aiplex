@@ -170,7 +170,7 @@ func TestNativeAgentAnswerWithoutSettlement(t *testing.T) {
 		status       int // for the caller
 		retry, class string
 	}{
-		{"error", "the agent's own words", 500, 500, "", "server_error"},
+		{"error", "the agent's own words", 500, 500, "", "upstream_error"},
 		{"no content", "", 204, 503, "false", "quota_usage_unacknowledged"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

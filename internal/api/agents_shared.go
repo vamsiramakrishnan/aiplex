@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2507,6 +2508,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	var wireProto string
 	var modelReq *http.Request
 	childDispatchCtx, _ := newChildRequestContext(r.Context(), parentReqID)
+	childDispatchCtx, childClass := withErrorClass(childDispatchCtx)
 	if effectiveCall != nil {
 		childDispatchCtx = withAccessPointCall(childDispatchCtx, effectiveCall)
 	}
@@ -2700,7 +2702,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			// Account for its local invocation separately from each child's provider usage.
 			if delegationErr != nil {
 				childFailed, childFailStatus, childFailHeaders, childFailBody = true, status, childBuf.Header(), childBuf.body.Bytes()
-				parentUsage.noteClass(childInvocationErrorClass(r.Context(), status, childFailHeaders, childFailBody, "child_invocation_failed"))
+				parentUsage.noteClass(childErrorClass(*childClass, status, childFailHeaders, "child_invocation_failed"))
 				_ = finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, http.StatusOK, delegationErr)
 				pw.WriteHeader(status)
 				return
@@ -2723,7 +2725,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				childFailStatus = childBuf.statusCode()
 				childFailHeaders = childBuf.Header()
 				childFailBody = childBuf.body.Bytes()
-				errClass := childInvocationErrorClass(r.Context(), childFailStatus, childFailHeaders, childFailBody, "delegate_invocation_failed")
+				errClass := childErrorClass(*childClass, childFailStatus, childFailHeaders, "delegate_invocation_failed")
 				parentUsage.noteClass(errClass)
 				_ = finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, childFailStatus, errors.New(errClass))
 				pw.WriteHeader(childFailStatus)
@@ -2750,7 +2752,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			childFailStatus = childBuf.statusCode()
 			childFailHeaders = childBuf.Header()
 			childFailBody = childBuf.body.Bytes()
-			errClass := childInvocationErrorClass(r.Context(), childFailStatus, childFailHeaders, childFailBody, "model_invocation_failed")
+			errClass := childErrorClass(*childClass, childFailStatus, childFailHeaders, "model_invocation_failed")
 			parentUsage.noteClass(errClass)
 			_ = finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, childFailStatus, errors.New(errClass))
 			pw.WriteHeader(childFailStatus)
@@ -3177,37 +3179,19 @@ func (h *ConnectedHandler) AccessPointGetAgentTrust(w http.ResponseWriter, r *ht
 	h.getSharedAgentTrustForCaller(w, r, tenant, caller, agentName)
 }
 
-func childInvocationErrorClass(ctx context.Context, status int, header http.Header, body []byte, fallback string) string {
-	if execution.CallerGone(ctx) {
-		return "client_disconnected" // the caller left, which ended the child's call
+// childErrorClass is the class of a shared agent whose nested call failed. If what it
+// called failed, so did the agent: that is a server error that is not one of AIPlex, a
+// failure by its class, or an answer that broke off. A refusal keeps its own class, or its
+// code if it came before the call had a record.
+func childErrorClass(class string, status int, header http.Header, failed string) string {
+	code := header.Get(errorcode.Header)
+	switch {
+	case status == http.StatusForbidden && !quotaCode(code) && !hookCode(code):
+		// Version 2.2.0 writes this class, too. A replica of it counts a refusal with a
+		// class that it does not know against the agent, and locks it after five callers.
+		return "forbidden"
+	case status >= 500 && code == "", class == "stream_aborted", trust.ResourceFailure(class):
+		return failed
 	}
-	code := strings.ToUpper(strings.TrimSpace(header.Get(errorcode.Header)))
-	if code == "" {
-		if bodyCode, _, ok := aiplexError(header.Get("Content-Type"), body); ok && bodyCode != "" {
-			code = strings.ToUpper(strings.TrimSpace(bodyCode))
-		}
-	}
-	if hookCode(code) {
-		return strings.ToLower(code)
-	}
-	if strings.HasPrefix(code, "QUOTA_") {
-		return strings.ToLower(code)
-	}
-	switch status {
-	case http.StatusUnauthorized:
-		return "unauthenticated"
-	case http.StatusProxyAuthRequired:
-		return "unauthorized"
-	case http.StatusTooManyRequests:
-		return "rate_limited"
-	case http.StatusForbidden:
-		switch code {
-		case "PERMISSION_DENIED", "ACTION_DENIED", "CALLER_NOT_ALLOWED",
-			"SHARE_ACCESS_DENIED", "TRUST_POLICY_DENIED", "TOOL_POLICY_DENIED":
-			return strings.ToLower(code)
-		default:
-			return "forbidden"
-		}
-	}
-	return fallback
+	return cmp.Or(class, strings.ToLower(code))
 }

@@ -1044,7 +1044,7 @@ func TestA2AErrorHasNoURL(t *testing.T) {
 			fx.gateway.deps.Token = func(context.Context, string, string) (string, error) {
 				return "", &url.Error{Op: "Post", URL: fx.upstream.URL + path, Err: errors.New("access denied")}
 			}
-		}, 502, "AGENT_INVOKE_FAILED", "", "upstream_error"},
+		}, 502, "AGENT_INVOKE_FAILED", "", "invocation_failed"},
 		{"answer is no JSON", "tasks/send", answer("done"), nil, 502, "A2A_INVALID_RESPONSE", "false", "a2a_invalid_json"},
 		{"redirect", "tasks/send", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusTemporaryRedirect)

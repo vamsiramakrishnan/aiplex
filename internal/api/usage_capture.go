@@ -36,6 +36,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -59,6 +60,7 @@ type usageCapture struct {
 	errorCode    string
 	noCost       bool
 	notSent      bool
+	agentFailed  bool // the agent broke the call (noteAgentFailure)
 	incomplete   bool // the usage is at best a lower bound
 	aborted      bool // the caller got the answer only in part (abort.go)
 	streaming    bool
@@ -103,6 +105,15 @@ func parentRequestIDFrom(ctx context.Context) string {
 	}
 	v, _ := ctx.Value(parentRequestIDKey{}).(string)
 	return v
+}
+
+type errorClassKey struct{}
+
+// withErrorClass returns where a nested call leaves the error class of its ledger
+// record. What runs inside that call ends before it, so its own class comes last.
+func withErrorClass(ctx context.Context) (context.Context, *string) {
+	class := new(string)
+	return context.WithValue(ctx, errorClassKey{}, class), class
 }
 
 // beginUsage starts capturing an exchange for a verified tenant. The returned
@@ -652,7 +663,7 @@ func (c *usageCapture) finish() {
 	record := c.record.Clone()
 	leases := append([]*usageLease(nil), c.leases...)
 	anthropicRaw, attemptID, code, incomplete, notSent := c.anthropicRaw, c.attemptID, c.errorCode, c.incomplete, c.notSent
-	aborted := c.aborted
+	aborted, agentFailed := c.aborted, c.agentFailed
 	var attemptIDs []string
 	if len(c.attemptIDs) > 1 {
 		attemptIDs = append([]string(nil), c.attemptIDs...)
@@ -730,6 +741,10 @@ func (c *usageCapture) finish() {
 	case status >= 400:
 		record.Status = usageledger.StatusError
 		record.ErrorClass = errorClass(status)
+		if record.Plane == usageledger.PlaneA2A && !agentFailed && trust.ResourceFailure(record.ErrorClass) {
+			// No agent failed here. AIPlex had no credential for it, for example.
+			record.ErrorClass = "invocation_failed"
+		}
 	case writeFailed || clientGone || incomplete || aborted:
 		// The response began successfully but did not complete.
 		record.Status = usageledger.StatusUnknown
@@ -805,6 +820,9 @@ func (c *usageCapture) finish() {
 // operator price) and submits it; the span ends once the cost is resolved,
 // at the exchange's own finish time.
 func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Span, record usageledger.Record, genAIProvider string, firstWrite time.Time, attemptIDs []string, hijacked, noCost bool) {
+	if class, ok := parent.Value(errorClassKey{}).(*string); ok {
+		*class = record.ErrorClass
+	}
 	// Handler fields are read here, on the request's goroutine, not in the
 	// background write.
 	quota := h.Quota

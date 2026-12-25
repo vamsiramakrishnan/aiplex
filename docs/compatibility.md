@@ -333,6 +333,17 @@ left no trace: repeat it. While a replica cannot read the first secret, calls ge
   again. If a 2.2.0 replica serves the command that clears the quarantine of all versions,
   earlier feedback can lock them again. Repeat the command then.
 
+**Usage ledger**
+
+- An agent call that AIPlex could not make has the class `invocation_failed` instead of
+  `upstream_error`. A server error of an agent on the invoke routes is `upstream_error`,
+  whatever its number; 2.2.0 wrote `unavailable`, `timeout`, `unsupported` or
+  `server_error` for some of them.
+- `model_invocation_failed`, `delegate_invocation_failed` and `child_invocation_failed` of
+  a shared agent now mean that what it called failed. If that call was refused, the record
+  has the class of the refusal, or `forbidden` for a `403` that is not from a quota or a
+  hook. The record of the refused call can have a more exact class.
+
 ### Requests with text that cannot be stored
 
 A path or query that does not decode to UTF-8 without NUL is refused with

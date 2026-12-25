@@ -169,6 +169,10 @@ func TestManagedDelegationPinnedChildrenAndPartialFailure(t *testing.T) {
 	if w.Code != 403 || len(env.mockLLM.Requests()) != 3 || !strings.Contains(w.Body.String(), "DELEGATION_DENIED") {
 		t.Fatalf("later-child refusal: %d %s", w.Code, w.Body.String())
 	}
+	page, err = env.ledger.List(context.Background(), "tenant-a", usageledger.Query{Filter: usageledger.Filter{ResourceID: root.AgentID}, Limit: 1})
+	if err != nil || len(page.Records) != 1 || page.Records[0].Status != usageledger.StatusDenied || countedBy220(page.Records[0]) {
+		t.Fatalf("record of the refusal: %+v %v", page, err)
+	}
 	var partial struct {
 		RequestID string `json:"request_id"`
 		Details   struct {
