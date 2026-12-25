@@ -110,13 +110,13 @@ func startQualMockOAuthServer(t *testing.T) (*httptest.Server, *qualMockOAuthSta
 	return srv, st
 }
 
-func startQualIsolatedStack(t *testing.T, extraOrigins []string, extraEnv []string) *env {
+func startQualIsolatedStack(t *testing.T, extraOrigins []string, extraEnv []string, opts ...stackOption) *env {
 	t.Helper()
-	return start(t, func(o *devstack.Options) {
+	return start(t, append([]stackOption{func(o *devstack.Options) {
 		o.Quota = true
 		o.ExtraOrigins = append([]string(nil), extraOrigins...)
 		o.Env = append([]string(nil), extraEnv...)
-	})
+	}}, opts...)...)
 }
 
 func TestEnterpriseQualificationDelegatedOAuthIsolationAndRefresh(t *testing.T) {
@@ -179,6 +179,7 @@ func TestEnterpriseQualificationDelegatedOAuthIsolationAndRefresh(t *testing.T) 
 			"AIPLEX_QUOTA_FILE=" + quotaPath,
 			"AIPLEX_TOOL_SECRET_WS_CLIENT_SECRET=ws-secret-value-not-leaked",
 		},
+		oneProcess, // Development keeps these sessions in memory.
 	)
 
 	// Register delegated OAuth profile with strict PKCE.
@@ -720,6 +721,8 @@ func TestEnterpriseQualificationExtProcAll6WiresAndDisconnectSafety(t *testing.T
 	client := extprocv3.NewExternalProcessorClient(conn)
 
 	meta := qualExtAuthzMeta(map[string]any{"principal_id": alicePID, "tenant_id": devstack.DevTenant, "groups": []any{"extproc-eng"}})
+	// One request for each wire, one for the stream that breaks off, and one more.
+	e.mustCLI("budgets", "create", "extproc-cap", "--unit", "requests", "--amount", "8", "--window", "day", "--group", "extproc-eng")
 	wires := []struct {
 		name, host, path, reqBody string
 		sse                       []string
@@ -815,8 +818,7 @@ func TestEnterpriseQualificationExtProcAll6WiresAndDisconnectSafety(t *testing.T
 		return nil
 	})
 
-	// Exhaust 1-request budget and assert immediate 429 with X-Aiplex-Top-Up-Url.
-	e.mustCLI("budgets", "create", "extproc-cap", "--unit", "requests", "--amount", "1", "--window", "day", "--group", "extproc-eng")
+	// Exhaust the budget and assert immediate 429 with X-Aiplex-Top-Up-Url.
 	for _, expectDeny := range []bool{false, true} {
 		cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
 		st, err := client.Process(cctx)
@@ -844,12 +846,12 @@ func TestEnterpriseQualificationExtProcAll6WiresAndDisconnectSafety(t *testing.T
 		imm := resp.GetImmediateResponse()
 		if !expectDeny {
 			if imm != nil {
-				t.Fatalf("first call under cap=1 unexpectedly denied: %+v", imm)
+				t.Fatalf("the last call that the budget allows was denied: %+v", imm)
 			}
 			continue
 		}
 		if imm == nil || imm.Status == nil || imm.Status.Code != typev3.StatusCode_TooManyRequests {
-			t.Fatalf("second call expected ImmediateResponse 429, got %+v", imm)
+			t.Fatalf("the next call expected ImmediateResponse 429, got %+v", imm)
 		}
 		if !strings.Contains(string(imm.Body), "request_topup=1") || !strings.Contains(string(imm.Body), "budget_id=extproc-cap") {
 			t.Fatalf("429 immediate body missing self_service_topup_url deep-link: %s", string(imm.Body))

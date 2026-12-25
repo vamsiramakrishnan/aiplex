@@ -20,7 +20,7 @@
 # tools/release-smoke.sh use the same value). Bump deliberately, with all four in step.
 GORELEASER_VERSION := v2.20.0
 
-.PHONY: help build build-api build-cli build-egress-extproc test lint run-local dev deps clean demo e2e e2e-race resilience examples-test release-smoke update-price-catalog \
+.PHONY: help build build-api build-cli build-egress-extproc test lint run-local dev deps clean demo e2e e2e-race e2e-replicas resilience examples-test release-smoke update-price-catalog \
         infra infra-plan infra-destroy deploy deploy-dry verify \
         docker-up docker-down console console-screenshots
 
@@ -98,6 +98,9 @@ e2e: ## End-to-end tests: real aiplex-api + aiplex CLI against local mock upstre
 e2e-race: ## End-to-end tests with aiplex-api built with the race detector
 	E2E_RACE=1 $(GO) test -tags e2e ./tests/e2e/ -count=1 -v
 
+e2e-replicas: ## End-to-end tests on two API replicas and PostgreSQL (needs AIPLEX_TEST_POSTGRES_DSN)
+	E2E_REPLICAS=2 $(GO) test -tags e2e ./tests/e2e/ -count=1 -v
+
 resilience: ## Exercise quota recovery, provider outages and load against local fixtures
 	$(GO) test ./internal/registry/sqlstore ./pkg/quotaplex -run '^Test((SQLite|Postgres)Resilience|QuotaPlexScale4kConcurrentPrincipals)' -count=1 -v
 	$(GO) test -tags e2e ./tests/e2e -run '^Test(ResilienceProviderRecovery|ReliabilityAndRouting|RoutingQuotaDenialIsFinalByDefault)$$' -count=1 -v
@@ -129,7 +132,7 @@ analyze: ## Analyze tenant, accounting and sandbox contracts with local doubles
 
 lint-go: ## Run vet and the same Go lint checks as CI
 	$(GO) vet ./...
-	$(GO) vet -tags=e2e ./tests/e2e
+	$(GO) vet -tags=e2e ./tests/e2e/...
 	python3 -B tools/analyze.py
 	@golangci-lint version | grep -Fq 'version $(GOLANGCI_VERSION) ' || { echo "Need golangci-lint v$(GOLANGCI_VERSION)"; exit 1; }
 	golangci-lint run

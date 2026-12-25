@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -287,14 +288,23 @@ func TestTelemetryEndToEnd(t *testing.T) {
 		}
 	}
 
-	// /metrics serves Prometheus text (development mode, no metrics token).
-	m := e.do("GET", "/metrics", "")
-	if m.Status != 200 || !strings.Contains(m.Body, "gen_ai_client_inference_duration_seconds") || !strings.Contains(m.Body, "mcp_client_operation_duration_seconds") {
-		t.Fatalf("metrics: %d\n%s", m.Status, m.Body)
-	}
-	if strings.Contains(m.Body, chatRec.TraceID) || strings.Contains(m.Body, chatRec.ID) {
-		t.Fatal("metrics carry per-request identifiers")
-	}
+	// /metrics serves Prometheus text (development mode, no metrics token). Each
+	// replica counts the calls that it served itself.
+	missing := []string{"gen_ai_client_inference_duration_seconds", "mcp_client_operation_duration_seconds"}
+	eventually(t, 10*time.Second, func() error {
+		m := e.do("GET", "/metrics", "")
+		if m.Status != 200 {
+			return fmt.Errorf("metrics: %d %s", m.Status, m.Body)
+		}
+		if strings.Contains(m.Body, chatRec.TraceID) || strings.Contains(m.Body, chatRec.ID) {
+			t.Fatal("metrics carry per-request identifiers")
+		}
+		missing = slices.DeleteFunc(missing, func(name string) bool { return strings.Contains(m.Body, name) })
+		if len(missing) > 0 {
+			return fmt.Errorf("no replica has shown %v", missing)
+		}
+		return nil
+	})
 }
 
 func containsSub(list []string, sub string) bool {

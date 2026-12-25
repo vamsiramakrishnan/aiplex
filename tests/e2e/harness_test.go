@@ -10,7 +10,9 @@
 //	go test -tags e2e ./tests/e2e/ -count=1
 //
 // E2E_RACE=1 builds the API with the race detector (used for the concurrency
-// tests; slower). E2E_KEEP_LOGS=1 keeps API logs in the test's temp dir.
+// tests; slower). E2E_REPLICAS=2 runs two API processes on one PostgreSQL
+// database behind every stack. E2E_KEEP_LOGS=1 keeps API logs in the test's
+// temp dir.
 package e2e
 
 import (
@@ -50,8 +52,8 @@ func TestMain(m *testing.M) {
 	if binary := os.Getenv("E2E_UNIFIED_BINARY"); binary != "" {
 		info, err := os.Stat(binary)
 		if !filepath.IsAbs(binary) || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 ||
-			os.Getenv("E2E_RACE") == "1" || os.Getenv("E2E_API_SOURCE") != "" || os.Getenv("E2E_CLI_SOURCE") != "" {
-			fmt.Fprintln(os.Stderr, "E2E_UNIFIED_BINARY requires an absolute executable path and no race or source overrides")
+			os.Getenv("E2E_RACE") == "1" || os.Getenv("E2E_REPLICAS") != "" || os.Getenv("E2E_API_SOURCE") != "" || os.Getenv("E2E_CLI_SOURCE") != "" {
+			fmt.Fprintln(os.Stderr, "E2E_UNIFIED_BINARY requires an absolute executable path and no race, replica or source overrides")
 			os.Exit(2)
 		}
 		apiBin, cliBin, binDir = binary, binary, filepath.Dir(binary)
@@ -109,7 +111,18 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "build aiplex:", cliErr)
 		os.Exit(1)
 	}
+	cleanup := func() error { return nil }
+	if os.Getenv("E2E_REPLICAS") != "" {
+		if cleanup, err = useReplicas(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	code := m.Run()
+	if err := cleanup(); err != nil {
+		fmt.Fprintln(os.Stderr, "remove the data of the replicas:", err)
+		code = max(code, 1)
+	}
 	os.RemoveAll(dir)
 	os.Exit(code)
 }

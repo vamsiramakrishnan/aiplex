@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -144,14 +145,18 @@ func Listen(h http.Handler) (*http.Server, string, error) {
 	return srv, "http://" + l.Addr().String(), nil
 }
 
-// FreePort returns a currently unused loopback port.
-func FreePort() (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
+// FreePort returns a loopback port that nobody listens on. The caller opens it a
+// little later, so it lies below the ports that the system gives to outgoing
+// connections: one of those could take it in the meantime.
+func FreePort() (port int, err error) {
+	for range 50 {
+		port = 20000 + mathrand.IntN(12000)
+		var l net.Listener
+		if l, err = net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port)); err == nil {
+			return port, l.Close()
+		}
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port, nil
+	return 0, err
 }
 
 // ProviderOrigin is the HTTPS origin of a real provider.

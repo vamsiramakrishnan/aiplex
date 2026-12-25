@@ -643,6 +643,7 @@ upstream is a local mock on loopback. The suite needs no network, Docker or clou
 ```sh
 make e2e          # go test -tags e2e ./tests/e2e/ -count=1 -v
 make e2e-race     # the same, with aiplex-api built with the race detector (E2E_RACE=1)
+make e2e-replicas # the same, on two API replicas and PostgreSQL (E2E_REPLICAS=2)
 ```
 
 The harness builds `aiplex-api` and `aiplex` from this repository into a temporary directory when it
@@ -651,9 +652,14 @@ starts. A test that reports a data race in the API log fails.
 | Variable | Effect |
 | --- | --- |
 | `E2E_RACE=1` | Builds the API with `-race`. Used by `make e2e-race`. |
+| `E2E_REPLICAS=2` | Every stack runs this many API processes on one PostgreSQL database, and each request goes to the next of them. Used by `make e2e-replicas`. `AIPLEX_TEST_POSTGRES_DSN` names a disposable database; the run removes the schemas it creates. |
 | `E2E_KEEP_LOGS=1` | Keeps each test's API log. The log is written to the system temporary directory as `aiplex-e2e-<test name>.log`. A failed test always keeps its log. |
 
 `tests/e2e` runs the compiled binaries against local services. Its tests cover authorization, model protocols, tools, agent connections, harness configuration, usage and restarts.
+
+A test must not depend on which replica answers. If it is about something that one API process keeps
+for itself, such as circuit breakers, cached answers or the data of the memory store, start the stack
+with `oneProcess`. It then runs one process in every mode.
 
 ## Demo
 

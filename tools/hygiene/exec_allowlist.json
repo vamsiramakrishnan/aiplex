@@ -71,6 +71,10 @@
     {
       "path": "pkg/pricecatalog/genmodelsdev/main.go",
       "reason": "Offline generator tool invoking git/node to refresh models.dev price snapshots"
+    },
+    {
+      "path": "tests/e2e/replicas/main.go",
+      "reason": "End-to-end suite (//go:build e2e) runs several aiplex-api processes behind one address"
     }
   ]
 }

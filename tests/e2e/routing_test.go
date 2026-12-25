@@ -65,7 +65,8 @@ func TestReliabilityAndRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { srv.Close() })
-	e := start(t, withProviderSecrets, func(o *devstack.Options) {
+	// Breakers and cached answers are not shared between replicas.
+	e := start(t, withProviderSecrets, oneProcess, func(o *devstack.Options) {
 		o.Env = append(o.Env, "OTEL_EXPORTER_OTLP_ENDPOINT="+receiverURL, "OTEL_BSP_SCHEDULE_DELAY=100", "OTEL_METRIC_EXPORT_INTERVAL=500")
 		// The route-span assertion requires every local test request sampled.
 		o.Env = append(o.Env, "OTEL_TRACES_SAMPLER=always_on")

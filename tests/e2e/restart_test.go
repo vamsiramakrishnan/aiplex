@@ -17,7 +17,7 @@ import (
 // instead of printing a bare 404, and with the API stopped it must say how
 // to start one.
 func TestRestartAndStoppedServerErrorsAreClear(t *testing.T) {
-	e := start(t)
+	e := start(t, oneProcess)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if _, err := e.stack.Seed(ctx, devstack.SeedOptions{}); err != nil {

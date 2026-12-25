@@ -378,6 +378,54 @@ jobs:
       - name: End-to-end (real binaries, local mocks; API under -race)
         run: AIPLEX_REQUIRE_BILLING_COMPARE=1 make e2e-race
 
+  e2e-replicas:
+    name: End-to-end (two replicas)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: aiplex_test
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: aiplex_test
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=1g
+          --health-cmd "pg_isready -U aiplex_test -d aiplex_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Restore GOCACHEPROG store
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/gocacheprog-store
+          key: gocacheprog-${{ runner.os }}-e2e-replicas-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            gocacheprog-${{ runner.os }}-e2e-replicas-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-race-
+
+      - name: Configure GOCACHEPROG
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
+          echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
+
+      - name: End-to-end (real binaries, local mocks; two API replicas on PostgreSQL)
+        env:
+          AIPLEX_TEST_POSTGRES_DSN: postgres://aiplex_test:local-test-only@127.0.0.1:5432/aiplex_test?sslmode=disable
+        run: AIPLEX_REQUIRE_BILLING_COMPARE=1 make e2e-replicas
+
   demo-and-examples:
     name: Demo & Examples
     runs-on: ubuntu-latest
@@ -886,6 +934,7 @@ jobs:
       - test
       - test-heavy
       - e2e-race
+      - e2e-replicas
       - demo-and-examples
       - console
       - docs-site

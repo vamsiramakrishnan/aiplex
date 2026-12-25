@@ -46,7 +46,7 @@ make demo                       # scripted first run of `aiplex dev`; exits non-
 make examples-test              # every example in examples/, against `aiplex dev`
 ```
 
-`make e2e-race` builds the API with the race detector. Some tests (the Firestore emulator lane) skip unless `FIRESTORE_EMULATOR_HOST` is set; see [production qualification](docs/production-qualification.md) to run them.
+`make e2e-race` builds the API with the race detector. `make e2e-replicas` runs the same tests on two API replicas and PostgreSQL; use it for a change to anything that is stored, counted or cached. Some tests (the Firestore emulator lane) skip unless `FIRESTORE_EMULATOR_HOST` is set; see [production qualification](docs/production-qualification.md) to run them.
 
 ### Test sizes
 

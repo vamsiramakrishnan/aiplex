@@ -350,7 +350,7 @@ func TestBudgetsCostCountsToolCallsOnlyWhenOptedIn(t *testing.T) {
 
 // Local state is in memory: a restart of the API forgets budgets and counters.
 func TestBudgetsLocalRestartLosesInMemoryState(t *testing.T) {
-	e, caller := budgetEnv(t)
+	e, caller := budgetEnv(t, oneProcess)
 	alice := caller("alice", "eng")
 	e.mustCLI("budgets", "create", "eng", "--unit", "requests", "--amount", "1", "--window", "day", "--group", "eng")
 	if resp := e.chat(alice, "mock-gpt"); resp.Status != 200 {
