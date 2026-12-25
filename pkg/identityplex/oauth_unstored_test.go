@@ -337,7 +337,8 @@ func TestCloseEndsTheWaitForAClaim(t *testing.T) {
 }
 
 // All sessions stay reserved in an outage, although the replica tries to store
-// only a few of them. Afterwards it does not take long.
+// only a few of them. Afterwards it stores all of them in two rounds, also if
+// they were refreshed at the same moment.
 func TestManyKeptSessions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const users = 1000
@@ -370,7 +371,7 @@ func TestManyKeptSessions(t *testing.T) {
 			t.Fatalf("%.0f attempts per minute", perMinute)
 		}
 		store.refuse.Store(0)
-		bubble.Pass(time.Minute)
+		bubble.Pass(22 * time.Second)
 		for i := range users {
 			sealed, err := store.Get(t.Context(), "acme", identityplex.SessionStoreKey("acme", fmt.Sprint("user-", i), "google-ws"))
 			if err != nil || !strings.Contains(string(sealed), "new-refresh-") {

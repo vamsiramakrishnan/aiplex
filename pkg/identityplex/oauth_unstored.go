@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	mathrand "math/rand/v2"
 	"sync"
 	"time"
 
@@ -81,12 +82,14 @@ func (u *unstoredSessions) add(s unstoredSession, retry func()) {
 	telemetry.Metrics().AddOAuthSessionsNotStored(context.Background(), 1)
 }
 
-// again restarts the timer unless the session was dropped.
+// again restarts the timer unless the session was dropped. Sessions that were
+// refreshed together must not come back together: storeAgain takes only a few at
+// a time, and the others would wait for another round.
 func (u *unstoredSessions) again(key, version string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if s := u.entries[key]; s != nil && s.version == version {
-		s.retry.Reset(storeRetryWait)
+		s.retry.Reset(storeRetryWait + mathrand.N(time.Second))
 	}
 }
 
