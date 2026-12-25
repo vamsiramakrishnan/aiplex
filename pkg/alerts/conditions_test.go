@@ -437,30 +437,45 @@ func TestConditionsForgetOnlyWhatIsOldAndCompletelyRead(t *testing.T) {
 	}
 }
 
+// A replica stops while the receiver has the second of three alerts. The answer
+// still counts if it comes soon. The third alert is left to another replica.
 func TestConditionsCloseGivesUpTheClaim(t *testing.T) {
-	captureLogs(t)
-	synctest.Test(t, func(t *testing.T) {
-		block := make(chan struct{})
-		defer close(block)
-		ops := &receiver{answer: func(n int, _ hit, _ http.ResponseWriter) {
-			if n == 2 {
-				<-block
-			}
-		}}
-		c := &cluster{network: network{"ops": ops}, store: resources.NewMemoryStore()}
-		c.set([]WebhookSpec{hook("ops", "ops")}, expiry("b1", "expired"), expiry("b2", "expiring"))
-		_, stop := c.start(1)
-		synctest.Wait()
-		if rec := c.record(t); len(ops.got()) != 2 || rec.Owner == "" || !rec.Conditions[c.standing[1].key()].RaisedAt.Equal(bubble.Start) {
-			t.Fatalf("%d requests while the record says %+v", len(ops.got()), rec)
-		}
-		stop()
-		rec := c.record(t)
-		accepted := func(i int) bool { return !rec.Conditions[c.standing[i].key()].AcceptedAt.IsZero() }
-		if rec.Owner != "" || !rec.LeaseUntil.IsZero() || !accepted(0) || accepted(1) {
-			t.Fatalf("record after Close: %+v", rec)
-		}
-	})
+	for name, tc := range map[string]struct {
+		answer, closed time.Duration
+		accepted       []bool
+	}{
+		"the answer is under way": {answer: time.Second, closed: time.Second, accepted: []bool{true, true, false}},
+		"no answer":               {answer: time.Hour, closed: closeGrace, accepted: []bool{true, false, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			captureLogs(t)
+			synctest.Test(t, func(t *testing.T) {
+				ops := &receiver{answer: func(n int, _ hit, _ http.ResponseWriter) {
+					if n == 2 {
+						bubble.Take(tc.answer)
+					}
+				}}
+				defer bubble.Pass(tc.answer) // the receiver has to end before the bubble does
+				c := &cluster{network: network{"ops": ops}, store: resources.NewMemoryStore()}
+				c.set([]WebhookSpec{hook("ops", "ops")}, expiry("b1", "expired"), expiry("b2", "expiring"), expiry("b3", "expiring"))
+				_, stop := c.start(1)
+				synctest.Wait()
+				if rec := c.record(t); len(ops.got()) != 2 || rec.Owner == "" || !rec.Conditions[c.standing[1].key()].RaisedAt.Equal(bubble.Start) {
+					t.Fatalf("%d requests while the record says %+v", len(ops.got()), rec)
+				}
+				stop()
+				rec := c.record(t)
+				if took := bubble.Elapsed(); took != tc.closed || rec.Owner != "" || !rec.LeaseUntil.IsZero() {
+					t.Errorf("closed after %s, want %s, with the record %+v", took, tc.closed, rec)
+				}
+				for i, want := range tc.accepted {
+					if state := rec.Conditions[c.standing[i].key()]; state.AcceptedAt.IsZero() == want {
+						t.Errorf("alert %d: accepted at %s, want accepted: %t", i, state.AcceptedAt, want)
+					}
+				}
+			})
+		})
+	}
 }
 
 // A webhook's record stays far below the 1 MiB that a resource may have, also with

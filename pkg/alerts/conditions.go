@@ -38,6 +38,8 @@ const (
 	conditionMemory = 24 * time.Hour
 	// maxConcurrentRounds bounds database work and connections.
 	maxConcurrentRounds = 8
+	// closeGrace is how long Close waits for the answer to a request.
+	closeGrace = 2 * time.Second
 )
 
 // conditionBackoff is the pause after a failed round. It is stored, so it holds
@@ -164,13 +166,15 @@ type ConditionConfig struct {
 // Conditions sends standing conditions to the webhooks that subscribe to them,
 // once per webhook and state for all replicas together.
 type Conditions struct {
-	cfg    ConditionConfig
-	owner  string
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
-	places chan struct{}
-	rounds sync.WaitGroup
+	cfg   ConditionConfig
+	owner string
+	// ctx ends when Close is called. The context of the requests ends closeGrace
+	// later.
+	ctx, requests context.Context
+	cancel, abort context.CancelFunc
+	done          chan struct{}
+	places        chan struct{}
+	rounds        sync.WaitGroup
 
 	mu   sync.Mutex
 	busy map[laneKey]bool // webhooks with a round in progress on this replica
@@ -183,14 +187,19 @@ func StartConditions(cfg ConditionConfig) *Conditions {
 		done: make(chan struct{}), places: make(chan struct{}, maxConcurrentRounds),
 		busy: map[laneKey]bool{},
 	}
-	c.ctx, c.cancel = context.WithCancel(context.Background())
+	c.requests, c.abort = context.WithCancel(context.Background())
+	c.ctx, c.cancel = context.WithCancel(c.requests)
 	go c.run()
 	return c
 }
 
-// Close stops the checks, aborts requests in flight and gives up the claims.
+// Close stops the checks and gives up the claims. It waits a moment for the
+// answer to a request that is under way. The receiver has the alert already and
+// would get it again otherwise.
 func (c *Conditions) Close() {
 	c.cancel()
+	defer c.abort()
+	defer time.AfterFunc(closeGrace, c.abort).Stop()
 	<-c.done
 	c.rounds.Wait()
 }
@@ -325,7 +334,7 @@ func (c *Conditions) round(key laneKey, wh WebhookSpec, standing []Condition, co
 // offer sends the due conditions one after another until one fails.
 func (c *Conditions) offer(key laneKey, wh WebhookSpec, rec *deliveryRecord, due []Condition, end time.Time) {
 	waited := false // for the receiver, before the alert that is next
-	for len(due) > 0 && time.Now().Before(end) {
+	for len(due) > 0 && time.Now().Before(end) && c.ctx.Err() == nil {
 		cond := due[0]
 		state := rec.Conditions[cond.key()]
 		ev := cloneEvent(cond.Event)
@@ -333,7 +342,7 @@ func (c *Conditions) offer(key laneKey, wh WebhookSpec, rec *deliveryRecord, due
 		if ev.Timestamp.IsZero() {
 			ev.Timestamp = state.RaisedAt
 		}
-		got := c.cfg.Dispatcher.send(c.ctx, wh, ev)
+		got := c.cfg.Dispatcher.send(c.requests, wh, ev)
 		if c.ctx.Err() != nil && !got.res.Delivered {
 			return
 		}

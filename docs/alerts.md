@@ -109,7 +109,8 @@ delivered.
 ## Delivery
 
 AIPlex delivers an alert at least once within the limits below. A receiver can
-get the same alert twice, for example when its answer was lost. Drop an alert
+get the same alert twice, for example when its answer was lost, or did not come
+within the 2 seconds that a replica waits for it when it shuts down. Drop an alert
 whose `X-Aiplex-Delivery` you have already seen. Alerts can arrive out of order;
 `timestamp` says when each was raised.
 
