@@ -914,7 +914,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Run golangci-lint (unused, ineffassign, staticcheck)
-        uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
       - name: Fetch PR base ref
@@ -924,7 +924,7 @@ jobs:
         run: git fetch --no-tags origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
       - name: Run golangci-lint (PR complexity, length & errcheck)
         if: github.event_name == 'pull_request' && github.base_ref != ''
-        uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
           args: --enable=gocyclo,funlen,errcheck --new-from-rev=origin/${{ github.base_ref }}
