@@ -3,6 +3,7 @@
 // Console; the full crawl, all flows, visual baselines and edge coverage run
 // nightly (see console/README.md, "Browser checks").
 import { test, expect, screen, expectAccessible, expectNoProblems, consoleURL } from './fixtures.mjs'
+import { installGraphKit, readExercised, recordEdges } from '../graph.mjs'
 
 test('a person signs in with a bearer token and lands on the overview', async ({ signIn, harness }) => {
   const s = await signIn('anonymous')
@@ -155,4 +156,20 @@ test('an admin opens a quota record and its raw form, and moves between fleet sc
   await page.waitForURL('**/fleet/rings')
   await expectAccessible(page, '/fleet/rings')
   await expectNoProblems(s)
+})
+
+// The nightly edge coverage counts on this file and flows.mjs to report what they click.
+test('a click is recorded even if its page is left at once', async ({ browser }, testInfo) => {
+  const dir = testInfo.outputPath('edges')
+  const context = await browser.newContext()
+  await installGraphKit(context)
+  await recordEdges(context, 'test', dir)
+  await context.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<button>First</button><button>Second</button>' }))
+  const page = await context.newPage()
+  for (const name of ['First', 'Second']) {
+    await page.goto(consoleURL)
+    await page.getByRole('button', { name }).click()
+  }
+  await context.close()
+  expect(readExercised(dir).map((edge) => edge.action)).toEqual(['button:First', 'button:Second'])
 })

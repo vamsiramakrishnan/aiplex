@@ -84,12 +84,12 @@ export function graphKit() {
 // page has been quiet for 300 ms (at most 3 s), or not at all when the page is
 // left first. Edge identity does not depend on the destination.
 function recorder() {
-  let seq = 0
   document.addEventListener('click', (event) => {
     const kit = window.__aiplexGraph
     const el = kit?.controlOf(event.target)
     if (!el || !window.__aiplexEdge) return
-    const id = ++seq
+    // Not a counter: the next page would begin again and take the place of an edge that waits for its destination.
+    const id = crypto.randomUUID()
     window.__aiplexEdge({ id, from: kit.nodeOf(), action: kit.actionOf(el) })
     let timer
     const done = () => { observer.disconnect(); clearTimeout(timer); clearTimeout(limit); window.__aiplexEdge({ id, to: kit.nodeOf() }) }
@@ -108,27 +108,20 @@ export async function installGraphKit(context) {
 }
 
 /**
- * Records the edges the pages of this context exercise into
- * $AIPLEX_E2E_EDGES_DIR/<source>-<pid>.jsonl. Does nothing when the variable is unset.
+ * Records the edges the pages of this context exercise into <dir>/<source>-<pid>.jsonl.
+ * Does nothing without a directory.
  */
-export async function recordEdges(context, source) {
-  const dir = process.env.AIPLEX_E2E_EDGES_DIR
+export async function recordEdges(context, source, dir = process.env.AIPLEX_E2E_EDGES_DIR) {
   if (!dir) return
   fs.mkdirSync(dir, { recursive: true })
   const file = path.join(dir, `${source.replace(/[^\w.-]+/g, '_')}-${process.pid}.jsonl`)
   const pending = new Map()
-  const pageIds = new WeakMap()
-  let pages = 0
-  const track = (page) => { pageIds.set(page, ++pages) }
-  context.pages().forEach(track)
-  context.on('page', track)
   const write = (edge) => fs.appendFileSync(file, JSON.stringify({ from: edge.from, action: edge.action, to: edge.to ?? null, source }) + '\n')
-  await context.exposeBinding('__aiplexEdge', ({ page }, edge) => {
-    const key = (page ? pageIds.get(page) : 0) + ':' + edge.id
-    if (edge.from !== undefined) { pending.set(key, edge); return }
-    const open = pending.get(key)
+  await context.exposeBinding('__aiplexEdge', (_, edge) => {
+    if (edge.from !== undefined) { pending.set(edge.id, edge); return }
+    const open = pending.get(edge.id)
     if (!open) return
-    pending.delete(key)
+    pending.delete(edge.id)
     write({ ...open, to: edge.to })
   })
   const flush = () => { for (const edge of pending.values()) write(edge); pending.clear() }
