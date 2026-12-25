@@ -2365,6 +2365,20 @@ class _ClientWave4Mixin:
             self._request("PUT", f"/api/v1/a2a/connections/{quoted}/shares", json_body=body, headers=headers)
         )
 
+    def quarantine_agent_connection(self, connection_id: str, reason: str = "") -> TrustQuarantineResult:
+        """Refuse all calls of a saved agent connection, also after a change of its settings."""
+        quoted = _quote_segment(connection_id, "connection_id")
+        return TrustQuarantineResult.from_wire(
+            self._request("POST", f"/api/v1/a2a/connections/{quoted}/quarantine", json_body={"reason": reason})
+        )
+
+    def clear_agent_connection_quarantine(self, connection_id: str, reason: str = "") -> TrustQuarantineResult:
+        """End the quarantine of a saved agent connection, whether an operator or feedback caused it."""
+        quoted = _quote_segment(connection_id, "connection_id")
+        return TrustQuarantineResult.from_wire(
+            self._request("DELETE", f"/api/v1/a2a/connections/{quoted}/quarantine", json_body={"reason": reason})
+        )
+
     def get_agent_connection_trust(self, connection_id: str) -> TrustSummary:
         """Fetch earned trust metrics for a saved agent connection."""
         quoted = _quote_segment(connection_id, "connection_id")

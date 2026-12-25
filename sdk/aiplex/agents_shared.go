@@ -477,6 +477,30 @@ func (c *Client) UpdateAgentConnectionShares(ctx context.Context, connectionID s
 	return &out, nil
 }
 
+// QuarantineAgentConnection refuses all calls of a saved agent-connection, also after a
+// change of its settings, until ClearAgentConnectionQuarantine (operators). A connection
+// has no versions, so in may only hold a reason.
+func (c *Client) QuarantineAgentConnection(ctx context.Context, connectionID string, in TrustGovernanceInput) (*TrustQuarantineResult, error) {
+	return c.changeConnectionQuarantine(ctx, http.MethodPost, connectionID, in)
+}
+
+// ClearAgentConnectionQuarantine ends the quarantine of a saved agent-connection, whether
+// an operator or negative feedback caused it (operators).
+func (c *Client) ClearAgentConnectionQuarantine(ctx context.Context, connectionID string, in TrustGovernanceInput) (*TrustQuarantineResult, error) {
+	return c.changeConnectionQuarantine(ctx, http.MethodDelete, connectionID, in)
+}
+
+func (c *Client) changeConnectionQuarantine(ctx context.Context, method, connectionID string, in TrustGovernanceInput) (*TrustQuarantineResult, error) {
+	if err := validateResourceID(connectionID); err != nil {
+		return nil, inputErr("invalid agent connection ID")
+	}
+	var out TrustQuarantineResult
+	if err := c.do(ctx, method, "/api/v1/a2a/connections/"+url.PathEscape(connectionID)+"/quarantine", in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // GetAgentConnectionTrust returns the earned trust summary for a saved agent-connection.
 func (c *Client) GetAgentConnectionTrust(ctx context.Context, connectionID string) (*TrustSummary, error) {
 	if err := validateResourceID(connectionID); err != nil {

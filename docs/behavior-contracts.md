@@ -422,7 +422,9 @@ Count against a version only what it failed itself. A refusal by AIPlex, a mista
 of a caller and an error class that nobody has judged say nothing about it. One
 person cannot lower the tier of a version for the others. Only an operator or
 the judgement of several people quarantines it. The record says why, and an
-operator can end it for every kind that can be quarantined.
+operator can end it for every kind that can be quarantined. If a quarantine changes after
+a clear has read it and before the clear ends it, the newer decision holds and the clear
+fails with its reason.
 
 ### `workspace.evidence` Distinguish stored facts from unverified reports
 

@@ -3274,6 +3274,26 @@ export class AiplexClient {
     );
   }
 
+  /** Refuses all calls of a saved agent connection, also after a change of its settings. */
+  public async quarantineAgentConnection(connectionId: string, reason = ""): Promise<TrustQuarantineResult> {
+    validateId(connectionId, "connectionId");
+    return parseTrustQuarantineResult(
+      await this.#request("POST", `/api/v1/a2a/connections/${encodeResourceId(connectionId)}/quarantine`, {
+        body: { reason },
+      }),
+    );
+  }
+
+  /** Ends the quarantine of a saved agent connection, whether an operator or feedback caused it. */
+  public async clearAgentConnectionQuarantine(connectionId: string, reason = ""): Promise<TrustQuarantineResult> {
+    validateId(connectionId, "connectionId");
+    return parseTrustQuarantineResult(
+      await this.#request("DELETE", `/api/v1/a2a/connections/${encodeResourceId(connectionId)}/quarantine`, {
+        body: { reason },
+      }),
+    );
+  }
+
   public async getAgentConnectionTrust(connectionId: string): Promise<TrustSummary> {
     validateId(connectionId, "connectionId");
     return parseTrustSummary(

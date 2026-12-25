@@ -15,6 +15,8 @@ The A2A connections API manages the agent runtimes that a tenant can call: Googl
 | PUT | `/api/v1/a2a/connections/{id}` | Create or replace an agent connection | `admin` or `deployer` outside development mode |
 | DELETE | `/api/v1/a2a/connections/{id}` | Delete an agent connection | `admin` or `deployer` outside development mode |
 | POST | `/api/v1/a2a/connections/{id}/invoke` | Invoke a native agent through a connection | Verified identity, tenant and a per-operation grant `a2a:agent:{id}:{operation}` |
+| GET | `/api/v1/a2a/connections/{id}/trust` | Read the trust that the agent has earned and whether it is quarantined | `admin` or `deployer`, or a caller who can use the connection |
+| POST, DELETE | `/api/v1/a2a/connections/{id}/quarantine` | Refuse all calls of the connection, or end that ([how trust is earned and lost](../library/a2a-skills-audit.md#how-trust-is-earned-and-lost)). The optional body is `{"reason":"..."}` | `admin` or `deployer` outside development mode |
 | GET | `/api/v1/a2a/agents` | List Agent Cards of running A2APlex agent instances | `admin` or `deployer` outside development mode |
 | GET | `/api/v1/a2a/delegations` | List recent reported delegations | `admin` or `deployer` outside development mode |
 | GET | `/api/v1/a2a/delegations/{id}` | Read one reported delegation | `admin` or `deployer` outside development mode |
@@ -201,6 +203,7 @@ On success the upstream response is returned with its own status code. The handl
 | 401 | `IDENTITY_REQUIRED` | No verified identity for the call |
 | 403 | `TENANT_REQUIRED` | No verified tenant binding |
 | 403 | `ACTION_DENIED` | The grant `a2a:agent:{id}:{operation}` is missing, or the current grant is missing at dispatch |
+| 403 | `TRUST_POLICY_DENIED` | The connection is quarantined |
 | 404 | `NOT_FOUND` | No connection with this identifier in the tenant |
 | 500 | `RESOURCE_ERROR` | Resource store unavailable or the saved connection cannot be read |
 | 502 | `INVOCATION_FAILED` | The call failed before the first byte of an answer was received. If it failed on the way to the agent, the message says whether the request was sent. A call for which AIPlex got no token has this code too; nothing was sent then. |

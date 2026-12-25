@@ -1,8 +1,12 @@
 package trust
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,7 +47,8 @@ func (u *used) call(who, status, class string) {
 	if err := u.ledger.Append(u.Context(), usageledger.Record{
 		ID: u.last, TenantID: u.target.TenantID, StartedAt: u.now, FinishedAt: u.now, Plane: u.target.Plane, Operation: "query",
 		ResourceID: u.target.ResourceID, ResourceDigest: u.target.TargetDigest, PrincipalID: who, CallerKind: sharing.CallerUser,
-		Status: status, ErrorClass: class, Source: usageledger.SourceManaged, Requests: 1, Cost: usageledger.UnknownCost(),
+		Status: status, ErrorClass: class, HTTPStatus: map[string]int{"invalid_request": 400, "share_denied": 403}[class],
+		Source: usageledger.SourceManaged, Requests: 1, Cost: usageledger.UnknownCost(),
 	}); err != nil {
 		u.Fatal(err)
 	}
@@ -195,6 +200,70 @@ func (u *used) lock220(reason string) {
 	}
 }
 
+// lockedOn220 evaluates the version as a replica of 2.2.0 does, and stores its lock. For
+// judgements and refusals that replica does not go by the time: it subtracts what an
+// operator had seen, which it finds in the record of the version itself.
+func (u *used) lockedOn220() bool {
+	u.Helper()
+	ctx := u.Context()
+	all, own, _, err := u.loadEvaluateState(ctx, u.target, &Summary{})
+	if err != nil {
+		u.Fatal(err)
+	}
+	if all != nil && all.Active || own != nil && own.Active {
+		return true
+	}
+	var seen QuarantineRecord
+	var cleared time.Time
+	if own != nil && own.ClearedAt != nil {
+		seen, cleared = *own, *own.ClearedAt
+	}
+	records, _, err := u.scanResourceRecords(ctx, "t1", u.target.Plane, "helper")
+	if err != nil {
+		u.Fatal(err)
+	}
+	inARow, broken, refused, last := 0, false, map[string]bool{}, map[string]usageledger.Feedback{}
+	for _, r := range records { // the latest first
+		switch {
+		case r.Status == usageledger.StatusDenied:
+			refused[r.PrincipalID], broken = true, true
+			continue
+		case r.HTTPStatus >= 400 && r.HTTPStatus < 500:
+			continue
+		case r.Status == usageledger.StatusOK || !r.StartedAt.After(cleared):
+			broken = true
+		case !broken:
+			inARow++
+		}
+		history, err := u.judgements.History(ctx, "t1", r.ID, usageledger.MaxFeedbackHistory)
+		if err != nil {
+			u.Fatal(err)
+		}
+		for _, f := range slices.Backward(history) {
+			if !f.CreatedAt.Before(last[f.By].CreatedAt) {
+				last[f.By] = f
+			}
+		}
+	}
+	negative := int64(0)
+	for _, f := range last {
+		if f.Score < 0 {
+			negative++
+		}
+	}
+	switch {
+	case inARow >= 5:
+		u.lock220(fmt.Sprintf("auto_quarantine: %d consecutive errors", inARow))
+	case negative-seen.ClearedNegativePrincipals >= 3:
+		u.lock220(fmt.Sprintf("auto_quarantine: %d negative feedback principals", negative))
+	case int64(len(refused))-seen.ClearedPolicyDenials >= 5:
+		u.lock220(fmt.Sprintf("auto_quarantine: %d policy denials", len(refused)))
+	default:
+		return false
+	}
+	return true
+}
+
 // 2.2.0 locked an agent for errors in a row and for refused callers, and stored that.
 func TestAutomaticQuarantinesOf220(t *testing.T) {
 	for reason, holds := range map[string]bool{
@@ -228,9 +297,114 @@ func TestAutomaticQuarantinesOf220(t *testing.T) {
 	}
 }
 
+// A clear ends the quarantines of what it names: one version, or all of them.
+func TestClearEndsWhatItNames(t *testing.T) {
+	versions := []string{testDigestA, "sha256:" + strings.Repeat("b", 64)}
+	names := func(decision, digest string) bool { return decision == "" || decision == digest }
+	for _, closed := range append(versions, "") {
+		for _, cleared := range append(versions, "") {
+			u := newUsed(t)
+			_, err := u.Quarantine(t.Context(), operator, u.target.Plane, "helper", closed, "under review")
+			if err == nil {
+				_, err = u.ClearQuarantine(t.Context(), operator, u.target.Plane, "helper", cleared, "reviewed", versions...)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, version := range versions {
+				u.target.TargetDigest = version
+				if got := u.trust().Quarantined; got != (names(closed, version) && !names(cleared, closed)) {
+					t.Errorf("quarantine of %q, clear of %q: version %s is quarantined: %v", closed, cleared, version, got)
+				}
+			}
+		}
+	}
+}
+
+// busyStore lets something else happen before each of its reads and writes.
+type busyStore struct {
+	resources.Store
+	before func()
+}
+
+func (s busyStore) Get(ctx context.Context, tenant, kind, id string) (resources.Record, error) {
+	s.before()
+	return s.Store.Get(ctx, tenant, kind, id)
+}
+
+func (s busyStore) Put(ctx context.Context, rec resources.Record, revision uint64) (resources.Record, error) {
+	s.before()
+	return s.Store.Put(ctx, rec, revision)
+}
+
+// interrupted is the service for a call in which something else happens before the read or
+// write with this number.
+func (u *used) interrupted(step int, happens func()) *Service {
+	return NewService(u.ledger, busyStore{u.stored, func() {
+		if step == 0 {
+			u.now = u.now.Add(time.Second)
+			happens()
+		}
+		step--
+	}}, WithFeedbackStore(u.judgements), WithClock(func() time.Time { return u.now }))
+}
+
+// Of two operators who decide about an agent at the same moment, the one who quarantines it
+// prevails, unless the one who clears it had seen that quarantine.
+func TestQuarantineDuringAClear(t *testing.T) {
+	quarantine := func(s *Service, digest, reason string) QuarantineRecord {
+		q, err := s.Quarantine(t.Context(), operator, usageledger.PlaneA2A, "helper", digest, reason)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	clear := func(s *Service) (QuarantineRecord, error) {
+		versions := []string{testDigestA, "sha256:" + strings.Repeat("b", 64), testDigestA} // The last has the content of the first.
+		return s.ClearQuarantine(t.Context(), operator, usageledger.PlaneA2A, "helper", "", "reviewed", versions...)
+	}
+	for _, digest := range []string{testDigestA, ""} {
+		for step, during := 0, true; during; step++ {
+			u := newUsed(t)
+			quarantine(u.Service, digest, "first")
+			var second QuarantineRecord
+			var wasOpen bool
+			during = false
+			cleared, err := clear(u.interrupted(step, func() {
+				during, wasOpen = true, !u.trust().Quarantined
+				second = quarantine(u.Service, digest, "second")
+			}))
+			sum := u.trust()
+			switch {
+			case errors.Is(err, ErrQuarantineChanged) && strings.HasSuffix(err.Error(), ": second") && sum.QuarantineReason == "second": // The clear gives way and says why.
+			case err == nil && wasOpen && sum.QuarantineReason == "second": // The clear was done with this record.
+			case err == nil && !wasOpen && !sum.Quarantined && !second.UpdatedAt.After(cleared.UpdatedAt): // The clear has seen it.
+			default:
+				t.Errorf("quarantine of %q at %v, step %d of a clear at %v: %v, %+v", digest, second.UpdatedAt, step, cleared.UpdatedAt, err, sum)
+			}
+		}
+	}
+	for step := range 2 {
+		u := newUsed(t)
+		quarantine(u.interrupted(step, func() {
+			if _, err := clear(u.Service); err != nil {
+				t.Fatal(err)
+			}
+		}), testDigestA, "under review")
+		if !u.trust().Quarantined {
+			t.Errorf("a clear at step %d of a quarantine opened the version", step)
+		}
+	}
+	u := newUsed(t)
+	crowded := NewService(u.ledger, busyStore{u.stored, func() { quarantine(u.Service, testDigestA, "one more") }})
+	if _, err := crowded.Quarantine(t.Context(), operator, usageledger.PlaneA2A, "helper", testDigestA, "never stored"); !errors.Is(err, resources.ErrConflict) {
+		t.Errorf("a quarantine that could not be stored: %v", err)
+	}
+}
+
 // Whatever happened to an agent, and in whichever order, one decision of an operator opens
-// it, and only what people say afterwards locks it again. That is so too when 2.2.0 has
-// replaced the decision.
+// it until three more people judge it, also on a replica of 2.2.0 beside this one. What
+// 2.2.0 locks for errors is open here.
 func TestOneDecisionOpensAnAgent(t *testing.T) {
 	quarantine := func(digest string) func(*used) {
 		return func(u *used) {
@@ -239,31 +413,64 @@ func TestOneDecisionOpensAnAgent(t *testing.T) {
 			}
 		}
 	}
-	clear := func(u *used, digest string) {
-		if _, err := u.ClearQuarantine(t.Context(), operator, u.target.Plane, "helper", digest, "reviewed"); err != nil {
-			t.Fatal(err)
-		}
+	down := func(u *used) { u.byAll(1, usageledger.StatusError, "timeout") }
+	events := []struct {
+		name  string
+		event func(*used)
+	}{
+		{"quarantine", quarantine(testDigestA)},
+		{"quarantine of all versions", quarantine("")},
+		{"five errors", down},
+		{"three judgements", (*used).rejected},
+		{"three judgements of failures of AIPlex, and later ones of own mistakes", func(u *used) {
+			for _, who := range []string{"d", "e", "f"} {
+				u.call(who, usageledger.StatusError, "invocation_failed")
+				u.judge(who, -1)
+				u.call(who, usageledger.StatusError, "invalid_request")
+				u.judge(who, 1)
+			}
+		}},
+		{"five callers refused", func(u *used) {
+			for i := range 5 {
+				u.call(fmt.Sprint("stranger-", i), usageledger.StatusDenied, "share_denied")
+			}
+		}},
 	}
-	errors220 := func(u *used) { u.lock220("auto_quarantine: 5 consecutive errors") }
-	events := [4]func(*used){(*used).rejected, quarantine(testDigestA), quarantine(""), errors220}
-	for order := range 64 {
+	n := len(events)
+	for order := range n * n * n {
 		u := newUsed(t)
-		for _, event := range []int{order / 16, order / 4 % 4, order % 4} {
-			events[event](u)
-			u.trust()
+		var story []string
+		happens := func(what string, event func(*used)) (there, here bool) {
+			event(u)
+			story = append(story, what)
+			return u.lockedOn220(), u.trust().Quarantined
 		}
-		clear(u, "")
-		if got := u.trust(); got.Quarantined {
-			t.Errorf("order %d: closed after a decision about all versions: %+v", order, got)
+		expect := func(want bool, what string, event func(*used)) {
+			t.Helper()
+			if there, here := happens(what, event); there != want || here != want {
+				t.Errorf("%q: locked by 2.2.0 %v, by this version %v", story, there, here)
+			}
 		}
-		u.rejected()
-		if got := u.trust(); !got.Quarantined {
-			t.Errorf("order %d: open after new judgements: %+v", order, got)
+		clear := func(digest string) func(*used) {
+			return func(u *used) {
+				if _, err := u.ClearQuarantine(t.Context(), operator, u.target.Plane, "helper", digest, "reviewed", testDigestA); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
-		clear(u, testDigestA)
-		errors220(u)
-		if got := u.trust(); got.Quarantined {
-			t.Errorf("order %d: closed after 2.2.0 has replaced the decision: %+v", order, got)
+		for _, i := range []int{order / n / n, order / n % n, order % n} {
+			happens(events[i].name, events[i].event)
+		}
+		expect(false, "clear of all versions", clear(""))
+		for i, who := range []string{"x", "y", "z"} {
+			expect(i == 2, "judgement of "+who, func(u *used) {
+				u.call(who, usageledger.StatusOK, "")
+				u.judge(who, -1)
+			})
+		}
+		expect(false, "clear", clear(testDigestA))
+		if there, here := happens("five errors", down); !there || here {
+			t.Errorf("%q: locked by 2.2.0 %v, by this version %v", story, there, here)
 		}
 	}
 }

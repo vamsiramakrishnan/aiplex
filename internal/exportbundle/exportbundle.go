@@ -45,7 +45,7 @@ var Omissions = []Omission{
 	{"records", "usage, audit events, quota counters, runs and batches. Copy them with the database: aiplex db migrate"},
 	{"sandbox_policy", "sandbox limits of the tenant. Read it: aiplex sandboxes policy get"},
 	{"sharing", "who may use a connection, skill, shared agent or memory. Imported connections stay private until they are shared again"},
-	{"skills_agents_memory", "published skills, shared agents, memory and their attestations. Publish them again"},
+	{"skills_agents_memory", "published skills, shared agents, memory, attestations and quarantines. Publish, attest and quarantine again"},
 	{"tenants", "the tenant directory applies to the whole deployment. Read it: aiplex tenants list"},
 	{"user_identity_providers", "apply to every tenant. Read them: aiplex identity user-providers list"},
 	{"user_scopes", "apply to every tenant. Read them: aiplex agents user-scopes get <principal-id>"},

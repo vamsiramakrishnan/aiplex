@@ -145,7 +145,7 @@ Everything else stays where it is. `aiplex export` writes this list to `skipped_
 | `user_scopes`, `user_identity_providers`, `tenants`, `llm_routes` | They apply to the whole deployment, not to one tenant. Read them with `aiplex agents user-scopes get <principal-id>`, `aiplex identity user-providers list`, `aiplex tenants list` and `aiplex llm routes` |
 | `agents` | Agent registrations and identities belong to one deployment. Register them again with `aiplex agents register <client-id> --name <name>` |
 | `sharing` | Who may use a connection, skill, shared agent or memory. Imported connections stay private until they are shared again |
-| `skills_agents_memory` | Published skills, shared agents, memory and their attestations. Publish them again |
+| `skills_agents_memory` | Published skills, shared agents, memory, attestations and quarantines. Publish, attest and quarantine again |
 | `licensed_rosters` | Rosters synced from a seat source. Sync them again |
 | `organization_allocations`, `sandbox_policy`, `fleet` | Read them with `aiplex quota organization get <tenant>`, `aiplex sandboxes policy get` and `aiplex fleet` |
 | `deployments` | Instances, plans, approvals and delegations describe what runs now |

@@ -30,7 +30,7 @@ Available Commands:
   fork              Fork an authorized skill version into your ownership with lineage provenance
   trust             Show the earned trust tier, Wilson lower bound and telemetry breakdown for a skill
   attest            Attest a skill version to the verified trust tier or revoke an attestation (admins)
-  quarantine        Quarantine a skill digest or clear an active quarantine (operators)
+  quarantine        Refuse all calls until the quarantine is cleared (operators)
 
 Flags:
   -h, --help[=true|false]   help for skills
@@ -529,22 +529,22 @@ Exit codes:
 ### `aiplex skills quarantine`
 
 ```text
-Quarantine a skill digest or clear an active quarantine (operators)
+Refuse all calls until the quarantine is cleared (operators)
 
 Usage:
-  aiplex skills quarantine <id> [--reason <text>] [--all-versions] [--clear] [flags]
+  aiplex skills quarantine <id> [--reason <text>] [--clear] [flags]
 
 Examples:
-  aiplex skills quarantine go-review --reason 'Prompt injection regression'
-  aiplex skills quarantine go-review --clear --reason 'Patched and verified'
+  aiplex skills quarantine go-review --reason 'Unexpected tool calls'
+  aiplex skills quarantine go-review --clear --reason 'Reviewed'
 
 Flags:
-      --all-versions[=true|false]   Apply across all versions of the skill
-      --clear[=true|false]          Clear manual or automatic quarantine
+      --all-versions[=true|false]   Quarantine all versions, or clear all
+      --clear[=true|false]          Clear the quarantine, whether an operator or negative feedback caused it
       --digest string               Exact sha256:... digest to quarantine or clear
   -h, --help[=true|false]           help for quarantine
-      --reason string               Reason recorded on the quarantine entry
-      --version string              Skill version to quarantine or clear (default latest)
+      --reason string               Reason recorded with the quarantine
+      --version string              Version to quarantine or clear (default latest)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

@@ -20,6 +20,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - [Time limits for upstream calls](docs/connected-plexes.md#time-limits-for-upstream-calls): `network.connect_timeout`, `network.response_header_timeout` and `network.request_timeout` in the connections file. Durations in that file can be text, such as `"300s"`. The API logs the limits in force when it starts.
 - The log line [`upstream call failed`](docs/observability.md#failed-upstream-calls) names the model, tool or agent, the phase, whether the request was sent, and the time limit that ended the call.
 - A new replica fetches its first tokens and opens its first connections to upstreams [before its port opens](docs/high-availability.md#first-calls-of-a-new-replica), so that its first calls do not wait for them.
+- Operators can [quarantine an agent connection and clear it](docs/a2a-skills-audit.md#how-trust-is-earned-and-lost): `aiplex a2a connections quarantine <id>` with `--reason` and `--clear`, `POST` and `DELETE /api/v1/a2a/connections/{id}/quarantine`, and the SDKs. Nothing could clear a quarantined connection before.
 
 **Limits, load shedding and the audit log**
 
@@ -161,6 +162,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Calls that find the credential of a tool server or the token of `aiplex auth token-proxy` expired at the same moment ask for a new one once. A call that looked just before the new one was stored asked again.
 - Five failed calls in a row, also those of one caller, locked an agent, an agent connection or a skill for the whole tenant, and so did the refusal of five callers by a policy. The lock stayed when the agent worked again. [Only an operator, or the negative feedback of three people](docs/a2a-skills-audit.md#how-trust-is-earned-and-lost), does that now, and only failures of the agent itself count against its trust.
 - The usage ledger said that an agent had failed when AIPlex had no credential for it or could not build the call. Such a call has the class [`invocation_failed`](docs/usage-ledger.md#error-classes) now. A shared agent whose model or child call was refused has the class of that refusal, or `forbidden`.
+- A clear of a quarantine overwrote one that another operator set while it ran. The newer decision holds now, and the clear [ends with `409 QUARANTINE_CHANGED`](docs/a2a-skills-audit.md#how-trust-is-earned-and-lost) and its reason.
 
 **Limits, load shedding and the audit log**
 

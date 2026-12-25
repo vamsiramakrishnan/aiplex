@@ -189,6 +189,8 @@ func newSharingTrustEnv(t *testing.T) *sharingTrustEnv {
 
 		r.Put("/a2a/connections/{id}/shares", h.UpdateAgentConnectionShares)
 		r.Get("/a2a/connections/{id}/trust", h.GetAgentConnectionTrust)
+		r.Post("/a2a/connections/{id}/quarantine", h.QuarantineAgentConnection)
+		r.Delete("/a2a/connections/{id}/quarantine", h.ClearAgentConnectionQuarantine)
 		r.Post("/a2a/connections/{id}/invoke", h.InvokeAgent)
 
 		r.Get("/a2a/shared", h.ListSharedAgents)

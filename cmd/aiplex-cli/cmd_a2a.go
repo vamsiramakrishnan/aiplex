@@ -703,7 +703,8 @@ invoke it with 'aiplex a2a invoke':
   aiplex resources apply agent-connection bedrock -f connection.yaml`,
 		Example: "  aiplex a2a connections list\n  aiplex a2a connections get bedrock",
 	}
-	cmd.AddCommand(a2aConnListCmd(), a2aConnGetCmd(), a2aConnDeleteCmd(), a2aConnShareCmd(), a2aConnTrustCmd())
+	cmd.AddCommand(a2aConnListCmd(), a2aConnGetCmd(), a2aConnDeleteCmd(), a2aConnShareCmd(), a2aConnTrustCmd(),
+		quarantineCmd("agent connection", "a2a connections", "bedrock", false, (*aiplex.Client).QuarantineAgentConnection, (*aiplex.Client).ClearAgentConnectionQuarantine))
 	registerLister("a2a connections", func(ctx context.Context, c *aiplex.Client) ([]string, error) {
 		return resourceIDs(ctx, c, aiplex.AgentConnections)
 	})

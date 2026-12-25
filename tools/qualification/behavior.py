@@ -415,9 +415,11 @@ CONTRACTS = {
         "pkg/trust": (
             "TestOnePersonDoesNotDecideTheTier", "TestAutomaticQuarantinesOf220",
             "TestFailuresOfOnePersonEarnNothing", "TestOneDecisionOpensAnAgent",
+            "TestQuarantineDuringAClear",
         ),
         "internal/api": (
             "TestOneCallerChangesNothingForOthers", "TestOnlyFailuresOfAnAgentCountAgainstIt", "TestRecordsTellWhoFailed",
+            "TestOperatorsQuarantineAndFreeEveryKind", "TestConnectionAndSharedAgentWithOneID",
             "TestNestedRefusalDoesNotCountOn220",
         ),
     },

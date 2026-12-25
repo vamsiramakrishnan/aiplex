@@ -1,15 +1,18 @@
 package trust
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // Attestation records an operator's cryptographic digest-pinned endorsement of a resource version.
@@ -200,8 +203,7 @@ func (s *Service) persistAutoQuarantine(ctx context.Context, tenantID, plane, re
 	if s.resources == nil {
 		return nil
 	}
-	now := s.now().UTC()
-	q := QuarantineRecord{
+	_, err := s.putQuarantine(ctx, tenantID, QuarantineRecord{
 		Plane:      plane,
 		ResourceID: resourceID,
 		Digest:     digest,
@@ -209,22 +211,38 @@ func (s *Service) persistAutoQuarantine(ctx context.Context, tenantID, plane, re
 		Auto:       true,
 		Reason:     reason,
 		UpdatedBy:  "system:auto-quarantine",
-		UpdatedAt:  now,
-	}
-	raw, err := json.Marshal(q)
-	if err != nil {
-		return err
-	}
-	_, err = s.resources.Put(ctx, resources.Record{
-		TenantID: tenantID,
-		Kind:     KindTrustQuarantine,
-		ID:       RecordKey(plane, resourceID, digest),
-		Spec:     raw,
+		UpdatedAt:  s.now().UTC(),
 	}, expectedRev)
 	return err
 }
 
-// Quarantine places (plane, resourceID, digest) into explicit operator quarantine.
+// quarantineRevision returns the revision of the record of a version, or 0 without one.
+func (s *Service) quarantineRevision(ctx context.Context, tenant, plane, resourceID, digest string) (uint64, error) {
+	stored, err := s.resources.Get(ctx, tenant, KindTrustQuarantine, RecordKey(plane, resourceID, digest))
+	if errors.Is(err, resources.ErrNotFound) {
+		return 0, nil
+	}
+	return stored.Revision, err
+}
+
+// putQuarantine stores q in place of the record with this revision.
+func (s *Service) putQuarantine(ctx context.Context, tenant string, q QuarantineRecord, revision uint64) (QuarantineRecord, error) {
+	raw, err := json.Marshal(q)
+	if err != nil {
+		return QuarantineRecord{}, err
+	}
+	saved, err := s.resources.Put(ctx, resources.Record{
+		TenantID: tenant, Kind: KindTrustQuarantine, ID: RecordKey(q.Plane, q.ResourceID, q.Digest), Spec: raw,
+	}, revision)
+	if err != nil {
+		return QuarantineRecord{}, err
+	}
+	q.Revision = saved.Revision
+	return q, nil
+}
+
+// Quarantine places (plane, resourceID, digest) into explicit operator quarantine, in place
+// of whatever is stored or is being stored at the same moment.
 func (s *Service) Quarantine(ctx context.Context, caller sharing.Caller, plane, resourceID, digest, reason string) (QuarantineRecord, error) {
 	if err := requireOperator(caller); err != nil {
 		return QuarantineRecord{}, err
@@ -253,40 +271,30 @@ func (s *Service) Quarantine(ctx context.Context, caller sharing.Caller, plane, 
 		UpdatedBy:  by,
 		UpdatedAt:  now,
 	}
-	raw, err := json.Marshal(q)
-	if err != nil {
-		return QuarantineRecord{}, err
-	}
-	id := RecordKey(plane, resourceID, digest)
-	for attempt := 0; attempt < 8; attempt++ {
-		var expected uint64
-		if existing, gErr := s.resources.Get(ctx, caller.TenantID, KindTrustQuarantine, id); gErr == nil {
-			expected = existing.Revision
-		} else if !errors.Is(gErr, resources.ErrNotFound) {
-			return QuarantineRecord{}, gErr
+	for range 8 {
+		revision, err := s.quarantineRevision(ctx, caller.TenantID, plane, resourceID, digest)
+		if err != nil {
+			return QuarantineRecord{}, err
 		}
-		saved, pErr := s.resources.Put(ctx, resources.Record{
-			TenantID: caller.TenantID,
-			Kind:     KindTrustQuarantine,
-			ID:       id,
-			Spec:     raw,
-		}, expected)
-		if errors.Is(pErr, resources.ErrConflict) {
-			continue
+		saved, err := s.putQuarantine(ctx, caller.TenantID, q, revision)
+		if !errors.Is(err, resources.ErrConflict) {
+			return saved, err
 		}
-		if pErr != nil {
-			return QuarantineRecord{}, pErr
-		}
-		q.Revision = saved.Revision
-		return q, nil
 	}
 	return QuarantineRecord{}, resources.ErrConflict
 }
 
-// ClearQuarantine clears manual or automatic quarantine at a newer revision, so that only
-// newer feedback can quarantine the version again. Replicas of 2.2.0 do not go by the time.
-// They need the number of judgements and of refusals so far.
-func (s *Service) ClearQuarantine(ctx context.Context, caller sharing.Caller, plane, resourceID, digest, reason string) (QuarantineRecord, error) {
+// ClearQuarantine ends the quarantine of a version. With an empty digest it ends the one of
+// all versions and those of the single versions, whose digests the caller names in versions.
+// Only newer feedback can quarantine a version again. If somebody else stores a decision
+// about one of them meanwhile, that one holds and the clear returns ErrQuarantineChanged
+// with its reason.
+//
+// A replica of 2.2.0 does not go by the time. It compares how many callers were refused and
+// how many people judged the version negatively with the numbers in the version's own
+// record. So each version gets a record, quarantined or not, with numbers that are no lower
+// than those that 2.2.0 counts.
+func (s *Service) ClearQuarantine(ctx context.Context, caller sharing.Caller, plane, resourceID, digest, reason string, versions ...string) (QuarantineRecord, error) {
 	if err := requireOperator(caller); err != nil {
 		return QuarantineRecord{}, err
 	}
@@ -296,114 +304,62 @@ func (s *Service) ClearQuarantine(ctx context.Context, caller sharing.Caller, pl
 	if err := validateTargetCoords(plane, resourceID, digest, false); err != nil {
 		return QuarantineRecord{}, err
 	}
-
-	policy := s.policy.normalized()
-	watermarkForDigest := func(targetDigest string) (denied, negative int64, err error) {
-		if targetDigest == "" {
-			return 0, 0, nil
-		}
-		target := Target{TenantID: caller.TenantID, Plane: plane, ResourceID: resourceID, TargetDigest: targetDigest}
-		t, _, _, err := s.count(ctx, target, policy)
-		if err != nil {
-			return 0, 0, err
-		}
-		sum := t.summary(policy)
-		return sum.Denied, sum.NegativeFeedbackPrincipals, nil
+	if digest != "" {
+		versions = nil
+	} else if len(versions) == 0 {
+		return QuarantineRecord{}, fmt.Errorf("%w: a clear of all versions needs their digests", ErrInvalid)
 	}
 
-	curDenied, curNegFB, err := watermarkForDigest(digest)
-	if err != nil {
-		return QuarantineRecord{}, err
+	// Versions with the same content have one digest, and so one record. The quarantine of all
+	// versions ends last, so that a failure leaves it in place.
+	versions = append(slices.Compact(slices.Sorted(slices.Values(versions))), digest)
+	revisions := make([]uint64, len(versions))
+	for i, version := range versions {
+		var err error
+		if revisions[i], err = s.quarantineRevision(ctx, caller.TenantID, plane, resourceID, version); err != nil {
+			return QuarantineRecord{}, err
+		}
 	}
-
 	now := s.now().UTC()
 	by := caller.PrincipalID
 	if by == "" {
 		by = "operator"
 	}
-
-	writeClear := func(targetDigest string, cDenied, cNegFB int64) (QuarantineRecord, error) {
-		q := QuarantineRecord{
-			Plane:                     plane,
-			ResourceID:                resourceID,
-			Digest:                    targetDigest,
-			Active:                    false,
-			UpdatedBy:                 by,
-			UpdatedAt:                 now,
-			ClearedAt:                 &now,
-			ClearedBy:                 by,
-			ClearReason:               strings.TrimSpace(reason),
-			ClearedNegativePrincipals: cNegFB,
-			ClearedPolicyDenials:      cDenied,
-		}
-		raw, mErr := json.Marshal(q)
-		if mErr != nil {
-			return QuarantineRecord{}, mErr
-		}
-		recID := RecordKey(plane, resourceID, targetDigest)
-		for attempt := 0; attempt < 8; attempt++ {
-			var expected uint64
-			if existing, gErr := s.resources.Get(ctx, caller.TenantID, KindTrustQuarantine, recID); gErr == nil {
-				expected = existing.Revision
-			} else if !errors.Is(gErr, resources.ErrNotFound) {
-				return QuarantineRecord{}, gErr
-			}
-			saved, pErr := s.resources.Put(ctx, resources.Record{
-				TenantID: caller.TenantID,
-				Kind:     KindTrustQuarantine,
-				ID:       recID,
-				Spec:     raw,
-			}, expected)
-			if errors.Is(pErr, resources.ErrConflict) {
-				continue
-			}
-			if pErr != nil {
-				return QuarantineRecord{}, pErr
-			}
-			q.Revision = saved.Revision
-			return q, nil
-		}
-		return QuarantineRecord{}, resources.ErrConflict
-	}
-
-	q, err := writeClear(digest, curDenied, curNegFB)
+	records, _, err := s.scanResourceRecords(ctx, caller.TenantID, plane, resourceID)
 	if err != nil {
 		return QuarantineRecord{}, err
 	}
-	if digest == "" {
-		if cErr := s.clearPerDigestQuarantines(ctx, caller.TenantID, plane, resourceID, watermarkForDigest, writeClear); cErr != nil {
-			return QuarantineRecord{}, cErr
+	refused, judged := map[string]int64{}, map[string][]string{}
+	for _, r := range records {
+		switch {
+		case r.ResourceDigest == "": // names no version
+		case r.Status == usageledger.StatusDenied:
+			refused[r.ResourceDigest]++
+		case r.HTTPStatus < 400 || r.HTTPStatus >= 500: // 2.2.0 leaves out judgements of the caller's own mistakes.
+			judged[r.ResourceDigest] = append(judged[r.ResourceDigest], r.ID)
+		}
+	}
+
+	var q QuarantineRecord
+	for i, version := range versions {
+		people := newTally()
+		if err := s.addFeedback(ctx, caller.TenantID, judged[version], people); err != nil {
+			return QuarantineRecord{}, err
+		}
+		q, err = s.putQuarantine(ctx, caller.TenantID, QuarantineRecord{
+			Plane: plane, ResourceID: resourceID, Digest: version,
+			UpdatedBy: by, UpdatedAt: now, ClearedAt: &now, ClearedBy: by, ClearReason: strings.TrimSpace(reason),
+			ClearedNegativePrincipals: people.negativeSince(time.Time{}), ClearedPolicyDenials: refused[version],
+		}, revisions[i])
+		if errors.Is(err, resources.ErrConflict) {
+			err = ErrQuarantineChanged
+			if newer, _, readErr := s.getQuarantineState(ctx, caller.TenantID, plane, resourceID, version); readErr == nil {
+				err = fmt.Errorf("%w: %s", err, cmp.Or(newer.Reason, newer.ClearReason, "no reason given"))
+			}
+		}
+		if err != nil {
+			return QuarantineRecord{}, err
 		}
 	}
 	return q, nil
-}
-
-func (s *Service) clearPerDigestQuarantines(
-	ctx context.Context,
-	tenantID, plane, resourceID string,
-	watermarkForDigest func(string) (int64, int64, error),
-	writeClear func(string, int64, int64) (QuarantineRecord, error),
-) error {
-	allQ, lErr := s.resources.List(ctx, tenantID, KindTrustQuarantine)
-	if lErr != nil {
-		return lErr
-	}
-	for _, rec := range allQ {
-		var existing QuarantineRecord
-		if json.Unmarshal(rec.Spec, &existing) != nil ||
-			existing.Plane != plane ||
-			existing.ResourceID != resourceID ||
-			existing.Digest == "" ||
-			!existing.Active {
-			continue
-		}
-		dDen, dNeg, wErr := watermarkForDigest(existing.Digest)
-		if wErr != nil {
-			return wErr
-		}
-		if _, wErr := writeClear(existing.Digest, dDen, dNeg); wErr != nil {
-			return wErr
-		}
-	}
-	return nil
 }

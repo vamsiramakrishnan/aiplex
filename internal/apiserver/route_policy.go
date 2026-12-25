@@ -217,6 +217,7 @@ var routeRules = func() []api.RouteRule {
 		gateway(tenantRule(nil, "/api/v1/llm/gateway/{id}/*", api.RouteAuthenticated)),
 		gateway(tenantRule(post, "/api/v1/a2a/connections/{id}/invoke", api.RouteAuthenticated)),
 		tenantRule(get, "/api/v1/a2a/connections/{id}/trust", api.RouteAuthenticated),
+		tenantRule([]string{http.MethodPost, http.MethodDelete}, "/api/v1/a2a/connections/{id}/quarantine", api.RouteOperator),
 		gateway(tenantRule(post, "/api/v1/mcp/connections/{id}/invoke", api.RouteAuthenticated)),
 		// Policy-rule dry run: describes the connection's rules, so operators only.
 		tenantRule(post, "/api/v1/mcp/connections/{id}/rules/test", api.RouteOperator),

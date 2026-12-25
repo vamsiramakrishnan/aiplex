@@ -53,7 +53,7 @@ func a2aSharedCmd() *cobra.Command {
 		a2aSharedInvokeCmd(),
 		a2aSharedTrustCmd(),
 		a2aSharedAttestCmd(),
-		a2aSharedQuarantineCmd(),
+		quarantineCmd("shared agent", "a2a shared", "pr-reviewer", true, (*aiplex.Client).QuarantineSharedAgent, (*aiplex.Client).ClearSharedAgentQuarantine),
 	)
 	return cmd
 }
@@ -726,54 +726,6 @@ func a2aSharedAttestCmd() *cobra.Command {
 	fl.StringVar(&digest, "digest", "", "Exact sha256:... digest to attest or revoke")
 	fl.StringVar(&notes, "notes", "", "Audit notes")
 	fl.BoolVar(&revoke, "revoke", false, "Revoke an existing attestation")
-	return cmd
-}
-
-func a2aSharedQuarantineCmd() *cobra.Command {
-	var version, digest, reason string
-	var clear, allVersions bool
-	cmd := &cobra.Command{
-		Use:   "quarantine <id> [--reason <text>] [--all-versions] [--clear]",
-		Short: "Quarantine a shared agent digest or clear an active quarantine (operators)",
-		Example: `  aiplex a2a shared quarantine pr-reviewer --reason 'Unexpected tool calls'
-  aiplex a2a shared quarantine pr-reviewer --clear --reason 'Reviewed and cleared'`,
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			in := aiplex.TrustGovernanceInput{
-				Version:     version,
-				Digest:      digest,
-				Reason:      reason,
-				AllVersions: allVersions,
-			}
-			c := newClient()
-			if clear {
-				res, err := c.ClearSharedAgentQuarantine(cmd.Context(), args[0], in)
-				if err != nil {
-					return a2aErr("clear shared agent quarantine", err)
-				}
-				if spStructured(cmd, res) {
-					return nil
-				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Cleared quarantine on shared agent %s (current tier: %s)\n", args[0], spDash(res.Trust.Tier))
-				return nil
-			}
-			res, err := c.QuarantineSharedAgent(cmd.Context(), args[0], in)
-			if err != nil {
-				return a2aErr("quarantine shared agent", err)
-			}
-			if spStructured(cmd, res) {
-				return nil
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Quarantined shared agent %s (%s): %s\n", args[0], spDash(res.Quarantine.Digest), spDash(res.Quarantine.Reason))
-			return nil
-		},
-	}
-	fl := cmd.Flags()
-	fl.StringVar(&version, "version", "", "Agent version to quarantine or clear (default latest)")
-	fl.StringVar(&digest, "digest", "", "Exact sha256:... digest to quarantine or clear")
-	fl.StringVar(&reason, "reason", "", "Reason recorded on the quarantine entry")
-	fl.BoolVar(&allVersions, "all-versions", false, "Apply across all versions of the shared agent")
-	fl.BoolVar(&clear, "clear", false, "Clear manual or automatic quarantine")
 	return cmd
 }
 

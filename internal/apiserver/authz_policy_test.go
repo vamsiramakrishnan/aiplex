@@ -396,6 +396,9 @@ var intendedRoutePolicy = map[string]string{
 	"PATCH /api/v1/a2a/delegations/{id}":        "op/g",
 	"GET /api/v1/a2a/delegations/{id}/chain":    "op/g",
 
+	"POST /api/v1/a2a/connections/{id}/quarantine":   "op/t",
+	"DELETE /api/v1/a2a/connections/{id}/quarantine": "op/t",
+
 	// MCPlex.
 	"GET /api/v1/mcp/connections":                              "op/t",
 	"GET /api/v1/mcp/connections/{id}":                         "op/t",

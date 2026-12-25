@@ -284,6 +284,8 @@ func extendSharingConnectedModules(available map[string]*httpModule, h *api.Conn
 			r.Post("/{id}/invoke", h.InvokeAgent)
 			r.Put("/{id}/shares", h.UpdateAgentConnectionShares)
 			r.Get("/{id}/trust", h.GetAgentConnectionTrust)
+			r.Post("/{id}/quarantine", h.QuarantineAgentConnection)
+			r.Delete("/{id}/quarantine", h.ClearAgentConnectionQuarantine)
 		})
 		r.Get("/a2a/shared", h.ListSharedAgents)
 		r.Post("/a2a/shared", h.CreateSharedAgent)

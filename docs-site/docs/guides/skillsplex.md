@@ -68,7 +68,7 @@ aiplex marketplace analytics --since 7d -o wide
 
 **Admin governance commands:**
 - `aiplex skills attest go-review` — promote an audited version to `verified` (or revoke an attestation)
-- `aiplex skills quarantine <digest>` — block a compromised or broken skill digest immediately
+- `aiplex skills quarantine go-review --reason '<why>'`: refuse all calls of the latest version until `--clear` ([how trust is earned and lost](../library/a2a-skills-audit.md#how-trust-is-earned-and-lost))
 
 <details>
 <summary>Recording external skill invocations honestly (<code>--status</code> default is <code>unknown</code>)</summary>

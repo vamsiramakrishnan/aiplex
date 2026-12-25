@@ -443,6 +443,7 @@ Available Commands:
   delete      Delete an agent connection
   share       Configure sharing grants and visibility on a saved agent connection (operators)
   trust       Show the earned trust summary for a saved agent connection
+  quarantine  Refuse all calls until the quarantine is cleared (operators)
 
 Flags:
   -h, --help[=true|false]   help for connections
@@ -647,6 +648,41 @@ Exit codes:
   6  the API could not be reached
 ```
 
+#### `aiplex a2a connections quarantine`
+
+```text
+Refuse all calls until the quarantine is cleared (operators)
+
+Usage:
+  aiplex a2a connections quarantine <id> [--reason <text>] [--clear] [flags]
+
+Examples:
+  aiplex a2a connections quarantine bedrock --reason 'Unexpected tool calls'
+  aiplex a2a connections quarantine bedrock --clear --reason 'Reviewed'
+
+Flags:
+      --clear[=true|false]   Clear the quarantine, whether an operator or negative feedback caused it
+  -h, --help[=true|false]    help for quarantine
+      --reason string        Reason recorded with the quarantine
+
+Global Flags:
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
 ### `aiplex a2a shared`
 
 ```text
@@ -671,7 +707,7 @@ Available Commands:
   invoke      Invoke a shared agent with pinned skills and trust policy enforcement
   trust       Show the earned trust tier, Wilson lower bound and telemetry breakdown for a shared agent
   attest      Attest a shared agent version to the verified trust tier or revoke an attestation (admins)
-  quarantine  Quarantine a shared agent digest or clear an active quarantine (operators)
+  quarantine  Refuse all calls until the quarantine is cleared (operators)
 
 Flags:
   -h, --help[=true|false]   help for shared
@@ -1093,22 +1129,22 @@ Exit codes:
 #### `aiplex a2a shared quarantine`
 
 ```text
-Quarantine a shared agent digest or clear an active quarantine (operators)
+Refuse all calls until the quarantine is cleared (operators)
 
 Usage:
-  aiplex a2a shared quarantine <id> [--reason <text>] [--all-versions] [--clear] [flags]
+  aiplex a2a shared quarantine <id> [--reason <text>] [--clear] [flags]
 
 Examples:
   aiplex a2a shared quarantine pr-reviewer --reason 'Unexpected tool calls'
-  aiplex a2a shared quarantine pr-reviewer --clear --reason 'Reviewed and cleared'
+  aiplex a2a shared quarantine pr-reviewer --clear --reason 'Reviewed'
 
 Flags:
-      --all-versions[=true|false]   Apply across all versions of the shared agent
-      --clear[=true|false]          Clear manual or automatic quarantine
+      --all-versions[=true|false]   Quarantine all versions, or clear all
+      --clear[=true|false]          Clear the quarantine, whether an operator or negative feedback caused it
       --digest string               Exact sha256:... digest to quarantine or clear
   -h, --help[=true|false]           help for quarantine
-      --reason string               Reason recorded on the quarantine entry
-      --version string              Agent version to quarantine or clear (default latest)
+      --reason string               Reason recorded with the quarantine
+      --version string              Version to quarantine or clear (default latest)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

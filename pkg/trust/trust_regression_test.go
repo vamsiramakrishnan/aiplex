@@ -9,71 +9,56 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
-	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
+// faultResourceStore fails one operation, "Get" or "Put", on one record.
 type faultResourceStore struct {
 	resources.Store
-	listErr error
-	putErr  func(rec resources.Record) error
+	operation, id string
 }
 
-func (f *faultResourceStore) List(ctx context.Context, tenant, kind string) ([]resources.Record, error) {
-	if f.listErr != nil {
-		return nil, f.listErr
+var errFault = errors.New("backing store failed")
+
+func (f faultResourceStore) Get(ctx context.Context, tenant, kind, id string) (resources.Record, error) {
+	if f.operation == "Get" && f.id == id {
+		return resources.Record{}, errFault
 	}
-	return f.Store.List(ctx, tenant, kind)
+	return f.Store.Get(ctx, tenant, kind, id)
 }
 
-func (f *faultResourceStore) Put(ctx context.Context, rec resources.Record, expected uint64) (resources.Record, error) {
-	if f.putErr != nil {
-		if err := f.putErr(rec); err != nil {
-			return resources.Record{}, err
-		}
+func (f faultResourceStore) Put(ctx context.Context, rec resources.Record, expected uint64) (resources.Record, error) {
+	if f.operation == "Put" && f.id == rec.ID {
+		return resources.Record{}, errFault
 	}
 	return f.Store.Put(ctx, rec, expected)
 }
 
+// A clear of all versions that fails at any of its records says so, and the version stays
+// closed.
 func TestClearQuarantinePropagatesErrors(t *testing.T) {
 	ctx := context.Background()
-	op := sharing.Caller{TenantID: "t1", PrincipalID: "op-1", IsAdmin: true}
-
-	t.Run("list_error_propagated_on_wildcard_clear", func(t *testing.T) {
-		wantErr := errors.New("backing store list failed")
-		rs := &faultResourceStore{
-			Store:   resources.NewMemoryStore(),
-			listErr: wantErr,
+	const plane, skill = usageledger.PlaneSkills, "skill-1"
+	for _, operation := range []string{"Get", "Put"} {
+		for _, digest := range []string{"", testDigestA} {
+			store := resources.NewMemoryStore()
+			svc := NewService(usageledger.NewMemoryStore(), store)
+			if _, err := svc.Quarantine(ctx, operator, plane, skill, "", "bad"); err != nil {
+				t.Fatal(err)
+			}
+			failing := NewService(usageledger.NewMemoryStore(), faultResourceStore{store, operation, RecordKey(plane, skill, digest)})
+			if _, err := failing.ClearQuarantine(ctx, operator, plane, skill, "", "reset", testDigestA); !errors.Is(err, errFault) {
+				t.Errorf("%s of the record for %q fails: %v", operation, digest, err)
+			}
+			if sum, err := svc.Evaluate(ctx, Target{TenantID: "t1", Plane: plane, ResourceID: skill, TargetDigest: testDigestA}); err != nil || !sum.Quarantined {
+				t.Errorf("%s of the record for %q fails: %+v %v", operation, digest, sum, err)
+			}
 		}
-		svc := NewService(usageledger.NewMemoryStore(), rs)
-		if _, err := svc.ClearQuarantine(ctx, op, usageledger.PlaneSkills, "skill-1", "", "reset"); !errors.Is(err, wantErr) {
-			t.Fatalf("ClearQuarantine error = %v, want %v", err, wantErr)
-		}
-	})
-
-	t.Run("writeClear_error_propagated_on_digest_sweep", func(t *testing.T) {
-		wantErr := errors.New("per-digest clear put failed")
-		digest := "sha256:" + strings.Repeat("a", 64)
-		wantID := RecordKey(usageledger.PlaneSkills, "skill-1", digest)
-		base := resources.NewMemoryStore()
-		svc := NewService(usageledger.NewMemoryStore(), base)
-		if _, err := svc.Quarantine(ctx, op, usageledger.PlaneSkills, "skill-1", digest, "bad"); err != nil {
-			t.Fatal(err)
-		}
-		faultRS := &faultResourceStore{
-			Store: base,
-			putErr: func(rec resources.Record) error {
-				if rec.ID == wantID {
-					return wantErr
-				}
-				return nil
-			},
-		}
-		faultSvc := NewService(usageledger.NewMemoryStore(), faultRS)
-		if _, err := faultSvc.ClearQuarantine(ctx, op, usageledger.PlaneSkills, "skill-1", "", "reset"); !errors.Is(err, wantErr) {
-			t.Fatalf("ClearQuarantine error = %v, want %v", err, wantErr)
-		}
-	})
+	}
+	svc := NewService(usageledger.NewMemoryStore(), resources.NewMemoryStore())
+	if _, err := svc.ClearQuarantine(ctx, operator, plane, skill, "", "reset"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a clear of all versions that names none: %v", err)
+	}
 }
 
 func TestOnAutoQuarantineHookInvokedOnceOnTransition(t *testing.T) {

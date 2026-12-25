@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,7 +34,7 @@ func addSharedSkillSubcommands(cmd *cobra.Command) {
 		skillsForkCmd(),
 		skillsTrustCmd(),
 		skillsAttestCmd(),
-		skillsQuarantineCmd(),
+		quarantineCmd("skill", "skills", "go-review", true, (*aiplex.Client).QuarantineSharedSkill, (*aiplex.Client).ClearSharedSkillQuarantine),
 	)
 }
 
@@ -1002,50 +1004,50 @@ func skillsAttestCmd() *cobra.Command {
 	return cmd
 }
 
-func skillsQuarantineCmd() *cobra.Command {
-	var version, digest, reason string
-	var clear, allVersions bool
+type quarantineCall func(*aiplex.Client, context.Context, string, aiplex.TrustGovernanceInput) (*aiplex.TrustQuarantineResult, error)
+
+// quarantineCmd is the quarantine command of a kind of resource, below the command parent.
+// versions says whether the kind has versions to choose from.
+func quarantineCmd(kind, parent, example string, versions bool, start, end quarantineCall) *cobra.Command {
+	var in aiplex.TrustGovernanceInput
+	var clear bool
 	cmd := &cobra.Command{
-		Use:   "quarantine <id> [--reason <text>] [--all-versions] [--clear]",
-		Short: "Quarantine a skill digest or clear an active quarantine (operators)",
-		Example: `  aiplex skills quarantine go-review --reason 'Prompt injection regression'
-  aiplex skills quarantine go-review --clear --reason 'Patched and verified'`,
+		Use:   "quarantine <id> [--reason <text>] [--clear]",
+		Short: "Refuse all calls until the quarantine is cleared (operators)",
+		Example: fmt.Sprintf(`  aiplex %[1]s quarantine %[2]s --reason 'Unexpected tool calls'
+  aiplex %[1]s quarantine %[2]s --clear --reason 'Reviewed'`, parent, example),
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			in := aiplex.TrustGovernanceInput{
-				Version:     version,
-				Digest:      digest,
-				Reason:      reason,
-				AllVersions: allVersions,
-			}
-			c := newClient()
+			call, doing := start, "quarantine "
 			if clear {
-				res, err := c.ClearSharedSkillQuarantine(cmd.Context(), args[0], in)
-				if err != nil {
-					return a2aErr("clear skill quarantine", err)
-				}
-				if spStructured(cmd, res) {
-					return nil
-				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Cleared quarantine on skill %s (current tier: %s)\n", args[0], spDash(res.Trust.Tier))
-				return nil
+				call, doing = end, "clear the quarantine of "
 			}
-			res, err := c.QuarantineSharedSkill(cmd.Context(), args[0], in)
+			res, err := call(newClient(), cmd.Context(), args[0], in)
 			if err != nil {
-				return a2aErr("quarantine skill", err)
+				return a2aErr(doing+kind, err)
 			}
 			if spStructured(cmd, res) {
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Quarantined skill %s (%s): %s\n", args[0], spDash(res.Quarantine.Digest), spDash(res.Quarantine.Reason))
-			return nil
+			if clear {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Cleared quarantine on %s %s (current tier: %s)\n", kind, args[0], spDash(res.Trust.Tier))
+			} else {
+				which := ""
+				if versions {
+					which = fmt.Sprintf(" (%s)", cmp.Or(res.Quarantine.Digest, "all versions"))
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Quarantined %s %s%s: %s\n", kind, args[0], which, spDash(res.Quarantine.Reason))
+			}
+			return err
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&version, "version", "", "Skill version to quarantine or clear (default latest)")
-	fl.StringVar(&digest, "digest", "", "Exact sha256:... digest to quarantine or clear")
-	fl.StringVar(&reason, "reason", "", "Reason recorded on the quarantine entry")
-	fl.BoolVar(&allVersions, "all-versions", false, "Apply across all versions of the skill")
-	fl.BoolVar(&clear, "clear", false, "Clear manual or automatic quarantine")
+	fl.StringVar(&in.Reason, "reason", "", "Reason recorded with the quarantine")
+	fl.BoolVar(&clear, "clear", false, "Clear the quarantine, whether an operator or negative feedback caused it")
+	if versions {
+		fl.StringVar(&in.Version, "version", "", "Version to quarantine or clear (default latest)")
+		fl.StringVar(&in.Digest, "digest", "", "Exact sha256:... digest to quarantine or clear")
+		fl.BoolVar(&in.AllVersions, "all-versions", false, "Quarantine all versions, or clear all")
+	}
 	return cmd
 }

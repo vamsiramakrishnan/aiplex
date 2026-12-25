@@ -43,9 +43,10 @@ const WilsonZ95 = 1.959963984540054
 const MaxLedgerScanRecords = 200_000
 
 var (
-	ErrUnauthorized = errors.New("trust: operator privileges required")
-	ErrInvalid      = errors.New("trust: invalid trust target or parameters")
-	ErrNotFound     = errors.New("trust: record not found")
+	ErrUnauthorized      = errors.New("trust: operator privileges required")
+	ErrInvalid           = errors.New("trust: invalid trust target or parameters")
+	ErrNotFound          = errors.New("trust: record not found")
+	ErrQuarantineChanged = errors.New("trust: the quarantine changed while it was cleared, and the newer decision holds")
 )
 
 // TierRank maps a trust tier to its integer rank:
@@ -425,48 +426,30 @@ func (s *Service) scanResourceRecords(ctx context.Context, tenantID, plane, reso
 	return managed, reportedCount, nil
 }
 
-// count tallies the calls of one version and what people said about them. lineage is the
-// number of calls of the resource's other versions.
-func (s *Service) count(ctx context.Context, target Target, policy Policy) (t *tally, lineage, reported int64, err error) {
-	records, reported, err := s.scanResourceRecords(ctx, target.TenantID, target.Plane, target.ResourceID)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	t = newTally()
-	var used []string
-	for _, r := range slices.Backward(records) {
-		if target.TargetDigest == "" || r.ResourceDigest != target.TargetDigest {
-			lineage++
-			continue
-		}
-		t.add(target, policy, r)
-		// Who was refused, or caused the error, has not seen the version at work.
-		if r.Status != usageledger.StatusDenied && (r.Status != usageledger.StatusError || ResourceFailure(r.ErrorClass)) {
-			used = append(used, r.ID)
-		}
-	}
+// addFeedback adds to t what people said about the calls.
+func (s *Service) addFeedback(ctx context.Context, tenant string, calls []string, t *tally) error {
 	if s.feedback == nil {
-		return t, lineage, reported, nil
+		return nil
 	}
-	for ids := range slices.Chunk(used, usageledger.MaxLimit) {
-		latest, err := s.feedback.Latest(ctx, target.TenantID, ids)
+	for ids := range slices.Chunk(calls, usageledger.MaxLimit) {
+		latest, err := s.feedback.Latest(ctx, tenant, ids)
 		if err != nil {
-			return nil, 0, 0, err
+			return err
 		}
 		for _, id := range ids {
 			if _, judged := latest[id]; !judged {
 				continue
 			}
-			history, err := s.feedback.History(ctx, target.TenantID, id, usageledger.MaxFeedbackHistory)
+			history, err := s.feedback.History(ctx, tenant, id, usageledger.MaxFeedbackHistory)
 			if err != nil {
-				return nil, 0, 0, err
+				return err
 			}
 			for _, f := range slices.Backward(history) {
 				t.judge(f)
 			}
 		}
 	}
-	return t, lineage, reported, nil
+	return nil
 }
 
 // Evaluate computes the deterministic trust Summary for target.
@@ -475,12 +458,28 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 		return Summary{}, fmt.Errorf("%w: tenant_id, plane, and resource_id are required", ErrInvalid)
 	}
 	policy := s.policy.normalized()
-	t, lineage, reported, err := s.count(ctx, target, policy)
+	records, reported, err := s.scanResourceRecords(ctx, target.TenantID, target.Plane, target.ResourceID)
 	if err != nil {
 		return Summary{}, err
 	}
+	t := newTally()
+	var used []string
+	for _, r := range slices.Backward(records) {
+		if target.TargetDigest == "" || r.ResourceDigest != target.TargetDigest {
+			t.PriorLineageUses++
+			continue
+		}
+		t.add(target, policy, r)
+		// Who was refused, or caused the error, has not seen the version at work.
+		if r.Status != usageledger.StatusDenied && (r.Status != usageledger.StatusError || ResourceFailure(r.ErrorClass)) {
+			used = append(used, r.ID)
+		}
+	}
+	if err := s.addFeedback(ctx, target.TenantID, used, t); err != nil {
+		return Summary{}, err
+	}
 	out := t.summary(policy)
-	out.Digest, out.PriorLineageUses, out.ReportedUsesAdvisory = target.TargetDigest, lineage, reported
+	out.Digest, out.ReportedUsesAdvisory = target.TargetDigest, reported
 
 	allQState, qState, qRev, err := s.loadEvaluateState(ctx, target, &out)
 	if err != nil {

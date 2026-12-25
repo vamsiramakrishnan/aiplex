@@ -82,19 +82,39 @@ point asks for a tier, no call could then show that an outage is over. They appe
 caller, so one of them can lower it. `wilson_lower_bound` and `trust_score` leave the one
 caller out too.
 
-A quarantined version refuses every call with a `403` until an operator clears it. Two things
-quarantine a version:
+A quarantined version refuses every call with `403 TRUST_POLICY_DENIED`, or the error `-32001`
+over MCP, until an operator clears it. The A2A route does not name the quarantine: there an
+agent connection answers `403 SHARE_ACCESS_DENIED` and a shared agent `404 AGENT_NOT_FOUND`.
+Two things quarantine a version:
 
-- An operator does (`aiplex a2a shared quarantine <id>`, `aiplex skills quarantine <id>`).
+- An operator does.
 - Three people judge calls of it [negatively](usage-ledger.md#feedback). The last judgement
   of each person counts, if it is later than the last quarantine or clear of the version or
   of all versions.
 
 Errors do not, however many come in a row: calls go on to a failing agent, get its own error,
 and work again as soon as it does. A quarantine that release 2.2.0 stored for errors in a row
-or for refused callers does not hold. `aiplex a2a shared trust <id>` and
-`aiplex skills trust <id>` show the reason of a quarantine, and `quarantine <id> --clear`
-ends it.
+or for refused callers does not hold.
+
+| Kind | See the tier and the reason | Quarantine, or clear with `--clear` |
+| --- | --- | --- |
+| Shared agent | `aiplex a2a shared trust <id>` | `aiplex a2a shared quarantine <id>` |
+| Skill | `aiplex skills trust <id>` | `aiplex skills quarantine <id>` |
+| Agent connection | `aiplex a2a connections trust <id>` | `aiplex a2a connections quarantine <id>` |
+
+The commands mean the latest version of an agent or a skill. Name another with `--version`,
+or all with `--all-versions`, and clear with the same choice. The commands call `POST` and
+`DELETE` on `/api/v1/a2a/shared/{id}/quarantine`, `/api/v1/skills/{id}/quarantine` and
+`/api/v1/a2a/connections/{id}/quarantine`, for the roles `admin` and `deployer`.
+
+Another operator or judgements can change a quarantine after a clear has read it and before
+the clear ends it. The newer decision holds then, and the clear fails with
+`409 QUARANTINE_CHANGED` and the new reason. A clear of all versions can have opened others by
+then.
+
+An agent connection has no versions. When its settings change, a quarantine by an operator
+holds, and one from judgements ends. A connection and a shared agent with the same ID share
+the quarantine of all versions: whoever sets or clears it for one of them does so for both.
 
 ### Invoke pinned child agents
 

@@ -532,6 +532,9 @@ func TestA2ASharedAgentsAccessPointInvokeAndSkillsPlexUsage(t *testing.T) {
 		"GET /api/v1/a2a/connections/bedrock/trust":  `{"tier":"trusted","total_managed_uses":22}`,
 		"GET /api/v1/usage/summary":                  `{"group_by":["skill","resource_digest"],"records_scanned":3,"groups":[{"key":{"skill":"go-review","resource_digest":"sha256:abc"},"records":3,"requests":3,"distinct_principals":2,"tokens":{},"tokens_unknown":{},"cost":[]}]}`,
 		"GET /api/v1/usage/records":                  `{"records":[{"id":"ul_child","plane":"skillsplex","skill_name":"go-review","resource_digest":"sha256:abc","parent_request_id":"req-ag-1","status":"ok","source":"managed","requests":1,"started_at":"2026-11-01T10:00:00Z","finished_at":"2026-11-01T10:00:01Z","cost":{"basis":"unknown"}}]}`,
+
+		"POST /api/v1/a2a/connections/bedrock/quarantine":   `{"quarantine":{"active":true,"reason":"under review"},"trust":{"tier":"quarantined","quarantined":true}}`,
+		"DELETE /api/v1/a2a/connections/bedrock/quarantine": `{"quarantine":{"active":false},"trust":{"tier":"unverified"}}`,
 	})
 
 	out, err := runSP(t, "", a2aCmd(), "shared", "create", "pr-reviewer", "--model", "mock-gpt", "--instructions", "Check Go diffs.", "--skill-pin", "go-review@1.0.0|emerging", "--visibility", "shared")
@@ -562,6 +565,15 @@ func TestA2ASharedAgentsAccessPointInvokeAndSkillsPlexUsage(t *testing.T) {
 	out, err = runSP(t, "", a2aCmd(), "connections", "trust", "bedrock")
 	if err != nil || !strings.Contains(out, "trusted") {
 		t.Fatalf("a2a connections trust: %v\n%s", err, out)
+	}
+
+	out, err = runSP(t, "", a2aCmd(), "connections", "quarantine", "bedrock", "--reason", "under review")
+	if err != nil || !strings.Contains(out, "Quarantined agent connection bedrock: under review") {
+		t.Fatalf("a2a connections quarantine: %v\n%s", err, out)
+	}
+	out, err = runSP(t, "", a2aCmd(), "connections", "quarantine", "bedrock", "--clear")
+	if err != nil || !strings.Contains(out, "Cleared quarantine on agent connection bedrock (current tier: unverified)") {
+		t.Fatalf("a2a connections quarantine --clear: %v\n%s", err, out)
 	}
 
 	// Verify usage summary --plane skillsplex --by skill,digest & unknown success_rate in wide output.

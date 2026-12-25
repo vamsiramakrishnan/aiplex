@@ -412,6 +412,8 @@ class TestWave4TypedClients(unittest.TestCase):
                 ("DELETE", "/api/v1/a2a/shared/ag1/quarantine"): (200, {"trust": {"tier": "community"}}),
                 ("PUT", "/api/v1/a2a/connections/conn1/shares"): (200, {"connection_id": "conn1"}),
                 ("GET", "/api/v1/a2a/connections/conn1/trust"): (200, {"tier": "verified"}),
+                ("POST", "/api/v1/a2a/connections/conn1/quarantine"): (200, {"trust": {"quarantined": True}}),
+                ("DELETE", "/api/v1/a2a/connections/conn1/quarantine"): (200, {"trust": {"tier": "community"}}),
                 ("GET", "/ap/ap1/.well-known/agent.json"): (200, {"name": "Gateway", "url": "https://aiplex.invalid/ap/ap1"}),
                 ("GET", "/api/v1/mcp/auth-types"): (200, {"types": [{"type": "bearer"}]}),
                 ("POST", "/api/v1/mcp/connections/tc1/registration"): (200, {"id": "tc1", "revision": 1}),
@@ -528,6 +530,8 @@ class TestWave4TypedClients(unittest.TestCase):
             self.assertEqual(client.clear_shared_agent_quarantine("ag1", TrustGovernanceInput()).trust.tier, "community")
             self.assertEqual(client.update_agent_connection_shares("conn1", UpdateSharesInput()).connection_id, "conn1")
             self.assertEqual(client.get_agent_connection_trust("conn1").tier, "verified")
+            self.assertTrue(client.quarantine_agent_connection("conn1", "under review").trust.quarantined)
+            self.assertEqual(client.clear_agent_connection_quarantine("conn1").trust.tier, "community")
 
             self.assertEqual(client.get_access_point_agent_card("ap1").name, "Gateway")
             self.assertEqual(client.send_a2a_task("ap1", "ag1", params={"a": 1}).result["method"], "tasks/send")

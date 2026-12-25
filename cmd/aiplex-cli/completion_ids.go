@@ -446,6 +446,8 @@ var completionTable = map[string][]idSource{
 	"a2a shared attest":      {srcSharedAgents},
 	"a2a shared quarantine":  {srcSharedAgents},
 
+	"a2a connections quarantine": {srcAgentConnections},
+
 	"budgets get":                {srcBudgets},
 	"budgets delete":             {srcBudgets},
 	"budgets status":             {srcBudgets},

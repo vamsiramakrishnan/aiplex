@@ -56,6 +56,7 @@ var storedRoutes = map[string]string{
 	"/api/v1/a2a/shared/{id}/shares":                                                "sharing",
 	"/api/v1/memory/namespaces/{id}/shares":                                         "sharing",
 	"/api/v1/skills/{id}/shares":                                                    "sharing",
+	"/api/v1/a2a/connections/{id}/quarantine":                                       "skills_agents_memory",
 	"/api/v1/a2a/shared/{id}/attest":                                                "skills_agents_memory",
 	"/api/v1/a2a/shared/{id}/quarantine":                                            "skills_agents_memory",
 	"/api/v1/memory/namespaces/{id}":                                                "skills_agents_memory",

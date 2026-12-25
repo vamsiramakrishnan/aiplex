@@ -1,11 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"path"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
@@ -124,6 +128,178 @@ func TestOneCallerChangesNothingForOthers(t *testing.T) {
 	}
 	down.Store(false)
 	check("after an outage")
+}
+
+// Whatever quarantined an agent or a skill, its trust says why and an operator ends it.
+func TestOperatorsQuarantineAndFreeEveryKind(t *testing.T) {
+	env := newTrustTeam(t, agentAnswers)
+	store := &fleetHookStore{Store: env.store}
+	env.h.Store = store
+	env.h.ConfigureSharingAndTrust(env.ledger, env.feedback)
+	for path, content := range map[string]string{
+		"/api/v1/a2a/shared/outer": `"delegate_connection_id":"helper","description":"second"`,
+		"/api/v1/skills/style":     `"files":[{"path":"SKILL.md","content":"---\nname: style\ndescription: d\n---\nBe clear.\n"}]`,
+	} {
+		for _, version := range []string{"v2", "v3"} { // Both have one digest, because their content is the same.
+			if w := env.do("POST", path+"/versions", `{"version":"`+version+`",`+content+`}`); w.Code != http.StatusCreated {
+				t.Fatal(path, w.Code, w.Body)
+			}
+		}
+	}
+	call := func(who string, request teamRequest) (*httptest.ResponseRecorder, string) {
+		env.asUser(who, nil, []string{"eng"}, "a2a:agent:helper:*")
+		w := env.do(request.method, request.path, request.body)
+		return w, w.Header().Get(errorcode.Header)
+	}
+	for _, kind := range []struct {
+		plane, path string
+		call        teamRequest // of the latest version
+		older       []string    // versions
+	}{
+		{usageledger.PlaneA2A, "/api/v1/a2a/connections/helper", teamRequests[0], nil},
+		{usageledger.PlaneA2A, "/api/v1/a2a/shared/outer", teamRequests[1], []string{"v1"}},
+		{usageledger.PlaneSkills, "/api/v1/skills/style", teamRequests[3], []string{"v1"}},
+	} {
+		decide := func(method, body string, want int) string {
+			t.Helper()
+			env.asUser("ops", []models.IAMRole{models.RoleDeployer}, nil)
+			w := env.do(method, kind.path+"/quarantine", body)
+			if w.Code != want {
+				t.Fatalf("%s %s %s: %d %s", method, kind.path, body, w.Code, w.Body)
+			}
+			return w.Body.String()
+		}
+		refused := func(why string) {
+			t.Helper()
+			if w, code := call("bob", kind.call); w.Code != http.StatusForbidden || code != "TRUST_POLICY_DENIED" {
+				t.Errorf("%s with a quarantine: %d %s", kind.call.name, w.Code, w.Body)
+			}
+			if w := env.do("GET", kind.path+"/trust", ""); !strings.Contains(w.Body.String(), why) {
+				t.Errorf("%s does not say why: %d %s", kind.path, w.Code, w.Body)
+			}
+		}
+		freed := func(versions string) {
+			t.Helper()
+			decide("DELETE", versions, http.StatusOK)
+			if w, _ := call("bob", kind.call); w.Code != http.StatusOK {
+				t.Errorf("%s after the quarantine: %d %s", kind.call.name, w.Code, w.Body)
+			}
+		}
+		people := []string{"bob", "carol", "dave"}
+		used := map[string]string{} // the record of a call by each
+		for _, who := range people {
+			w, _ := call(who, kind.call)
+			used[who] = w.Header().Get(AccessPointRequestIDHeader)
+		}
+		reject := func() {
+			t.Helper()
+			for _, who := range people {
+				env.asUser(who, nil, []string{"eng"})
+				if w := env.do("POST", "/ap/team-ap/usage/records/"+used[who]+"/feedback", `{"score":-1}`); w.Code >= 300 {
+					t.Fatal(w.Code, w.Body)
+				}
+			}
+		}
+
+		decide("POST", `{"reason":"first look","all_versions":true}`, http.StatusOK)
+		store.beforePut = func(resources.Record, uint64) error {
+			store.beforePut = nil
+			decide("POST", `{"reason":"under review","all_versions":true}`, http.StatusOK)
+			return nil
+		}
+		if answer := decide("DELETE", `{"all_versions":true}`, http.StatusConflict); !strings.Contains(answer, `"QUARANTINE_CHANGED"`) || !strings.Contains(answer, "under review") {
+			t.Errorf("clear of %s while another operator decides: %s", kind.path, answer)
+		}
+		for _, version := range kind.older {
+			decide("POST", `{"version":"`+version+`"}`, http.StatusOK)
+		}
+		reject() // The operator who ends the quarantine has seen this too.
+		refused("under review")
+		freed(`{"all_versions":true}`)
+		for _, version := range kind.older {
+			if w, _ := call("bob", teamRequest{"", kind.call.method, kind.call.path + "?version=" + version, kind.call.body}); w.Code != http.StatusOK {
+				t.Errorf("version %s of %s after the quarantine: %d %s", version, kind.path, w.Code, w.Body)
+			}
+		}
+		// A replica of 2.2.0 looks that up in the record of the version.
+		var version trust.Summary
+		if err := json.Unmarshal(env.do("GET", kind.path+"/trust", "").Body.Bytes(), &version); err != nil {
+			t.Fatal(err)
+		}
+		own, err := env.store.Get(t.Context(), "tenant-a", trust.KindTrustQuarantine, trust.RecordKey(kind.plane, path.Base(kind.path), version.Digest))
+		if err != nil || !strings.Contains(string(own.Spec), `"cleared_negative_principals":3`) {
+			t.Errorf("record of the version %q of %s: %s %v", version.Digest, kind.path, own.Spec, err)
+		}
+
+		reject()
+		refused("negative feedback principals")
+		freed("")
+	}
+
+	// A connection has no versions. A quarantine by an operator holds when its settings change.
+	env.asUser("ops", []models.IAMRole{models.RoleDeployer}, nil)
+	path := "/api/v1/a2a/connections/helper/quarantine"
+	if w := env.do("POST", path, `{"version":"v1"}`); w.Code != http.StatusBadRequest {
+		t.Error(w.Code, w.Body)
+	}
+	if w := env.do("POST", path, ""); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body)
+	}
+	saved, err := env.store.Get(t.Context(), "tenant-a", "agent-connection", "helper")
+	if err == nil {
+		saved.Spec = bytes.Replace(saved.Spec, []byte("reasoningEngines/re1"), []byte("reasoningEngines/re2"), 1)
+		_, err = env.store.Put(t.Context(), saved, saved.Revision)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := call("bob", teamRequests[0]); w.Code != http.StatusForbidden {
+		t.Errorf("connection with other settings: %d %s", w.Code, w.Body)
+	}
+}
+
+// A connection and a shared agent can have the same ID. They share the quarantine of all
+// versions. Neither ends one that is for the other alone.
+func TestConnectionAndSharedAgentWithOneID(t *testing.T) {
+	env := newTrustTeam(t, agentAnswers)
+	seedNativeAgentConnection(t, env, "outer")
+	const connection, shared = "/api/v1/a2a/connections/outer", "/api/v1/a2a/shared/outer"
+	call := func(who, path string) *httptest.ResponseRecorder {
+		env.asUser(who, nil, []string{"eng"}, "a2a:agent:helper:*", "a2a:agent:outer:*")
+		return env.do("POST", path+"/invoke", teamRequests[1].body)
+	}
+	for _, who := range []string{"bob", "carol", "dave"} {
+		used := call(who, connection).Header().Get(AccessPointRequestIDHeader)
+		if w := env.do("POST", "/ap/team-ap/usage/records/"+used+"/feedback", `{"score":-1}`); w.Code >= 300 {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	if w := call("bob", connection); w.Code != http.StatusForbidden {
+		t.Fatalf("after three negative judgements the connection answers %d %s", w.Code, w.Body)
+	}
+	const open, closed = http.StatusOK, http.StatusForbidden
+	for _, step := range []struct {
+		method, path, body string
+		connection, shared int // the answers afterwards
+	}{
+		{"DELETE", shared, `{"all_versions":true}`, closed, open},
+		{"POST", shared, "", closed, closed},
+		{"DELETE", connection, "", open, closed},
+		{"DELETE", shared, "", open, open},
+		{"POST", connection, "", closed, closed},
+		{"DELETE", connection, "", open, open},
+	} {
+		env.asUser("ops", []models.IAMRole{models.RoleDeployer}, nil)
+		if w := env.do(step.method, step.path+"/quarantine", step.body); w.Code != http.StatusOK {
+			t.Fatal(step, w.Code, w.Body)
+		}
+		if w := call("bob", connection); w.Code != step.connection {
+			t.Errorf("%s %s %s: the connection answers %d %s", step.method, step.path, step.body, w.Code, w.Body)
+		}
+		if w := call("bob", shared); w.Code != step.shared {
+			t.Errorf("%s %s %s: the shared agent answers %d %s", step.method, step.path, step.body, w.Code, w.Body)
+		}
+	}
 }
 
 // The classes in the records of agents and skills: failures of the agent or the skill, and

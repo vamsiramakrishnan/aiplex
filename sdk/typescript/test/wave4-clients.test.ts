@@ -370,6 +370,12 @@ describe("Wave 4 parity clients", () => {
     api.route("POST", "/api/v1/mcp/connections/conn1/invoke", {
       json: { content: [{ type: "text", text: "ok" }], isError: false },
     });
+    api.route("POST", "/api/v1/a2a/connections/conn1/quarantine", {
+      json: { quarantine: { active: true, reason: "under review" }, trust: { tier: "quarantined", quarantined: true } },
+    });
+    api.route("DELETE", "/api/v1/a2a/connections/conn1/quarantine", {
+      json: { quarantine: { active: false }, trust: { tier: "unverified", quarantined: false } },
+    });
     api.route("GET", "/api/v1/a2a/delegations", {
       json: {
         delegations: [
@@ -397,6 +403,9 @@ describe("Wave 4 parity clients", () => {
 
     const oidc = await client.discoverOidc({ issuer: "https://idp.example" });
     expect(oidc.discovery.suggested_preset).toBe("oidc");
+
+    expect((await client.quarantineAgentConnection("conn1", "under review")).trust).toMatchObject({ quarantined: true });
+    expect((await client.clearAgentConnectionQuarantine("conn1")).trust).toMatchObject({ quarantined: false });
 
     const authStart = await client.startOauthAuthorization("gh");
     expect(authStart.state).toBe("st-1");

@@ -324,7 +324,8 @@ left no trace: repeat it. While a replica cannot read the first secret, calls ge
   [quarantine](a2a-skills-audit.md#how-trust-is-earned-and-lost) an agent, an agent
   connection or a skill. A quarantine that 2.2.0 stored for them does not hold on this
   release. One that an operator or negative feedback caused still holds. If you relied on
-  the automatic one for a failing agent, quarantine it yourself.
+  the automatic one for a failing agent, quarantine it yourself, a connection with
+  `aiplex a2a connections quarantine <id>`.
 - Only failures of the agent or skill itself count against its tier. Refusals by a policy,
   share, scope, approval or quota do not, so a tier can be higher than on 2.2.0. A caller
   whose calls all failed does not count for a tier, so it can also be lower.
@@ -568,7 +569,7 @@ For programs that import packages of this repository:
 | `pkg/alerts` | `Dispatcher.Close` sends what is queued instead of dropping it, and waits until that has ended. `Dispatcher.Shutdown` takes a context that limits the wait. |
 | `pkg/identityplex` | `OAuthBroker.Close` waits for running refreshes and stores what the store has not taken yet. `OAuthBroker.Shutdown` takes a context that limits the wait. `SharedSessionStore` replaces `VersionedSessionSecretStore` and `ErrSessionRefreshUnavailable`. A store that has only the old methods is used as a plain `SessionSecretStore`: it is read for every call, stores every refresh, and its replicas do not take turns with a refresh token. While a grant waits for its revocation, it holds the value `signed-out:` followed by the sealed session. |
 | `pkg/telemetry` | `Instruments.RecordHTTPShed` takes the lane before the reason. |
-| `pkg/trust` | `Policy` has no `QuarantineConsecutiveErrors` and no `QuarantinePolicyDenials`: errors and refusals quarantine nothing. `QuarantineRecord.Holds` tells whether a stored record locks its version. `Service.ClearQuarantine` with an empty digest needs the digests of all versions as further parameters and stores the decision for each of them. Without them it returns `ErrInvalid`. |
+| `pkg/trust` | `Policy` has no `QuarantineConsecutiveErrors` and no `QuarantinePolicyDenials`: errors and refusals quarantine nothing. `QuarantineRecord.Holds` tells whether a stored record locks its version. `Service.ClearQuarantine` with an empty digest needs the digests of all versions as further parameters and stores the decision for each of them. Without them it returns `ErrInvalid`. It returns `ErrQuarantineChanged`, with the new reason, if another decision about the quarantine was stored meanwhile. |
 | `sdk/aiplex` | `AlertEventCatalog` is now an alias of `alerts.Catalog`. |
 
 ## Upgrade from 2.1.0
