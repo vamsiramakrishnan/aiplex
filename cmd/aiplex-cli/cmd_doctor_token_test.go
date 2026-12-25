@@ -62,7 +62,7 @@ func storedCreds(fields string) string {
 // without asking the API.
 func runDoctor(t *testing.T) (before, all string, err error) {
 	t.Helper()
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs([]string{"doctor"})
 	root.SetErr(&strings.Builder{})
 	all, err = captureStdout(t, root.Execute)
@@ -289,7 +289,7 @@ func TestDoctorUndefinedCurrentContext(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".aiplex", "config.json"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs([]string{"doctor"})
 	root.SetErr(&strings.Builder{})
 	out, _ := captureStdout(t, root.Execute)

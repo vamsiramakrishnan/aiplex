@@ -29,7 +29,7 @@ func runExplained(t *testing.T, putStatus int, putBody string, args ...string) (
 	if err := os.WriteFile(spec, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs(append(args, "-f", spec))
 	root.SetOut(new(strings.Builder))
 	root.SetErr(new(strings.Builder))

@@ -9,7 +9,7 @@ import (
 // delegated actor and OAuth client apart (docs/naming.md): a workload calling
 // as itself is a principal, so --agent does not find it.
 func TestUsageIdentityFiltersSayWhatTheyMatch(t *testing.T) {
-	records, _, err := newRootCmd().Find([]string{"usage", "records"})
+	records, _, err := newTestRootCmd(t).Find([]string{"usage", "records"})
 	if err != nil {
 		t.Fatal(err)
 	}

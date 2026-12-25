@@ -10,7 +10,7 @@ import (
 func helpOutput(t *testing.T, args ...string) string {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	var out strings.Builder
 	root.SetOut(&out)
 	root.SetErr(&out)

@@ -227,7 +227,7 @@ func TestEnterpriseUsageExportDiscountsSeatsCLI(t *testing.T) {
 func TestEnterpriseMDMFlashLiteAndSurfaceCapabilityFlagsCLI(t *testing.T) {
 	oldURL, oldToken, oldOutput := apiURL, token, output
 	t.Cleanup(func() { apiURL, token, output = oldURL, oldToken, oldOutput })
-	out, err := runSP(t, "", newRootCmd(), "mdm", "export", "--target", "files", "--os", "macos", "--access-point", "team", "--base-url", "https://ai.example.com", "--clients", "antigravity", "--flash-lite-model", "gemini-2.5-flash-lite", "-o", "json")
+	out, err := runSP(t, "", newTestRootCmd(t), "mdm", "export", "--target", "files", "--os", "macos", "--access-point", "team", "--base-url", "https://ai.example.com", "--clients", "antigravity", "--flash-lite-model", "gemini-2.5-flash-lite", "-o", "json")
 	if err != nil {
 		t.Fatalf("mdm export --flash-lite-model failed: %v\n%s", err, out)
 	}

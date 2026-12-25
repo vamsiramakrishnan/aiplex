@@ -41,7 +41,7 @@ func proseCommands(text string) [][]string {
 func checkInvocation(t *testing.T, owner string, words []string) {
 	t.Helper()
 	line := strings.Join(words, " ")
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	cmd, rest, err := root.Find(words[1:])
 	if err != nil {
 		t.Errorf("%s: example %q: %v", owner, line, err)
@@ -80,7 +80,7 @@ func checkInvocation(t *testing.T, owner string, words []string) {
 // Every command has at least one example, and every `aiplex ...` line in any
 // command's help (Example and Long) parses against the real command tree.
 func TestEveryHelpExampleParses(t *testing.T) {
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	checked := 0
 	walkCommands(root, func(c *cobra.Command) {
 		if strings.TrimSpace(c.Example) == "" {
@@ -123,7 +123,7 @@ var jargonInDescriptions = []string{"plane", "tape", "dimension", " rpc", "kick 
 // Every command, at any depth, has a one-line description of what it does
 // for the user, in the vocabulary of docs/naming.md.
 func TestEveryCommandHasAShortDescription(t *testing.T) {
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	if strings.TrimSpace(root.Short) == "" {
 		t.Error("aiplex has no description")
 	}

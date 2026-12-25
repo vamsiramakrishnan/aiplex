@@ -21,11 +21,11 @@ func TestHelpNeverContactsServer(t *testing.T) {
 	t.Setenv("AIPLEX_URL", server.URL)
 	t.Setenv("HOME", t.TempDir())
 	var paths [][]string
-	walkCommands(newRootCmd(), func(c *cobra.Command) {
+	walkCommands(newTestRootCmd(t), func(c *cobra.Command) {
 		paths = append(paths, strings.Fields(strings.TrimPrefix(c.CommandPath(), "aiplex ")))
 	})
 	for _, p := range paths {
-		root := newRootCmd()
+		root := newTestRootCmd(t)
 		var out strings.Builder
 		root.SetOut(&out)
 		root.SetErr(&out)

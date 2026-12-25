@@ -424,7 +424,7 @@ func TestRepro_TokenProxy_NonPositiveRefreshIntervalAndExpiredTokenCommandAccept
 
 	// 1. Negative and zero --refresh-interval must fail closed as a usage error.
 	for _, badInterval := range []string{"0s", "-5s"} {
-		cmd := newRootCmd()
+		cmd := newTestRootCmd(t)
 		cmd.SilenceErrors = true
 		cmd.SilenceUsage = true
 		cmd.SetOut(io.Discard)
@@ -450,7 +450,7 @@ func TestRepro_TokenProxy_NonPositiveRefreshIntervalAndExpiredTokenCommandAccept
 	pr, pw := io.Pipe()
 	defer pr.Close()
 
-	cmd := newRootCmd()
+	cmd := newTestRootCmd(t)
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
 	cmd.SetOut(pw)

@@ -18,7 +18,7 @@ import (
 
 func runComplete(t *testing.T, args ...string) string {
 	t.Helper()
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	var out strings.Builder
 	root.SetOut(&out)
 	root.SetErr(&out)
@@ -147,7 +147,7 @@ func commandKey(c *cobra.Command) string { return strings.TrimPrefix(c.CommandPa
 // in completionTable) or is on cannotCompleteIDs with a reason. Completion is
 // registered nowhere else.
 func TestEveryIDArgumentCompletesOrIsListedWithAReason(t *testing.T) {
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	inTree := map[string]*cobra.Command{}
 	walkCommands(root, func(c *cobra.Command) {
 		key := commandKey(c)
@@ -195,7 +195,7 @@ func TestEveryIDArgumentCompletesOrIsListedWithAReason(t *testing.T) {
 }
 
 func TestEveryTableRowHasASourceForItsFirstArgument(t *testing.T) {
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	walkCommands(root, func(c *cobra.Command) {
 		sources, ok := completionTable[commandKey(c)]
 		if !ok {

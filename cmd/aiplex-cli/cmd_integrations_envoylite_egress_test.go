@@ -74,7 +74,7 @@ func TestEnvoyLiteRenderEgressProxyJSONOutputWithIAPAndOptionARejectsHTTPAuthz(t
 	prevOutput := output
 	t.Cleanup(func() { output = prevOutput })
 	var out strings.Builder
-	cmd := newRootCmd()
+	cmd := newTestRootCmd(t)
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{
 		"envoylite", "render",
@@ -96,7 +96,7 @@ func TestEnvoyLiteRenderEgressProxyJSONOutputWithIAPAndOptionARejectsHTTPAuthz(t
 	}
 
 	for _, mode := range []string{"aiplex-api", "aiplex-authz"} {
-		badCmd := newRootCmd()
+		badCmd := newTestRootCmd(t)
 		badCmd.SetArgs([]string{
 			"envoylite", "render",
 			"--mode", "standalone",

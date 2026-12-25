@@ -87,7 +87,7 @@ func runStatus(t *testing.T, args ...string) string {
 	t.Helper()
 	saved := output
 	t.Cleanup(func() { output = saved })
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs(append([]string{"status"}, args...))
 	var out strings.Builder
 	root.SetOut(&out)

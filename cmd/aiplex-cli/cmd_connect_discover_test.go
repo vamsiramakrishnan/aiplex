@@ -230,7 +230,7 @@ func TestConnectRefusesMismatchedPlanAndOutputFailure(t *testing.T) {
 	if _, _, err := runCLI(t, "connect", "other", "--client", "codex", "--write", "--yes"); err == nil {
 		t.Fatal("different access point accepted")
 	}
-	cmd := newRootCmd()
+	cmd := newTestRootCmd(t)
 	reader, writer := io.Pipe()
 	_ = reader.Close()
 	defer writer.Close()

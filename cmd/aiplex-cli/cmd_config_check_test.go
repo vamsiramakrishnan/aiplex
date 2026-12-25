@@ -287,7 +287,7 @@ func TestDoctorClientUsesOnlyHealthAndIdentity(t *testing.T) {
 				}
 				return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 			})
-			root := newRootCmd()
+			root := newTestRootCmd(t)
 			root.SetArgs([]string{"doctor", "--client"})
 			out, err := captureStdout(t, root.Execute)
 			assertNoDoctorSecrets(t, out)
@@ -309,7 +309,7 @@ func TestLoginTokenStdinPreservesCredentialsOnInvalidInput(t *testing.T) {
 	doctorStoredHome(t, "https://test.invalid", storedCreds(""))
 	run := func(input string, wantOK bool, extra ...string) {
 		t.Helper()
-		root := newRootCmd()
+		root := newTestRootCmd(t)
 		var out strings.Builder
 		root.SetIn(strings.NewReader(input))
 		root.SetOut(&out)

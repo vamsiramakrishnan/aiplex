@@ -47,19 +47,6 @@ func spServer(t *testing.T, calls *[]spCall, routes map[string]string) {
 	t.Cleanup(func() { apiURL, token, output = oldURL, oldToken, oldOutput })
 }
 
-// Cobra binds persistent flags to package variables, even when constructing
-// the root. Restore them before the next test runs a standalone subcommand.
-func newTestRootCmd(t *testing.T) *cobra.Command {
-	t.Helper()
-	oldURL, oldToken, oldOutput, oldContext := apiURL, token, output, contextFlag
-	oldNoColor, oldDebug := noColorFlag, debug
-	t.Cleanup(func() {
-		apiURL, token, output, contextFlag = oldURL, oldToken, oldOutput, oldContext
-		noColorFlag, debug = oldNoColor, oldDebug
-	})
-	return newRootCmd()
-}
-
 func runSP(t *testing.T, stdin string, cmd *cobra.Command, args ...string) (string, error) {
 	t.Helper()
 	cmd.SilenceUsage, cmd.SilenceErrors = true, true

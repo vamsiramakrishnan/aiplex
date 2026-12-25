@@ -303,7 +303,7 @@ func TestDoctorNativeVoiceOffline(t *testing.T) {
 	t.Setenv("AGY_LLM_GATEWAY_URL", server.URL+"/private-url")
 	t.Setenv("AGY_LLM_GATEWAY_API_KEY", "private-marker")
 	defer func() { output = "table" }()
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	var buf bytes.Buffer
 	root.SetOut(&buf)
 	root.SetErr(&buf)

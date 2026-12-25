@@ -41,7 +41,7 @@ func legacyRun(t *testing.T, args ...string) (string, []string) {
 	saved := output
 	output = "json"
 	t.Cleanup(func() { output = saved })
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs(args)
 	var stderr strings.Builder
 	root.SetOut(new(strings.Builder))
@@ -78,7 +78,7 @@ func TestDelegateSpellingSaysItOnlyRecords(t *testing.T) {
 	if stderr, _ := legacyRun(t, "a2a", "delegations", "record", "--caller", "a", "--callee", "b", "--task", "t"); stderr != "" {
 		t.Errorf("canonical spelling wrote to stderr:\n%s", stderr)
 	}
-	a2a, _, err := newRootCmd().Find([]string{"a2a"})
+	a2a, _, err := newTestRootCmd(t).Find([]string{"a2a"})
 	if err != nil {
 		t.Fatal(err)
 	}

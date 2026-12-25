@@ -54,7 +54,7 @@ func TestResolveDevAPICommandRespectsOverrides(t *testing.T) {
 
 func TestServeCommandRegisteredAndVersionReportsBuiltIn(t *testing.T) {
 	t.Setenv("AIPLEX_API_BIN", "")
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	cmd, _, err := root.Find([]string{"serve"})
 	if err != nil || cmd == nil || cmd.Name() != "serve" {
 		t.Fatalf("expected 'serve' command to be registered, got cmd=%v err=%v", cmd, err)
@@ -64,7 +64,7 @@ func TestServeCommandRegisteredAndVersionReportsBuiltIn(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	root = newRootCmd()
+	root = newTestRootCmd(t)
 	root.SetOut(&buf)
 	root.SetErr(&buf)
 	root.SetArgs([]string{"version", "-o", "json"})

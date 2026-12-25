@@ -754,7 +754,7 @@ func TestCommandsForWhatABundleLacks(t *testing.T) {
 			t.Errorf("docs/storage-and-databases.md does not name %q for %s", line, o.Name)
 		}
 		var out bytes.Buffer
-		root := newRootCmd()
+		root := newTestRootCmd(t)
 		root.SetOut(&out)
 		root.SetErr(&out)
 		root.SetArgs(append(strings.Fields(values.Replace(line)), "--url", api.url))

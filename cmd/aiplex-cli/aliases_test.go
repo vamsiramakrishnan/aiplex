@@ -20,7 +20,7 @@ var expectedAliasSkips = map[string][]string{}
 // Every list, get and delete command anywhere in the tree answers to the
 // shared aliases, and no command shadows a sibling.
 func TestVerbAliasesCoverTheWholeTree(t *testing.T) {
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	missing, skipped := planVerbAliases(root) // changes nothing
 	for _, g := range missing {
 		t.Errorf("%s lacks the alias %q (is applyVerbAliases called after the last command is added?)", g.Command.CommandPath(), g.Alias)
@@ -73,7 +73,7 @@ func TestNoCommandShadowsASibling(t *testing.T) {
 			walk(sub)
 		}
 	}
-	walk(newRootCmd())
+	walk(newTestRootCmd(t))
 }
 
 // A real subcommand with the name of an alias is never shadowed; the walker

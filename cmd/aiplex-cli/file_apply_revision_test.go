@@ -95,7 +95,7 @@ func runAgainst(t *testing.T, s *revisionStub, args ...string) (stdout, errText 
 	t.Helper()
 	saved := output
 	t.Cleanup(func() { output = saved })
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs(args)
 	var out strings.Builder
 	root.SetOut(&out)

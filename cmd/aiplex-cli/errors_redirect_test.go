@@ -24,7 +24,7 @@ func TestCLIReportsARedirectFromTheAPI(t *testing.T) {
 	defer api.Close()
 	healthEnv(t, api.URL, "live-token-must-not-appear-1234567890")
 
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	var out, errb bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&errb)

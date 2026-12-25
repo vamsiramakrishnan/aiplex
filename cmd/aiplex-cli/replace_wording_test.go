@@ -185,7 +185,7 @@ func TestReplaceFlagsSayTheWholeSpecificationIsReplaced(t *testing.T) {
 		{[]string{"mcp", "connections", "create"}, "update"},
 		{[]string{"agents", "identity", "bind"}, "replace"},
 	} {
-		cmd, _, err := newRootCmd().Find(tc.path)
+		cmd, _, err := newTestRootCmd(t).Find(tc.path)
 		if err != nil {
 			t.Fatal(err)
 		}

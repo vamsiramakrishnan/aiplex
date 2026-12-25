@@ -112,7 +112,7 @@ func TestMCPConnectionsCallArgsFileAndStdin(t *testing.T) {
 	if s.last["params"].(map[string]any)["arguments"].(map[string]any)["text"] != "from file" {
 		t.Fatalf("file args %v", s.last)
 	}
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetIn(strings.NewReader(`text: from stdin`))
 	root.SetOut(io.Discard)
 	root.SetErr(io.Discard)

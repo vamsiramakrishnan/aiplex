@@ -40,7 +40,7 @@ func TestTokenProxyComputeNextRefreshDelayHonorsExplicitInterval(t *testing.T) {
 
 func TestTokenProxyNewFlagsFailClosedOnInvalidInputs(t *testing.T) {
 	t.Run("non-positive token-timeout", func(t *testing.T) {
-		cmd := newRootCmd()
+		cmd := newTestRootCmd(t)
 		cmd.SetArgs([]string{"auth", "token-proxy", "local", "--token-timeout", "0s"})
 		err := cmd.Execute()
 		if err == nil || !strings.Contains(err.Error(), "--token-timeout") {
@@ -49,7 +49,7 @@ func TestTokenProxyNewFlagsFailClosedOnInvalidInputs(t *testing.T) {
 	})
 
 	t.Run("non-positive read-header-timeout", func(t *testing.T) {
-		cmd := newRootCmd()
+		cmd := newTestRootCmd(t)
 		cmd.SetArgs([]string{"auth", "token-proxy", "local", "--read-header-timeout", "0s"})
 		err := cmd.Execute()
 		if err == nil || !strings.Contains(err.Error(), "--read-header-timeout") {
@@ -62,7 +62,7 @@ func TestTokenProxyNewFlagsFailClosedOnInvalidInputs(t *testing.T) {
 		if err := os.WriteFile(badCA, []byte("not a pem certificate"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cmd := newRootCmd()
+		cmd := newTestRootCmd(t)
 		cmd.SetArgs([]string{"auth", "token-proxy", "local", "--ca-file", badCA})
 		err := cmd.Execute()
 		if err == nil || !strings.Contains(err.Error(), "--ca-file") {

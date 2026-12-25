@@ -76,7 +76,7 @@ func gpRun(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
 	saved := output
 	t.Cleanup(func() { output = saved })
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs(args)
 	var stdout, stderr bytes.Buffer
 	root.SetOut(&stdout)

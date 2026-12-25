@@ -66,7 +66,7 @@ func TestRefreshIsQuietKeepsTheRefreshTokenAndRecordsTheNewExpiry(t *testing.T) 
 	saved := output
 	t.Cleanup(func() { output = saved })
 
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs([]string{"whoami", "--server", "-o", "json"})
 	root.SetErr(&strings.Builder{})
 	var printed strings.Builder

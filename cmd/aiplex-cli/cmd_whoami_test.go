@@ -73,7 +73,7 @@ func runWhoami(t *testing.T, body []byte, args ...string) string {
 	t.Setenv("AIPLEX_TOKEN", "t")
 	saved := output
 	t.Cleanup(func() { output = saved })
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs(append([]string{"whoami"}, args...))
 	var stdout, stderr strings.Builder
 	root.SetOut(&stdout)

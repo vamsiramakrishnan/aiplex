@@ -9,7 +9,7 @@ import (
 )
 
 func TestUsageCLIEgressCalloutSourceFilterHelpAndRendering(t *testing.T) {
-	recordsCmd, _, err := newRootCmd().Find([]string{"usage", "records"})
+	recordsCmd, _, err := newTestRootCmd(t).Find([]string{"usage", "records"})
 	if err != nil {
 		t.Fatal(err)
 	}

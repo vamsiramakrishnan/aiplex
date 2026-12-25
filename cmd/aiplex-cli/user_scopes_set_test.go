@@ -67,7 +67,7 @@ func (s *scopesServer) start(t *testing.T) {
 // for a refusal, what reportError prints and the exit code.
 func runScopesSet(t *testing.T, args ...string) (stdout, stderr, refusal string, code int) {
 	t.Helper()
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs(append([]string{"agents", "user-scopes", "set", scopesPrincipal}, args...))
 	var out, errb strings.Builder
 	root.SetOut(&out)
@@ -197,7 +197,7 @@ func TestUserScopesSetChangeAfterItsReadIsAConflict(t *testing.T) {
 func TestUserScopesGetShowsPrincipalAndRevision(t *testing.T) {
 	s := &scopesServer{revision: 4, scopes: []string{"llm:model:old"}}
 	s.start(t)
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs([]string{"agents", "user-scopes", "get", scopesPrincipal})
 	var out strings.Builder
 	root.SetOut(&out)

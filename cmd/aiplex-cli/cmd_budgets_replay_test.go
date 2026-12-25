@@ -111,7 +111,7 @@ func TestBudgetsReplayCommandUsesSnapshot(t *testing.T) {
 			Truncated: &truncated,
 		})
 		out := &bytes.Buffer{}
-		root := newRootCmd()
+		root := newTestRootCmd(t)
 		root.SetOut(out)
 		root.SetArgs([]string{"budgets", "replay", "--budgets", budgetFile, "--records", ledgerFile, "-o", "json"})
 		err := root.Execute()

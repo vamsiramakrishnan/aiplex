@@ -88,5 +88,5 @@ func TestHelpMentionsNoRetiredCommands(t *testing.T) {
 			walk(sub)
 		}
 	}
-	walk(newRootCmd())
+	walk(newTestRootCmd(t))
 }

@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 // Every secret marker below sits in a file the user already has. None may
@@ -69,15 +67,7 @@ func connectStub(t *testing.T) string {
 
 func runCLI(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	// --context sets process-wide state (the flag variable and the cliconfig
-	// override) that outlives Execute; restore it so tests stay independent
-	// of the order they run in (CI runs with -shuffle=on).
-	oldContext, oldOverride := contextFlag, cliconfig.ContextOverride()
-	t.Cleanup(func() {
-		contextFlag = oldContext
-		cliconfig.SetContextOverride(oldOverride)
-	})
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	var out, errb bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&errb)

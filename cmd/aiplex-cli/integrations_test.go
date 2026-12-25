@@ -64,7 +64,7 @@ func TestIntegrationManifestsParse(t *testing.T) {
 		t.Errorf("contextFileName %q does not exist: %v", ext.ContextFileName, err)
 	}
 
-	cli := newRootCmd()
+	cli := newTestRootCmd(t)
 	for name, set := range map[string]servers{"claude-code/.mcp.json": mcp, "gemini-cli/gemini-extension.json": gem} {
 		if len(set.MCPServers) == 0 {
 			t.Errorf("%s declares no MCP server", name)
@@ -120,7 +120,7 @@ func TestInstructionCommandsExist(t *testing.T) {
 		}
 		return nil
 	})
-	cli := newRootCmd()
+	cli := newTestRootCmd(t)
 	checked := 0
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -297,7 +297,7 @@ func (e *flagError) Error() string {
 }
 
 func TestCommandLineCheckerCatchesRot(t *testing.T) {
-	cli := newRootCmd()
+	cli := newTestRootCmd(t)
 	good := []string{
 		"aiplex connect local --client claude-code --write --yes",
 		"aiplex usage summary --by model --since 7d",

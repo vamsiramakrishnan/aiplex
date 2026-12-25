@@ -54,7 +54,7 @@ func runRecordInvocation(t *testing.T, stored string, args ...string) recordRun 
 	saved := output
 	t.Cleanup(func() { output = saved })
 
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	root.SetArgs(append([]string{"skills", "record-invocation"}, args...))
 	var stdout, stderr strings.Builder
 	root.SetOut(&stdout)
