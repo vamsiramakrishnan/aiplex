@@ -7,10 +7,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/bubble"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
@@ -180,4 +183,100 @@ func TestInvalidBudgetTreeRetiresStaleFallback(t *testing.T) {
 	if tree, err := cache.Tree(ctx, "tenant"); !errors.Is(err, store.readErr) || tree != nil {
 		t.Fatalf("unverified budget tree returned during outage: tree=%v err=%v", tree, err)
 	}
+}
+
+// slowReads takes a second for each read, and gives up when the context of the read ends.
+type slowReads struct{ resources.Store }
+
+func (s slowReads) wait(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Second):
+		return nil
+	}
+}
+
+func (s slowReads) Get(ctx context.Context, tenant, kind, id string) (resources.Record, error) {
+	if err := s.wait(ctx); err != nil {
+		return resources.Record{}, err
+	}
+	return s.Store.Get(ctx, tenant, kind, id)
+}
+
+func (s slowReads) List(ctx context.Context, tenant, kind string) ([]resources.Record, error) {
+	if err := s.wait(ctx); err != nil {
+		return nil, err
+	}
+	return s.Store.List(ctx, tenant, kind)
+}
+
+// Callers share one read of a tenant's discounts, and of a person's adjustments. It must
+// not end with the caller that began it, or that caller's cancel refuses the calls of others.
+func TestCallerThatLeavesDoesNotEndTheReadOfOthers(t *testing.T) {
+	store := slowReads{resources.NewMemoryStore()}
+	for name, reader := range map[string]func() func(context.Context) error{
+		"adjustments": func() func(context.Context) error {
+			cache := NewAdjustmentCache(store)
+			return func(ctx context.Context) error {
+				_, _, err := cache.Get(ctx, "tenant", budgets.AdjustmentTargetBudget, "cap", "alice")
+				return err
+			}
+		},
+		"contract discounts": func() func(context.Context) error {
+			cache := newContractDiscountCache(store)
+			return func(ctx context.Context) error {
+				_, err := cache.get(ctx, "tenant")
+				return err
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				read := reader()
+				leaving, leave := context.WithCancel(t.Context())
+				go func() { _ = read(leaving) }()
+				synctest.Wait()
+				other := make(chan error)
+				go func() { other <- read(t.Context()) }()
+				synctest.Wait()
+				leave()
+				if err := <-other; err != nil {
+					t.Errorf("the other caller got %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestDiscountEditIsSeenBesideARunningRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		saved := resources.NewMemoryStore()
+		store := &pausedBudgetStore{Store: saved, snapshot: make(chan struct{}), resume: make(chan struct{})}
+		cache := newContractDiscountCache(store)
+		read := func() <-chan int {
+			found := make(chan int, 1)
+			go func() {
+				discounts, err := cache.get(t.Context(), "tenant")
+				if err != nil {
+					t.Error(err)
+				}
+				found <- len(discounts)
+			}()
+			synctest.Wait()
+			return found
+		}
+		store.pause.Store(true)
+		before := read()
+		putContractDiscountRecord(t, saved, "tenant", pricecatalog.ContractDiscount{ID: "ten", DiscountPct: "10", EffectiveFrom: bubble.Start})
+		cache.invalidate("tenant")
+		since := read()
+		close(store.resume)
+		if n := <-since; n != 1 {
+			t.Errorf("a call after the edit found %d discounts, want 1", n)
+		}
+		if n := <-before; n != 0 {
+			t.Errorf("the read that ran during the edit found %d discounts, want 0", n)
+		}
+	})
 }

@@ -674,6 +674,17 @@ CONTRACTS = {
         ),
         "internal/api": ("TestBodyWaitAnswers408ForAStalledBody", "TestBodyWaitAllowsSlowUploads"),
     },
+    "capacity.fetch": {
+        "pkg/flight": (
+            "TestFetchBelongsToAllItsCallers", "TestFetchEndsAfterItsLimit",
+            "TestNothingIsFetchedThatArrivedMeanwhile", "TestPanicInAFetchIsAnError", "TestForget",
+        ),
+        "internal/api": (
+            "TestCallerThatLeavesDoesNotEndTheReadOfOthers", "TestDiscountEditIsSeenBesideARunningRead",
+        ),
+        "pkg/toolcredential": ("TestOneRequestPerExpiredCredential",),
+        "cmd/aiplex-cli": ("TestProxyTokenCacheFetchesOncePerExpiry",),
+    },
     "recovery.copy": {
         "internal/registry/sqlstore": (
             "TestMigrateStoreRefusalsLeaveTheTargetAlone", "TestMigrateStoreFullAndConfigScope",

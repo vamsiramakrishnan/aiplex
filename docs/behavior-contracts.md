@@ -30,7 +30,7 @@ can observe and the decisions that prevent it.
 | `deliver` | Finish a managed request or report its last known state. | Failover repeats a side effect, loses a stream or bills for a denied attempt. | `routing.retry`, `routing.health`, `upstream.failure`, `stream.completion`, `stream.disconnect`, `voice.session` |
 | `settle` | Bound spend before dispatch and settle from durable evidence. | A timeout releases unproven exposure or an old worker charges a caller twice. | `spend.reserve`, `spend.settle`, `spend.estimate`, `spend.overrun`, `spend.renew`, `batch.settlement`, `recovery.settlement` |
 | `explain` | Trace a decision, cost or missing measurement to its source. | An incomplete export, advisory signal or missing price looks authoritative. | `audit.record`, `audit.export`, `usage.reconcile`, `routing.simulate`, `alerts.delivery`, `observability.signals` |
-| `operate` | Upgrade, restart and roll back without losing approved state. | A stale edit, repeated deployment or incomplete shutdown changes active work. | `capacity.lanes`, `recovery.configuration`, `recovery.copy`, `recovery.modules`, `deployment.apply`, `governance.apply` |
+| `operate` | Upgrade, restart and roll back without losing approved state. | A stale edit, repeated deployment or incomplete shutdown changes active work. | `capacity.lanes`, `capacity.fetch`, `recovery.configuration`, `recovery.copy`, `recovery.modules`, `deployment.apply`, `governance.apply` |
 
 Run `python3 -B tools/qualification/behavior.py --trace` to inspect the
 mapping from these requirements to named Go tests, release journeys,
@@ -610,6 +610,14 @@ Within the other lanes one caller leaves room for the rest. The calls it has
 running do not keep the ended ones from being settled. A body that stops
 arriving gives its slot back. Every refusal is retryable and names its lane in
 the metrics.
+
+### `capacity.fetch` Share one fetch, and not the fate of one caller
+
+Callers that need the same saved limit, token or key at the same moment share
+one fetch, and one expiry leads to one fetch. It belongs to all of them. When
+the caller that began it leaves, it goes on for the others. When it fails or
+panics, they get an error, and the replica goes on serving. It ends after a
+time limit of its own. A caller that leaves stops waiting.
 
 ### `recovery.configuration` Resume reads and writes at the right revision
 

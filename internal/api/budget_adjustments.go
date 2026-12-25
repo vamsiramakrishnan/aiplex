@@ -23,10 +23,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/flight"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
-	"golang.org/x/sync/singleflight"
 )
 
 const maxAdjustmentCacheItemsPerTenant = 65536
@@ -62,8 +62,8 @@ type adjustmentFetchResult struct {
 
 // AdjustmentCache is the registry-backed AdjustmentSource with O(1) SHA-256
 // resource lookup, targeted per-key invalidation, bounded per-tenant LRU
-// eviction, per-key cold-fetch singleflight deduplication, and fail-closed
-// detection of external store version changes.
+// eviction, one shared read per cold key, and fail-closed detection of
+// external store version changes.
 type AdjustmentCache struct {
 	Store resources.Store
 	TTL   time.Duration
@@ -71,7 +71,7 @@ type AdjustmentCache struct {
 
 	mu      sync.Mutex
 	entries map[string]*adjustmentTenantCache
-	sf      singleflight.Group
+	reads   flight.Group[adjustmentFetchResult]
 }
 
 // NewAdjustmentCache constructs an AdjustmentCache backed by store.
@@ -150,7 +150,7 @@ func (tc *adjustmentTenantCache) upsert(adjID string, item *adjustmentCacheItem)
 	}
 }
 
-func adjustmentSFKey(tenantID, adjID string) string {
+func adjustmentReadKey(tenantID, adjID string) string {
 	return tenantID + "\x00" + adjID
 }
 
@@ -198,7 +198,7 @@ func (c *AdjustmentCache) InvalidateKey(tenantID, targetKind, targetID, scopeKey
 		}
 	}
 	c.mu.Unlock()
-	c.sf.Forget(adjustmentSFKey(tenantID, adjID))
+	c.reads.Forget(adjustmentReadKey(tenantID, adjID))
 }
 
 // NoteLocalWrite evicts resourceID from tenantID's cache and accounts for one
@@ -251,7 +251,7 @@ func (c *AdjustmentCache) NoteLocalWrites(tenantID string, resourceIDs ...string
 	c.mu.Unlock()
 	for _, id := range resourceIDs {
 		if id != "" {
-			c.sf.Forget(adjustmentSFKey(tenantID, id))
+			c.reads.Forget(adjustmentReadKey(tenantID, id))
 		}
 	}
 }
@@ -281,7 +281,7 @@ func (c *AdjustmentCache) kindVersion(tenantID string) (uint64, bool) {
 	return 0, false
 }
 
-func (c *AdjustmentCache) lookupCached(tenantID, adjID string, ttl time.Duration) (*budgets.Adjustment, bool, bool) {
+func (c *AdjustmentCache) lookupCached(tenantID, adjID string, ttl time.Duration) (adjustmentFetchResult, bool) {
 	now := c.now()
 	version, hasVersion := c.kindVersion(tenantID)
 	c.mu.Lock()
@@ -292,9 +292,9 @@ func (c *AdjustmentCache) lookupCached(tenantID, adjID string, ttl time.Duration
 		if item.elem != nil {
 			tc.lru.MoveToFront(item.elem)
 		}
-		return cloneAdjustment(item.adj), item.found, true
+		return adjustmentFetchResult{found: item.found, adj: item.adj}, true
 	}
-	return nil, false, false
+	return adjustmentFetchResult{}, false
 }
 
 func (c *AdjustmentCache) lookupID(ctx context.Context, tenantID, targetKind, targetID, scopeKey string) (string, error) {
@@ -348,25 +348,18 @@ func (c *AdjustmentCache) Get(ctx context.Context, tenantID, targetKind, targetI
 	if ttl <= 0 {
 		ttl = budgetCacheTTL
 	}
-	sfKey := adjustmentSFKey(tenantID, adjID)
-
+	cached := func() (adjustmentFetchResult, bool) { return c.lookupCached(tenantID, adjID, ttl) }
+	fetch := func(ctx context.Context) (adjustmentFetchResult, error) {
+		return c.fetchAndStore(ctx, tenantID, targetKind, targetID, scopeKey, adjID)
+	}
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		if adj, found, ok := c.lookupCached(tenantID, adjID, ttl); ok {
-			return adj, found, nil
-		}
-		val, err, _ := c.sf.Do(sfKey, func() (any, error) {
-			return c.fetchAndStore(ctx, tenantID, targetKind, targetID, scopeKey, adjID)
-		})
+		res, err := c.reads.Do(ctx, adjustmentReadKey(tenantID, adjID), budgetReadTimeout, cached, fetch)
 		if errors.Is(err, errAdjustmentCacheRetry) {
 			continue
 		}
 		if err != nil {
 			return nil, false, err
 		}
-		res, _ := val.(adjustmentFetchResult)
 		return cloneAdjustment(res.adj), res.found, nil
 	}
 }
@@ -398,9 +391,9 @@ func (c *AdjustmentCache) fetchAndStore(ctx context.Context, tenantID, targetKin
 			return adjustmentFetchResult{}, errAdjustmentCacheRetry
 		}
 	}
-	cur.upsert(adjID, &adjustmentCacheItem{at: checkedAt, found: found, adj: cloneAdjustment(storedAdj)})
+	cur.upsert(adjID, &adjustmentCacheItem{at: checkedAt, found: found, adj: storedAdj})
 	c.mu.Unlock()
-	return adjustmentFetchResult{found: found, adj: cloneAdjustment(storedAdj)}, nil
+	return adjustmentFetchResult{found: found, adj: storedAdj}, nil
 }
 
 func decodeValidatedAdjustment(rec resources.Record, tenantID, targetKind, targetID, scopeKey string) (*budgets.Adjustment, error) {

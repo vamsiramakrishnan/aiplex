@@ -17,12 +17,12 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/flight"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
-	"golang.org/x/sync/singleflight"
 )
 
 // BudgetSource supplies a tenant's validated budget tree to the quota host.
@@ -34,6 +34,10 @@ type BudgetSource interface {
 // on this replica invalidates its own cache at once; other replicas see the
 // change within this interval.
 const budgetCacheTTL = 5 * time.Second
+
+// budgetReadTimeout ends a read that callers share. No caller can end it,
+// because others may wait for the same result.
+const budgetReadTimeout = 10 * time.Second
 
 // budgetStaleGrace is how long a cached tree may be used after a failed
 // refresh. Past it the host refuses requests that could draw from a budget.
@@ -642,7 +646,7 @@ type contractDiscountCache struct {
 	mu      sync.RWMutex
 	entries map[string]contractDiscountEntry
 	gen     map[string]uint64
-	sf      singleflight.Group
+	reads   flight.Group[[]pricecatalog.ContractDiscount]
 }
 
 func newContractDiscountCache(store resources.Store) *contractDiscountCache {
@@ -667,46 +671,33 @@ func (c *contractDiscountCache) invalidate(tenant string) {
 	c.gen[tenant]++
 	delete(c.entries, tenant)
 	c.mu.Unlock()
-	c.sf.Forget(tenant)
+	c.reads.Forget(tenant)
 }
 
 func (c *contractDiscountCache) get(ctx context.Context, tenant string) ([]pricecatalog.ContractDiscount, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if strings.TrimSpace(tenant) == "" {
 		return nil, errors.New("contract discount tenant is required")
 	}
-	if cached, ok, err := c.cached(ctx, tenant); err != nil {
-		return nil, err
-	} else if ok {
-		return cached, nil
-	}
-	val, err, _ := c.sf.Do(tenant, func() (any, error) {
-		return c.loadTenant(ctx, tenant)
-	})
-	if err != nil {
-		return nil, err
-	}
-	discounts, _ := val.([]pricecatalog.ContractDiscount)
-	return discounts, nil
+	cached := func() ([]pricecatalog.ContractDiscount, bool) { return c.cached(tenant) }
+	load := func(ctx context.Context) ([]pricecatalog.ContractDiscount, error) { return c.loadTenant(ctx, tenant) }
+	return c.reads.Do(ctx, tenant, budgetReadTimeout, cached, load)
 }
 
-func (c *contractDiscountCache) cached(ctx context.Context, tenant string) ([]pricecatalog.ContractDiscount, bool, error) {
+func (c *contractDiscountCache) cached(tenant string) ([]pricecatalog.ContractDiscount, bool) {
 	c.mu.RLock()
 	entry, ok := c.entries[tenant]
 	c.mu.RUnlock()
 	if !ok || time.Since(entry.loadedAt) >= contractDiscountCacheTTL {
-		return nil, false, nil
+		return nil, false
 	}
 	if entry.hasVersion {
 		if vs, isVS := c.store.(resources.VersionedStore); isVS {
 			if ver := vs.KindVersion(tenant, pricecatalog.KindContractDiscount); ver != entry.kindVersion {
-				return nil, false, nil
+				return nil, false
 			}
 		}
 	}
-	return entry.discounts, true, nil
+	return entry.discounts, true
 }
 
 func (c *contractDiscountCache) loadTenant(ctx context.Context, tenant string) ([]pricecatalog.ContractDiscount, error) {
@@ -805,6 +796,7 @@ func (h *QuotaHost) applyContractDiscount(ctx context.Context, tenant, provider,
 		if errors.Is(err, pricecatalog.ErrAmbiguousDiscount) {
 			return quotaStatus(409, "QUOTA_DISCOUNT_AMBIGUOUS", "contract discounts tie on precedence for this request")
 		}
+		log.Error().Err(err).Str("tenant", tenant).Msg("contract discounts unavailable")
 		return quotaStatus(503, "QUOTA_DISCOUNTS_UNAVAILABLE", "contract discounts are temporarily unavailable")
 	}
 	if discount == nil {

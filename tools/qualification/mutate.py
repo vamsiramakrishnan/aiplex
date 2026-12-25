@@ -177,6 +177,11 @@ CASES = (
         test_package="internal/apiserver",
     ),
     Mutation(
+        "end-shared-fetch-with-first-caller", "pkg/flight/flight.go",
+        "context.WithTimeout(context.WithoutCancel(ctx), limit)", "context.WithTimeout(ctx, limit)",
+        "TestFetchBelongsToAllItsCallers", "the caller that stayed got",
+    ),
+    Mutation(
         "forget-refused-alert", "pkg/alerts/conditions.go",
         "rec.Conditions[cond.key()] = state\n",
         "rec.Conditions[cond.key()] = conditionRecord{AcceptedAt: time.Now().UTC()}\n",

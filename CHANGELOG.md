@@ -137,6 +137,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex quota unknown`, the metrics and automatic release read a list of open attempts instead of every attempt ever recorded. On a tenant with many recorded calls, 2.2.0 released calls long after the configured time.
 - The unknown amounts in `GET /api/v1/me/budgets` covered only the first 2,000 recorded calls of a caller.
 - Callers of models, tools and agents read the whole text of a budget refusal. A text over 512 bytes was cut, or replaced by "Too Many Requests".
+- A caller who leaves no longer gets the calls of others refused. Calls that need the saved changes of an allowance or the contract discounts at the same moment share one read. It ended with the call that had begun it, and the others got `503 QUOTA_BUDGETS_UNAVAILABLE` or `503 QUOTA_DISCOUNTS_UNAVAILABLE`. The log now names the reason of the second one too.
 
 **Calls to models, tools and agents**
 

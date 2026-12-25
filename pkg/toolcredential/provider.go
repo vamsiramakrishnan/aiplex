@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,7 +16,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/golang-lru/v2/simplelru"
-	"golang.org/x/sync/singleflight"
+	"github.com/vamsiramakrishnan/aiplex/pkg/flight"
 )
 
 // SecretResolver resolves an opaque reference in the tenant's namespace at
@@ -101,8 +102,8 @@ type Provider struct {
 	// entries, expired ones go first, then the least recently used.
 	mu    sync.Mutex
 	cache *simplelru.LRU[string, entry]
-	// flights coalesces concurrent acquisitions of one credential.
-	flights singleflight.Group
+	// requests shares one acquisition among all who need the same credential.
+	requests flight.Group[Credential]
 }
 
 type unconfiguredIDTokens struct{}
@@ -319,22 +320,17 @@ func (p *Provider) secret(ctx context.Context, tenant, ref string) (string, erro
 
 func (p *Provider) cached(ctx context.Context, auth Auth, t Target, origin string) (Credential, error) {
 	key := cacheKey(auth, t)
-	if credential, ok := p.current(key); ok {
-		return credential, nil
-	}
-	ch := p.flights.DoChan(key, func() (any, error) {
-		// Another request can have ended since the caller looked.
-		if credential, ok := p.current(key); ok {
-			return credential, nil
-		}
-		return p.acquire(ctx, key, auth, t, origin)
-	})
-	select {
-	case res := <-ch:
-		credential, _ := res.Val.(Credential)
-		return credential, res.Err
-	case <-ctx.Done():
+	current := func() (Credential, bool) { return p.current(key) }
+	acquire := func(ctx context.Context) (Credential, error) { return p.acquire(ctx, key, auth, t, origin) }
+	credential, err := p.requests.Do(ctx, key, p.timeout, current, acquire)
+	var named *Error
+	switch {
+	case err == nil, errors.As(err, &named):
+		return credential, err
+	case ctx.Err() != nil:
 		return Credential{}, fail("credential_acquisition_cancelled")
+	default: // a resolver panicked
+		return Credential{}, fail("provider_unavailable")
 	}
 }
 
@@ -353,23 +349,11 @@ func (p *Provider) current(key string) (Credential, bool) {
 	return cached.credential, true
 }
 
-// acquire fetches one credential for every caller waiting on key and caches
-// it until its refresh time.
-// A panic in a resolver is reported to every waiting caller as unavailable
-// instead of crashing the process from the shared acquisition goroutine.
-func (p *Provider) acquire(ctx context.Context, key string, auth Auth, t Target, origin string) (credential Credential, err error) {
-	defer func() {
-		if recover() != nil {
-			credential, err = Credential{}, fail("provider_unavailable")
-		}
-	}()
-	// The shared acquisition is detached from one caller's cancellation so
-	// that waiting dispatches are not failed by it; it is still bounded.
-	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
-	credential, lifetime, err := p.fetch(fetchCtx, auth, t, origin)
-	cancel()
+// acquire fetches a credential and caches it until its refresh time.
+func (p *Provider) acquire(ctx context.Context, key string, auth Auth, t Target, origin string) (Credential, error) {
+	credential, lifetime, err := p.fetch(ctx, auth, t, origin)
 	if err != nil {
-		return credential, err
+		return Credential{}, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
