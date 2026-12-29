@@ -23,7 +23,9 @@ func quotaDeploymentCmd() *cobra.Command {
 		Short: "Write the quota file for every saved model surface, tool and agent connection",
 		Long: `Write the quota file (AIPLEX_QUOTA_FILE) from the server's plan: the next policy revision and a
 request-count binding for every operation of the tenant's saved model surfaces, tool connections and
-agent connections. Bindings already configured for an operation are kept as they are. The server checks
+agent connections. Bindings already configured for an operation are kept as they are. Price books are
+rendered from the saved model prices for the bindings they can price exactly; the models they cannot
+price are listed, with the reason, and their cost stays unknown. The server checks
 the result the way a replica does at boot; nothing is written if it does not pass. Nothing is activated:
 mount the file on every replica and restart them.
 
@@ -63,6 +65,19 @@ kept and only this tenant's policy and bindings are replaced.`,
 			_, _ = fmt.Fprintf(report, "Policy %s revision %d (%s). Bindings: %d generated, %d kept", ref.ID, ref.Revision, ref.Digest, plan.Generated, plan.Kept)
 			if len(plan.Dropped) > 0 {
 				_, _ = fmt.Fprintf(report, ", %d dropped for removed resources (%s)", len(plan.Dropped), strings.Join(plan.Dropped, ", "))
+			}
+			_, _ = fmt.Fprintln(report, ".")
+			_, _ = fmt.Fprintf(report, "Price books from saved prices: %d. Unpriced models: %d", len(plan.PriceBooks), len(plan.Unpriced))
+			for i, u := range plan.Unpriced {
+				if i == 3 {
+					_, _ = fmt.Fprintf(report, "; and %d more (see unpriced in the plan)", len(plan.Unpriced)-i)
+					break
+				}
+				sep := "; "
+				if i == 0 {
+					sep = ": "
+				}
+				_, _ = fmt.Fprintf(report, "%s%s %s (%s)", sep, u.Resource, u.Model, u.Reason)
 			}
 			_, _ = fmt.Fprintln(report, ".")
 			_, _ = fmt.Fprintln(report, "Next: mount the file as AIPLEX_QUOTA_FILE on every replica, with quotaplex in AIPLEX_MODULES, and restart them.")

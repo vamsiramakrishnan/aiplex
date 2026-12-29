@@ -304,7 +304,7 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 	if c == nil || opts == nil {
 		return
 	}
-	c.set(func(r *usageledger.Record) { r.Provider = connection.Surface.Publisher })
+	c.set(func(r *usageledger.Record) { r.Provider = usageLedgerProvider(connection.Surface) })
 	// Messages-format usage (Anthropic provider, the anthropic publisher on
 	// Vertex, and Anthropic-shaped Bedrock InvokeModel bodies) counts cache
 	// reads and writes outside input_tokens; the ledger's input_tokens is total
@@ -316,15 +316,12 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 	c.anthropicRaw = connection.Surface.Publisher == "anthropic"
 	c.genAIProvider = telemetry.ModelProviderName("", true)
 	if connection.Surface.IsBusinessAICode() {
-		c.record.Provider = modelapi.ProviderBusinessAICode
 		c.genAIProvider = telemetry.ModelProviderName(modelapi.ProviderBusinessAICode, false)
 	}
 	if connection.Surface.IsCloudCodePA() {
-		c.record.Provider = modelapi.ProviderCloudCodePA
 		c.genAIProvider = telemetry.ModelProviderName(modelapi.ProviderCloudCodePA, false)
 	}
 	if connection.Surface.Provider != nil {
-		c.record.Provider = connection.Surface.Provider.ID
 		c.anthropicRaw = connection.Surface.Provider.ID == modelapi.ProviderAnthropic || connection.Surface.Provider.ID == modelapi.ProviderBedrock
 		c.genAIProvider = telemetry.ModelProviderName(connection.Surface.Provider.ID, false)
 	}

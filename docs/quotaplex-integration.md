@@ -57,18 +57,80 @@ aiplex quota deployment-file --from /etc/aiplex/quota.json --out quota.json   # 
   with one tenant-wide account and a tenant-wide limit of 64 concurrent calls
   (`--concurrency` changes it), because a policy needs at least one control. The
   limits teams need come from the [budgets](budgets.md) created afterwards.
+- **Prices.** It renders `price_books` from the tenant's saved `model-price`
+  records (the [usage ledger's prices](usage-ledger.md)), so a price is saved
+  once and budgets and the ledger read the same one. See
+  [price books from saved prices](#price-books-from-saved-prices).
 - **Checks.** The API runs the checks a replica runs at boot on the result, and
   the active policy's lineage check when one is active. If they fail, nothing is
   written.
 - **Merging.** With `--from`, the rest of the current file is kept unchanged:
   other tenants, `actors`, `scheduling`, `provider_limits`, durations.
 
-It activates nothing and generates no prices: cost budgets still need
-`price_books`, and token profiles still need `provider_limits` evidence, written
-by hand. Mount the file on every replica and restart them; the file is read only
-at boot. The [end-to-end test](../tests/e2e/quota_deployment_test.go) generates
+It activates nothing. Token profiles still need `provider_limits` evidence and
+the token bindings themselves, written by hand. Mount the file on every replica
+and restart them; the file is read only at boot. The [end-to-end test](../tests/e2e/quota_deployment_test.go) generates
 the file with QuotaPlex off, starts a server on it, and checks that a one-request
 budget admits one call and refuses the next.
+
+#### Price books from saved prices
+
+A price book matches a call by plane, provider, surface (`resource_id`) and
+`model_version`. Admission sets the call's model version from its binding, so a
+book can tell one model's calls from another's only on bindings that set
+`model_version`. That is every token-profile binding, and no generated
+`request-count` binding. The plan renders one book for each surface and model
+version whose bindings can all be priced exactly, with the id
+`price-<surface>-<model>`:
+
+- **Which price.** The saved price the ledger would apply to a standard,
+  non-batch call of that model now: same `model_id`, a matching or empty
+  `provider`, and a price that names the provider wins over one that does not.
+- **Which meters.** Each policy meter the binding maps gets the rate of the
+  ledger meter that charges the same tokens, in the way the ledger prices a
+  record: uncached input at `input_tokens`, cached input at `cache_read_tokens`
+  (or `input_tokens` when no cache-read rate is saved), output at
+  `output_tokens`, thought tokens at `reasoning_tokens`, cache writes at
+  `cache_write_tokens` or the TTL's own rate, and `requests` when the price has
+  a per-request rate. The mapping is a reviewed table in
+  `internal/api/quota_deployment_prices.go`; profiles that are not in it
+  (realtime, Live, media, batch and the extended profiles) are not priced.
+- **Revisions.** A book whose price is unchanged keeps its id, revision and
+  content, as QuotaPlex requires. A changed price gets a revision higher than
+  the active book's and at least the new policy revision. Books of the policy
+  that the plan does not render are kept as they are.
+- **Money meter.** A book prices into the policy's one money meter in the
+  price's currency and scale. A policy without money meters gets one (named
+  after the currency in lower case, for example `usd`) when every price that
+  can be applied shares one currency and scale.
+
+Prices are never converted and never guessed. A model is listed in the plan's
+`unpriced` (`resource`, `model`, `reason`) and gets no book when:
+
+- no saved price applies, or several apply equally;
+- the price has context-length `tiers`, a `batch`, `service_tier` or image
+  selector, an `effective_from` in the future or any `effective_until`;
+- the binding counts a quantity the price does not price (for example thought
+  tokens without a `reasoning_tokens` rate), or the price charges a non-zero
+  rate for something the binding does not count (modality splits, server tools,
+  per-token rates on a `request-count` binding);
+- the binding has no `model_version` (every generated `request-count` binding),
+  so no book can select the model, even when the price is per request only;
+- the bindings of one model version map different meters, or name different
+  models;
+- the currency or scale differs from the policy's money meter, or the prices
+  use several currencies and the policy has none;
+- a book already in the policy matches the same calls, or the policy would hold
+  more than 64 books.
+
+A book the plan rendered earlier whose price can no longer be applied is left
+out, with a warning, so those calls become unknown cost rather than keep the old
+price. The calls of an unpriced model are unknown cost: a cost budget refuses
+them, or admits and flags them under `allow_and_flag`
+([unknown cost](budgets.md#cost-and-unknown-prices)). `aiplex quota
+deployment-file` prints how many books it rendered and the first unpriced
+models. The books have been checked by the boot and lineage checks and by unit
+tests, not against provider invoices.
 
 The [request-count example](../examples/quota/request-count.json) defines shared
 request budgets, an independent seven-day principal cap, a tool-call calendar

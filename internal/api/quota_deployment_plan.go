@@ -14,11 +14,13 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // QuotaDeploymentPlan is a reviewable quota deployment for one tenant: the
-// policy to activate next and an operation binding for every operation of
-// the tenant's saved model surfaces, tool connections and agent connections.
+// policy to activate next, with price books rendered from the tenant's saved
+// model prices, and an operation binding for every operation of the tenant's
+// saved model surfaces, tool connections and agent connections.
 // It is never activated here; an operator writes it into the quota file every
 // replica mounts.
 type QuotaDeploymentPlan struct {
@@ -27,9 +29,11 @@ type QuotaDeploymentPlan struct {
 	ExpectedDigest   string                     `json:"expected_digest,omitempty"`
 	MaxMembershipAge time.Duration              `json:"max_membership_age"`
 	Bindings         []QuotaBinding             `json:"bindings"`
-	Generated        int                        `json:"generated"` // bindings derived from saved resources
-	Kept             int                        `json:"kept"`      // configured bindings carried over unchanged
-	Dropped          []string                   `json:"dropped"`   // configured bindings whose resource is gone
+	Generated        int                        `json:"generated"`   // bindings derived from saved resources
+	Kept             int                        `json:"kept"`        // configured bindings carried over unchanged
+	Dropped          []string                   `json:"dropped"`     // configured bindings whose resource is gone
+	PriceBooks       []string                   `json:"price_books"` // price books rendered from saved model prices
+	Unpriced         []QuotaUnpriced            `json:"unpriced"`    // models the price books do not price, and why
 	Validation       AccessPointQuotaValidation `json:"validation"`
 	Warnings         []string                   `json:"warnings"`
 }
@@ -44,6 +48,7 @@ type quotaPlanResources struct {
 	Surfaces []ModelConnection
 	Tools    []ToolConnection
 	Agents   map[string]cloudagents.Connection // by record id
+	Prices   []usageledger.Price               // the tenant's valid model-price records
 }
 
 func quotaPlanID(parts ...string) string {
@@ -55,8 +60,9 @@ func quotaPlanID(parts ...string) string {
 // requests (tool calls too, for tools) against the tenant's request meter.
 // A configured binding of the same operation is kept as it is, so a token
 // profile an operator wrote by hand is never replaced by a request count.
+// Price books come from the saved model prices (priceQuotaDeployment).
 func renderQuotaDeployment(tenant string, base *quotaplex.Policy, current []QuotaBinding, saved quotaPlanResources, concurrency int64, now time.Time) (QuotaDeploymentPlan, error) {
-	plan := QuotaDeploymentPlan{TenantID: tenant, Bindings: []QuotaBinding{}, Dropped: []string{}, Warnings: []string{}}
+	plan := QuotaDeploymentPlan{TenantID: tenant, Bindings: []QuotaBinding{}, Dropped: []string{}, PriceBooks: []string{}, Unpriced: []QuotaUnpriced{}, Warnings: []string{}}
 	var policy quotaplex.Policy
 	if base != nil {
 		policy = *base
@@ -138,6 +144,7 @@ func renderQuotaDeployment(tenant string, base *quotaplex.Policy, current []Quot
 	if len(plan.Bindings) == 0 {
 		plan.Warnings = append(plan.Warnings, "the tenant has no saved model surface, tool connection or agent connection to cover")
 	}
+	priceQuotaDeployment(&plan, &policy, saved, now)
 	plan.Policy = policy
 	return plan, nil
 }
@@ -255,6 +262,18 @@ func (h *ConnectedHandler) savedQuotaResources(ctx context.Context, tenant strin
 			continue
 		}
 		saved.Agents[record.ID] = c
+	}
+	prices, err := list(usageledger.PriceKind)
+	if err != nil {
+		return saved, nil, err
+	}
+	for _, record := range prices {
+		price, err := usageledger.DecodePrice(record.ID, record.Spec)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("saved price %s is invalid: it prices nothing", record.ID))
+			continue
+		}
+		saved.Prices = append(saved.Prices, price)
 	}
 	return saved, warnings, nil
 }

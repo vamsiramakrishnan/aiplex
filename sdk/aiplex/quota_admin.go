@@ -224,7 +224,13 @@ type QuotaDeploymentPlan struct {
 	Generated        int               `json:"generated"`
 	Kept             int               `json:"kept"`
 	Dropped          []string          `json:"dropped"`
-	Validation       struct {
+	PriceBooks       []string          `json:"price_books"` // rendered from saved model prices
+	Unpriced         []struct {
+		Resource string `json:"resource"`
+		Model    string `json:"model"`
+		Reason   string `json:"reason"`
+	} `json:"unpriced"`
+	Validation struct {
 		Valid     bool                 `json:"valid"`
 		Validator string               `json:"validator"`
 		Reference *quotaplex.PolicyRef `json:"reference,omitempty"`
