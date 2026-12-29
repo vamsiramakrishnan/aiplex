@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"maps"
 	"strings"
 )
@@ -14,10 +16,82 @@ import (
 // quotaTextTokens is the common rule of thumb for text: four bytes make a token.
 func quotaTextTokens(size int64) int64 { return (size + 3) / 4 }
 
+// quotaImageTokens is what an inline image counts in an estimate. Google documents
+// it for an image at the default resolution of Gemini 3 and 4
+// (https://ai.google.dev/gemini-api/docs/media-resolution).
+const quotaImageTokens = 1120
+
+// quotaRequestTokens estimates the input of a request. The data of an inline image is
+// no text, so its size says nothing. A PDF does count by its size, although that is
+// more than its pages use: the request does not say how many it has.
+func quotaRequestTokens(profile string, body []byte) int64 {
+	size := quotaRequestText(body)
+	if profile != quotaProfileGeminiAgentic {
+		return quotaTextTokens(size)
+	}
+	images, data := quotaInlineImages(body)
+	return quotaTextTokens(size-data) + images*quotaImageTokens
+}
+
+// quotaDataSize is the size of a JSON string, without keeping the string.
+type quotaDataSize int64
+
+func (s *quotaDataSize) UnmarshalJSON(raw []byte) error {
+	*s = quotaDataSize(quotaRequestText(raw))
+	return nil
+}
+
+// quotaInlineTurn holds the inline media of a Gemini content or function response.
+type quotaInlineTurn struct {
+	Parts []struct {
+		Inline        quotaInlineData `json:"inlineData"`
+		InlineSnake   quotaInlineData `json:"inline_data"`
+		Response      quotaInlineTurn `json:"functionResponse"`
+		ResponseSnake quotaInlineTurn `json:"function_response"`
+	} `json:"parts"`
+}
+
+type quotaInlineData struct {
+	Type      string        `json:"mimeType"`
+	TypeSnake string        `json:"mime_type"`
+	Data      quotaDataSize `json:"data"`
+}
+
+// quotaInlineImages counts the inline images of a Gemini request that the profile has
+// admitted, and the size of their data. Only its place makes a string an image: text
+// that looks like one, also in a tool result, counts as text.
+func quotaInlineImages(body []byte) (images, size int64) {
+	var request struct {
+		Contents []quotaInlineTurn `json:"contents"`
+		Wrapped  struct {          // by Cloud Code
+			Contents []quotaInlineTurn `json:"contents"`
+		} `json:"request"`
+	}
+	if !bytes.Contains(body, []byte(`"inline`)) || json.Unmarshal(body, &request) != nil {
+		return 0, 0
+	}
+	var count func([]quotaInlineTurn)
+	count = func(turns []quotaInlineTurn) {
+		for _, turn := range turns {
+			for _, part := range turn.Parts {
+				for _, inline := range []quotaInlineData{part.Inline, part.InlineSnake} {
+					if strings.HasPrefix(inline.Type+inline.TypeSnake, "image/") {
+						images, size = images+1, size+int64(inline.Data)
+					}
+				}
+				count([]quotaInlineTurn{part.Response, part.ResponseSnake})
+			}
+		}
+	}
+	count(request.Contents)
+	count(request.Wrapped.Contents)
+	return images, size
+}
+
 // quotaRequestText returns the size of what a model reads of a JSON request: every
-// string, name and number. What a string looks like does not matter. The profiles
-// with an estimate refuse media, and whoever writes a prompt could make it look like
-// something that is not counted.
+// string, name and number. What a string looks like does not matter: whoever writes a
+// prompt could make it look like something that is not counted. The profiles with an
+// estimate refuse media, except the images and PDFs that quotaRequestTokens knows.
 func quotaRequestText(body []byte) (size int64) {
 	text := false // inside a string
 	for i := 0; i < len(body); i++ {
@@ -49,7 +123,7 @@ func quotaTextProfile(profile string) bool {
 // quotaPartialUsage is the accounting.UsagePolicy.Partial of a text profile.
 func quotaPartialUsage(binding QuotaBinding, request []byte) func(map[string]int64, int64) (observed, estimated map[string]int64) {
 	inputs := quotaProfileInputCounters(binding)
-	requestTokens := quotaTextTokens(quotaRequestText(request))
+	requestTokens := quotaRequestTokens(binding.Profile, request)
 	return func(interim map[string]int64, text int64) (observed, estimated map[string]int64) {
 		observed, estimated = quotaInterimUsage(binding, interim), map[string]int64{}
 		var others int64

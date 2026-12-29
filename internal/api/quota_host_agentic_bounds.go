@@ -52,8 +52,8 @@ func quotaNoCamelSnakeDuplicates(object map[string]json.RawMessage, pairs ...[2]
 
 // quotaGeminiAgenticOutput bounds multi-turn Gemini / Antigravity / Gemini CLI
 // agentic requests: function declarations, function calls/responses, thoughts,
-// structured schemas, and cached content are permitted; server-side grounding
-// and code-execution tools and external file URIs are refused.
+// structured schemas, inline images and PDFs, and cached content are permitted;
+// server-side grounding and code-execution tools and external file URIs are refused.
 func quotaGeminiAgenticOutput(binding QuotaBinding, body []byte) (int64, error) {
 	object, err := quotaJSONObject(body)
 	if err != nil {
@@ -458,6 +458,40 @@ func quotaGeminiAgenticGenerationConfig(object map[string]json.RawMessage) (int6
 	return output, nil
 }
 
+// quotaGeminiInlineMedia admits an image or a PDF that the request carries itself.
+// Google charges both like text and reports them in promptTokenCount, and the input
+// limit that every call reserves covers them. Audio, video and file URIs stay out:
+// on some models audio has a price of its own, and the size of a file is not known.
+func quotaGeminiInlineMedia(part map[string]json.RawMessage) error {
+	if err := quotaNoCamelSnakeDuplicates(part, [2]string{"inlineData", "inline_data"}); err != nil {
+		return err
+	}
+	raw := part["inlineData"]
+	if raw == nil {
+		raw = part["inline_data"]
+	}
+	var blob map[string]json.RawMessage
+	if isJSONNull(raw) || json.Unmarshal(raw, &blob) != nil || !quotaOnlyFields(blob, "mimeType", "mime_type", "data", "displayName", "display_name") {
+		return fmt.Errorf("invalid Gemini inlineData")
+	}
+	if err := quotaNoCamelSnakeDuplicates(blob, [2]string{"mimeType", "mime_type"}, [2]string{"displayName", "display_name"}); err != nil {
+		return err
+	}
+	media := blob["mimeType"]
+	if media == nil {
+		media = blob["mime_type"]
+	}
+	switch strings.Trim(string(media), `"`) {
+	case "image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "application/pdf":
+	default:
+		return fmt.Errorf("only images and PDFs are supported as Gemini inlineData")
+	}
+	if !quotaTextValue(blob["data"]) {
+		return fmt.Errorf("invalid Gemini inlineData")
+	}
+	return nil
+}
+
 func quotaGeminiAgenticContent(raw json.RawMessage, system bool) error {
 	var content map[string]json.RawMessage
 	if isJSONNull(raw) || json.Unmarshal(raw, &content) != nil || content == nil || !quotaOnlyFields(content, "role", "parts") {
@@ -481,14 +515,21 @@ func quotaGeminiAgenticContent(raw json.RawMessage, system bool) error {
 		return fmt.Errorf("bounded Gemini parts required")
 	}
 	for _, part := range parts {
-		if part == nil || !quotaOnlyFields(part,
+		inline := part["inlineData"] != nil || part["inline_data"] != nil
+		if part == nil || inline && system || !quotaOnlyFields(part,
 			"text",
 			"functionCall", "function_call",
 			"functionResponse", "function_response",
+			"inlineData", "inline_data",
 			"thought",
 			"thoughtSignature", "thought_signature",
 		) {
 			return fmt.Errorf("external media or server-tool parts are unsupported")
+		}
+		if inline {
+			if err := quotaGeminiInlineMedia(part); err != nil {
+				return err
+			}
 		}
 		if err := quotaNoCamelSnakeDuplicates(part,
 			[2]string{"functionCall", "function_call"},
@@ -497,7 +538,7 @@ func quotaGeminiAgenticContent(raw json.RawMessage, system bool) error {
 		); err != nil {
 			return err
 		}
-		if part["text"] == nil && part["functionCall"] == nil && part["function_call"] == nil && part["functionResponse"] == nil && part["function_response"] == nil {
+		if !inline && part["text"] == nil && part["functionCall"] == nil && part["function_call"] == nil && part["functionResponse"] == nil && part["function_response"] == nil {
 			return fmt.Errorf("empty Gemini content part")
 		}
 		if part["text"] != nil && !quotaTextValue(part["text"]) {
@@ -540,8 +581,14 @@ func quotaGeminiAgenticContent(raw json.RawMessage, system bool) error {
 						return fmt.Errorf("bounded Gemini functionResponse parts required")
 					}
 					for _, np := range nested {
-						if !quotaOnlyFields(np, "text") || !quotaTextValue(np["text"]) {
-							return fmt.Errorf("multimodal Gemini functionResponse parts are not supported in text profile")
+						if quotaOnlyFields(np, "text") && quotaTextValue(np["text"]) {
+							continue
+						}
+						if !quotaOnlyFields(np, "inlineData", "inline_data") {
+							return fmt.Errorf("only text, images and PDFs are supported as Gemini functionResponse parts")
+						}
+						if err := quotaGeminiInlineMedia(np); err != nil {
+							return err
 						}
 					}
 				}

@@ -13,7 +13,7 @@ upstream availability, entitlement or runtime permissions.
 | --- | --- | --- | --- |
 | `request-count` | Explicit cataloged HTTP/SSE generation, prediction, embeddings, counting, supported native resource operations and job/cache creation; WebSocket sessions on session-metered surfaces | None; `requests` is required | — |
 | `gemini-text` | Native model/endpoint `generateContent` and `streamGenerateContent` (Vertex, provider `google`; SSE or JSON array); Gemini Developer API `gemini.models.generateContent` / `gemini.models.streamGenerateContent` (provider `gemini-developer`); Cloud Code PA `cloudcodepa.generateContent` / `cloudcodepa.streamGenerateContent` | `uncached_input_tokens`, `cached_tokens`, `output_tokens`, `thought_tokens` | — |
-| `gemini-agentic-text` | Same operations as `gemini-text`, permitting multi-turn client `functionDeclarations`, `functionCall` / `functionResponse` parts, `thought` / `thinkingConfig` (`thinkingBudget` or `thinkingLevel`), `cachedContent`, and structured JSON output schemas while failing closed on server-executed grounding/code-execution tools | `uncached_input_tokens`, `cached_tokens`, `output_tokens`, `thought_tokens` | — |
+| `gemini-agentic-text` | Same operations as `gemini-text`, permitting multi-turn client `functionDeclarations`, `functionCall` / `functionResponse` parts, [inline images and PDFs](#inline-images-and-pdfs), `thought` / `thinkingConfig` (`thinkingBudget` or `thinkingLevel`), `cachedContent`, and structured JSON output schemas while failing closed on server-executed grounding/code-execution tools | `uncached_input_tokens`, `cached_tokens`, `output_tokens`, `thought_tokens` | — |
 | `openai-text` | `openai.chat-completions`, `openai.v1.completions`, `response.create`, OpenAI and Azure OpenAI Chat/Completions/Responses, `openai.v1.responses-websocket` (per admitted response), `compat.chat-completions` and `compat.completions` only with `provider.usage_semantics: "openai"` or `"deepseek"` | `uncached_input_tokens`, `cached_tokens`, `output_tokens` | cache writes: `cache_write_tokens` **or** `cache_write_30m_tokens` + `cache_write_12h_tokens` |
 | `openai-agentic-text` | Same operations as `openai-text`, permitting client `function` / `custom` tools, `function_call` / `function_call_output` items, `previous_response_id` / `store`, `reasoning_effort` / `reasoning`, FIM `completions` (`prompt`, `suffix`), and structured schemas while failing closed on server-side `web_search` / `file_search` / `code_interpreter` / `mcp` tools | `uncached_input_tokens`, `cached_tokens`, `output_tokens` | cache writes: `cache_write_tokens` **or** `cache_write_30m_tokens` + `cache_write_12h_tokens` |
 | `anthropic-text` | `anthropic.messages`; `azure.anthropic.messages` (Azure AI Foundry); `bedrock-mantle.messages`; Anthropic `rawPredict` / `streamRawPredict` on Vertex; Anthropic Messages bodies on Bedrock `bedrock.invoke` / `bedrock.invoke-stream` (provider `bedrock`) | `uncached_input_tokens`, `cached_tokens`, `output_tokens` | cache writes: `cache_write_tokens` **or** `cache_write_5m_tokens` + `cache_write_1h_tokens` |
@@ -435,6 +435,21 @@ proto3 `int32` without presence (`google/cloud/aiplatform/v1/prediction_service.
 `google/ai/generativelanguage/v1beta/generative_service.proto`) and the
 [proto3 JSON mapping](https://protobuf.dev/programming-guides/json/) omits
 default values.
+
+## Inline images and PDFs
+
+`gemini-agentic-text` admits images (PNG, JPEG, WebP, HEIC, HEIF) and PDFs as `inlineData`, in the
+content of a turn and in the `parts` of a `functionResponse`. Google
+[prices](https://cloud.google.com/vertex-ai/generative-ai/pricing) them like text, counts them in
+`promptTokenCount` and bills a PDF page as one image. The input limit that every call reserves
+includes them, so no other limit is needed. Audio, video and `fileData` are refused, and so is
+every medium in the other token profiles.
+
+A call that ends without a usage report is booked with an
+[estimate](quotaplex-integration.md#calls-without-a-final-usage-report). In it an image counts as
+1,120 tokens, which Google
+[documents](https://ai.google.dev/gemini-api/docs/media-resolution) for the default resolution of
+Gemini 3 and 4. A PDF counts by the size of its data, which is more than its pages use.
 
 ## Provider rejections
 

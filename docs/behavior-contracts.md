@@ -280,8 +280,8 @@ spend, tokens and requests using `FuzzQuotaSettlementHistory`.
 By default such a call keeps its hold. When an operator lets it end by age,
 book what the provider reported or, if that is larger, what the transferred text
 suggests within the limit that admission reserved. Mark a meter without either
-as unknown. Show in every balance how many requests were booked with an
-estimate. The booking is final. A report that arrives later is refused and
+as unknown. The data of an image is no text. Show in every balance how many
+requests were booked with an estimate. The booking is final. A report that arrives later is refused and
 cannot charge the call again.
 
 However a call ends, on whichever replica, and whatever that replica can reach

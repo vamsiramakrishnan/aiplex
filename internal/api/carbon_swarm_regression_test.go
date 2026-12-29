@@ -123,7 +123,7 @@ func TestCarbonSwarmAgenticBoundsStrictAllowlists(t *testing.T) {
 		{"anthropic_text_editor_server_tool", "anthropic.messages", "claude-sonnet-4-6", `{"model":"claude-sonnet-4-6","max_tokens":16,"tools":[{"type":"text_editor_20250728","name":"str_replace"}],"messages":[{"role":"user","content":"hi"}]}`},
 		{"anthropic_computer_server_tool", "anthropic.messages", "claude-sonnet-4-6", `{"model":"claude-sonnet-4-6","max_tokens":16,"tools":[{"type":"computer_20250124","name":"computer"}],"messages":[{"role":"user","content":"hi"}]}`},
 		{"openai_item_reference", "openai.v1.responses", "gpt-5.4", `{"model":"gpt-5.4","max_output_tokens":16,"input":[{"type":"item_reference","id":"item_other"}]}`},
-		{"gemini_function_response_inline_data", "models.generateContent", "gemini-2.5-pro", `{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"read","response":{"out":"ok"},"parts":[{"inlineData":{"mimeType":"image/png","data":"AAAA"}}]}}]}],"generationConfig":{"maxOutputTokens":16}}`},
+		{"gemini_function_response_inline_data", "models.generateContent", "gemini-2.5-pro", `{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"read","response":{"out":"ok"},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"AAAA"}}]}}]}],"generationConfig":{"maxOutputTokens":16}}`},
 		{"gemini_retrieval_tool_config", "models.generateContent", "gemini-2.5-pro", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"retrievalConfig":{"latLng":{"latitude":1,"longitude":2}}},"generationConfig":{"maxOutputTokens":16}}`},
 	}
 	for _, tc := range mustReject {

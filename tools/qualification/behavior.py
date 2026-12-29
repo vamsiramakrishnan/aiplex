@@ -201,6 +201,7 @@ CONTRACTS = {
             "TestEstimateFromTheDispatchIsKeptUnlessReplaced",
         ),
         "pkg/accounting": ("FuzzCallEndings",),
+        "internal/api": ("TestInlineImageIsNoTextInAnEstimate",),
         "pkg/modelapi": ("TestLeaseReceivesTheSizeOfTheGeneratedText", "TestLeaseReceivesTheSizeOfACompleteAnswer"),
     },
     "spend.overrun": {
