@@ -669,6 +669,8 @@ CONTRACTS = {
         "internal/api": ("TestQuotaHostAdmissionSnapshotIsolation",),
         "internal/apiserver": ("TestQuotaScheduledFlowPrecedenceAndOverlap",),
         "internal/registry/sqlstore": ("TestQuotaLaneKeepsOrderAndBoundsBatches", "TestQuotaLanesDoNotWaitForAnotherTenant"),
+        "pkg/accounting": ("TestFinishSaysWhoEndedTheCall",),
+        "pkg/toolexec": ("TestLeaseHearsWhoEndedTheCall",),
         "pkg/budgets": (
             "TestScopeKeyUsesVerifiedModel", "TestCounterScopeValidationDrawsAndTreeConsistency",
         ),
@@ -681,6 +683,8 @@ CONTRACTS = {
             "TestCalendarPeriodsPreserveCivilBoundariesAcrossDST",
             "TestLoanExpiryAndLateAbortCannotReviveExpiredCredit",
             "TestSharedConcurrencyConcurrentCompletionReleasesOnce",
+            "TestCallEndedByTheProviderGivesItsPlaceBackOnce", "TestCallGivenUpHereKeepsItsPlace",
+            "TestLateReportOfAnEndedCallGivesItsPlaceBack", "TestEndedCallsShareAPlace",
             "TestAtomicSchedulerQuotaDenialDoesNotSpendFairnessOrPoolCredits",
             "TestFairQueueUsesWeightsForServiceRatherThanRequestCount",
         ),

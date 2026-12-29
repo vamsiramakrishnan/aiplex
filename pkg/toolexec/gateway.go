@@ -547,10 +547,8 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	if !ok {
 		return
 	}
-	uncertainStatus := 0
-	defer func() {
-		_ = run.Close(execution.Result{StatusCode: uncertainStatus, Err: errors.New("tool execution did not establish terminal usage")})
-	}()
+	uncertain := execution.Result{Err: errors.New("tool execution did not establish terminal usage")}
+	defer func() { _ = run.Close(uncertain) }()
 	// The upstream sees the exchange's span context in params._meta as well as
 	// in the HTTP headers; the rest of the caller's request is relayed
 	// byte for byte. A transport retry (retry.go) re-sends exactly this
@@ -603,15 +601,21 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	dispatchedAt := g.options.Now()
 	credential, response, failure := g.sendWithSession(r.Context(), http.MethodPost, upstreamBody, repeatable, reqSessionID)
 	if failure != nil {
+		uncertain.Err = failure.err
 		g.handleToolSendFailure(w, r.Context(), failure, metered, finishEarly)
 		return
 	}
 	defer response.Body.Close()
-	uncertainStatus = response.StatusCode
+	uncertain.StatusCode = response.StatusCode
 	g.unauthorized(r.Context(), response, credential)
 	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
 	elapsed := g.options.Now().Sub(dispatchedAt)
 	complete := readErr == nil && int64(len(responseBody)) <= g.options.MaxResponseBytes
+	if readErr != nil {
+		uncertain.Err = readErr
+	} else if complete {
+		uncertain.Err = execution.ErrEndedByUpstream
+	}
 	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	validResponse := media == "application/json" && ValidateResponse(responseBody, request.ID) == nil
 	if media == "text/event-stream" && g.connection.streamable() {

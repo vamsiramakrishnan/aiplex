@@ -28,6 +28,25 @@ const (
 // delivered.
 var ErrUsageUnresolved = errors.New("complete response without usage evidence")
 
+// ErrEndedByUpstream marks the error of a call that the upstream has answered completely,
+// for a Result that must not claim completion because the answer is no valid one.
+var ErrEndedByUpstream = errors.New("the upstream has ended the call")
+
+// EndedByUpstream reports whether a call is over because the upstream ended it: it
+// answered completely, whatever its status, or the connection to it broke. A call that its
+// caller, a time limit or AIPlex itself ended may still run at the upstream. This says
+// nothing about what the call consumed.
+func (r Result) EndedByUpstream() bool {
+	if r.ResponseComplete {
+		return true
+	}
+	var broken *UpstreamError
+	if errors.As(r.Err, &broken) {
+		return !r.CallerGone && !broken.TimedOut
+	}
+	return errors.Is(r.Err, ErrEndedByUpstream)
+}
+
 // UpstreamError is a call to a model, tool or agent endpoint that broke in
 // transport: no response head arrived, or the body did not arrive completely. An
 // answer of the upstream itself is none, whatever its status.

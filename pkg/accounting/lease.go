@@ -508,6 +508,8 @@ func (l *Lease) unknownReasonLocked(result execution.Result) string {
 		return quotaplex.UnknownModelChanged
 	case result.CallerGone && !result.ResponseComplete:
 		return quotaplex.UnknownClientDisconnected
+	case result.EndedByUpstream():
+		return quotaplex.UnknownProviderEnded
 	}
 	return usageUnavailable
 }

@@ -609,7 +609,9 @@ Apply every matching limit together. Preserve the shared counter across
 model aliases and the configured civil window across daylight saving time.
 Wait for every limiting rate bucket. A denial cannot spend scheduling credit.
 A late abort cannot revive an expired loan. Return shared concurrency only
-once when its last owner finishes. Use the same immutable policy generation
+once when its last owner finishes. A call that the provider ended returns its
+places even if its usage is unknown. One that its caller, a time limit or AIPlex
+ended may still run, and keeps them. Use the same immutable policy generation
 to decide which access points and meters apply. A changed input or exported
 copy cannot change that decision. Reject stale generations before dispatch.
 Prefer the matching access point over an authorized payer route. Reject

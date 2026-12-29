@@ -258,6 +258,10 @@ func TestBrokenStreamEndsWithEventAndAbort(t *testing.T) {
 					if len(lease.results) != 1 || lease.results[0].Err == nil || lease.results[0].Terminal || lease.results[0].ResponseComplete != (ending.kind == "provider_error") {
 						t.Errorf("settled as %+v", lease.results)
 					}
+					// Only the time limit ends a call that the provider may still work on.
+					if lease.results[0].EndedByUpstream() == ending.limit {
+						t.Errorf("the lease does not learn who ended the call: %+v", lease.results)
+					}
 				})
 			}
 		}

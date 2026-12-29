@@ -225,7 +225,7 @@ func AdmissionError(err error) error {
 				// same request will fit or that funds will still be available.
 				status.Headers = map[string]string{"X-Should-Retry": "false"}
 			case quotaplex.ReasonConcurrencyExhausted:
-				status.Message = "the limit on open calls is reached; a call without a usage report counts until it is settled"
+				status.Message = "the limit on open calls is reached; a cancelled or timed-out call counts until it is settled"
 			}
 			return status
 		}

@@ -21,7 +21,7 @@ Default traffic does not acquire quotas by registering the library. See the
 | Exact pricing | Versioned target-matched rational prices; aggregate each money meter and round once, using checked arithmetic |
 | Admission | All matched budget, rate and concurrency changes commit together; denial stores replay state without consuming those capacities |
 | Rates | Exact-rational token buckets for admitted demand, with sustained rate and burst; accepted debits are not refunded |
-| Concurrency | One active permit per admitted attempt in every matched scope; known-undispatched abort or terminal settlement releases permits |
+| Concurrency | One active permit per admitted attempt in every matched scope; known-undispatched abort, terminal settlement or `UnknownProviderEnded` releases permits |
 | Lifecycle | Single dispatch claim, retained unknown exposure, idempotent terminal usage acknowledgement and original-plan settlement |
 | Usage recovery | Terminal usage is accepted and settled in one transaction. Evidence that cannot be settled then stays in an immutable outbox and is retried with a growing delay; usage of another model than the admitted one is kept, never priced |
 | Open attempts | An indexed list of the attempts that hold budget or permits, a register of running replicas, and an optional provisional settlement for calls nobody can report on |
@@ -239,6 +239,10 @@ evidence:
 - `Observed` is what the provider reported before the call ended. It is a lower
   bound of what was consumed.
 - `Estimated` is the caller's own estimate.
+
+The reason `UnknownProviderEnded` says that the provider ended the call. The attempt then
+gives back its concurrency permits, except those that active children still use, and keeps
+its spending holds. With any other reason it keeps both.
 
 Neither settles anything by itself, and neither limits a reviewed correction, which
 books what its author and its approver decide.

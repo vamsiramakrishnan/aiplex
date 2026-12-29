@@ -71,28 +71,53 @@ func unlistAttempt(tx Tx, entry string) error {
 // on the list of open attempts. All of them are fixed at admission, so they can
 // be read ahead of the transition.
 func (e *Engine) closing(ctx context.Context, tenant, attempt string, footprint Footprint) (Footprint, error) {
-	if _, keyed := e.store.(KeyedStore); !keyed {
-		return footprint, nil
-	}
-	var record attemptRecord
-	err := e.store.View(ctx, tenant, func(tx Tx) error { return tx.Get(attemptKind, attempt, &record) })
-	if errors.Is(err, ErrNotFound) {
-		return footprint, nil // the transition reports it
-	}
-	if err != nil {
-		return Footprint{}, err
+	record, err := e.endingAttempt(ctx, tenant, attempt)
+	if err != nil || record == nil {
+		return footprint, err
 	}
 	for _, limit := range record.Plan.Budgets {
 		footprint.Shared = append(footprint.Shared, Key{Kind: budgetKind, ID: limit.Key})
 	}
-	for _, limit := range record.Plan.Concurrency {
-		footprint.Shared = append(footprint.Shared, Key{Kind: concurrencyKind, ID: limit.Key})
-		if limit.OwnerAttemptID != "" {
-			footprint.Shared = append(footprint.Shared, Key{Kind: attemptKind, ID: limit.OwnerAttemptID})
-		}
-	}
+	footprint.Shared = append(footprint.Shared, record.permitKeys()...)
 	footprint.Own = append(slices.Clip(footprint.Own), openAttemptKey(record.Demand.Principal.ID, attempt))
 	return footprint, nil
+}
+
+// endingCall extends the footprint of a transition that only gives back the permits of
+// an attempt.
+func (e *Engine) endingCall(ctx context.Context, tenant, attempt string, footprint Footprint) (Footprint, error) {
+	record, err := e.endingAttempt(ctx, tenant, attempt)
+	if err != nil || record == nil {
+		return footprint, err
+	}
+	footprint.Shared = append(footprint.Shared, record.permitKeys()...)
+	return footprint, nil
+}
+
+// endingAttempt reads an attempt for its footprint. It returns nil if the store needs
+// none, or if the attempt does not exist, which the transition reports.
+func (e *Engine) endingAttempt(ctx context.Context, tenant, attempt string) (*attemptRecord, error) {
+	if _, keyed := e.store.(KeyedStore); !keyed {
+		return nil, nil
+	}
+	record := new(attemptRecord)
+	err := e.store.View(ctx, tenant, func(tx Tx) error { return tx.Get(attemptKind, attempt, record) })
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	return record, err
+}
+
+// permitKeys are the counters and the owners of the permits that an attempt uses.
+func (r attemptRecord) permitKeys() []Key {
+	keys := make([]Key, 0, len(r.Plan.Concurrency))
+	for _, limit := range r.Plan.Concurrency {
+		keys = append(keys, Key{Kind: concurrencyKind, ID: limit.Key})
+		if limit.OwnerAttemptID != "" {
+			keys = append(keys, Key{Kind: attemptKind, ID: limit.OwnerAttemptID})
+		}
+	}
+	return keys
 }
 
 // openEntry returns the ID of the entry that an attempt must have as it is

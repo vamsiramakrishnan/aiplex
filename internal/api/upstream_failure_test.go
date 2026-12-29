@@ -1123,7 +1123,7 @@ func TestPrimitiveNotSentReleasesHold(t *testing.T) {
 		http.Error(w, `{"error":"failure"}`, http.StatusInternalServerError)
 	}})
 	w, _, info = f.read(t)
-	if w.Code != 502 || info.Decision.State != "unknown" || info.UnknownReason != "terminal usage unavailable" {
+	if w.Code != 502 || info.Decision.State != "unknown" || info.UnknownReason != quotaplex.UnknownProviderEnded {
 		t.Fatalf("the tool server may have worked: %d %+v %q", w.Code, info.Decision, info.UnknownReason)
 	}
 	if got := LeaseFinishFailures(); got != failures {

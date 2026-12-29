@@ -401,7 +401,11 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 			if cause == nil {
 				cause = fmt.Errorf("primitive refused with status %d", status)
 			}
-			// AIPlex's own status is no evidence about the upstream.
+			// AIPlex's own status is no evidence about the upstream. A complete answer of
+			// the tool server says that the call is over, but not what it consumed.
+			if outcome.ResponseComplete {
+				cause = fmt.Errorf("%w: %w", execution.ErrEndedByUpstream, cause)
+			}
 			_ = finishLease(r.Context(), primLease, execution.Result{StatusCode: outcome.StatusCode, NotSent: outcome.NotSent, Err: cause})
 		}
 	} else if delivered {

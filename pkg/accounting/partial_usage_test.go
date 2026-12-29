@@ -3,6 +3,8 @@ package accounting
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"testing"
@@ -80,6 +82,41 @@ func TestReportedCountersWithoutPartialPolicy(t *testing.T) {
 	info, err := cfg.Engine.GetAttempt(ctx, "tenant", "attempt")
 	if err != nil || !maps.Equal(info.ObservedUsage, quotaplex.Vector{"work": 2}) || len(info.EstimatedUsage) != 0 {
 		t.Fatalf("%+v %v", info, err)
+	}
+}
+
+// Only a call that the provider ended is over. One that was given up here may still run
+// there, and then it counts among the open calls.
+func TestFinishSaysWhoEndedTheCall(t *testing.T) {
+	for name, test := range map[string]struct {
+		result execution.Result
+		reason string
+	}{
+		"error status":           {execution.Result{StatusCode: 503, ResponseComplete: true}, quotaplex.UnknownProviderEnded},
+		"answer without usage":   {execution.Result{StatusCode: 200, ResponseComplete: true}, quotaplex.UnknownProviderEnded},
+		"error in the stream":    {execution.Result{StatusCode: 200, ResponseComplete: true, Err: errors.New("the provider's error")}, quotaplex.UnknownProviderEnded},
+		"no valid tool answer":   {execution.Result{StatusCode: 200, Err: fmt.Errorf("tool: %w", execution.ErrEndedByUpstream)}, quotaplex.UnknownProviderEnded},
+		"stream broke off":       {execution.Result{StatusCode: 200, Err: &execution.UpstreamError{Phase: execution.PhaseBody, Err: io.ErrUnexpectedEOF}}, quotaplex.UnknownProviderEnded},
+		"connection lost":        {execution.Result{Err: &execution.UpstreamError{Phase: execution.PhaseHeaders, Err: io.EOF}}, quotaplex.UnknownProviderEnded},
+		"time limit":             {execution.Result{Err: &execution.UpstreamError{Phase: execution.PhaseHeaders, TimedOut: true}}, usageUnavailable},
+		"answer refused here":    {execution.Result{StatusCode: 200, Err: errors.New("too large")}, usageUnavailable},
+		"caller left":            {execution.Result{StatusCode: 200, CallerGone: true, Err: &execution.UpstreamError{Phase: execution.PhaseBody, Err: context.Canceled}}, quotaplex.UnknownClientDisconnected},
+		"caller left at the end": {execution.Result{StatusCode: 200, CallerGone: true, ResponseComplete: true}, quotaplex.UnknownProviderEnded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _ := accountingFixture(t)
+			lease := admitFixture(t, cfg)
+			if err := lease.BeforeDispatch(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := lease.Finish(t.Context(), test.result); !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
+				t.Fatal(err)
+			}
+			info, err := cfg.Engine.GetAttempt(t.Context(), "tenant", cfg.Demand.AttemptID)
+			if err != nil || info.Decision.State != "unknown" || info.UnknownReason != test.reason {
+				t.Fatalf("%s %q %v, want the reason %q", info.Decision.State, info.UnknownReason, err, test.reason)
+			}
+		})
 	}
 }
 

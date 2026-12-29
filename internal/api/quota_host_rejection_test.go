@@ -73,6 +73,10 @@ func TestStrictProfileProviderRejectionReleasesHold(t *testing.T) {
 				if info.Decision.State != "unknown" {
 					t.Fatal("ambiguous failure released exposure", w.Code, info.Decision.State)
 				}
+				// It may have cost something, but it is over: the slot is free.
+				if next := send("after-failure"); next.Code != test.status || f.calls.Load() != 2 {
+					t.Fatal("concurrency slot retained after the provider's error", next.Code, strings.TrimSpace(next.Body.String()))
+				}
 				return
 			}
 			if w.Code != test.status || w.Body.String() != test.errorBody || w.Header().Get("Retry-After") != "7" {

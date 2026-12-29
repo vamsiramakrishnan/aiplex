@@ -44,6 +44,10 @@ const (
 	UnknownAwaitingResults = "batch_results_pending"
 	// UnknownClientDisconnected is a call whose caller left before its end.
 	UnknownClientDisconnected = "client_disconnected"
+	// UnknownProviderEnded is a call that the provider has ended without a final
+	// usage report: with an error, with an answer that lacks one, or by breaking the
+	// connection. It is not open any more, so it gives back its concurrency permits.
+	UnknownProviderEnded = "provider_ended"
 	// UnknownModelMismatch and UnknownModelChanged are calls that another model than
 	// the admitted one answered, from the start or in the middle.
 	UnknownModelMismatch = "model_version_mismatch"
@@ -59,8 +63,9 @@ func assumedByRecovery(reason string) bool {
 	return reason == unknownReplicaLost || reason == unknownAbandoned
 }
 
-// MarkUnknown retains every spending hold and concurrency permit. A timeout,
-// disconnect or expired local lease cannot prove provider work has stopped.
+// MarkUnknown retains every spending hold. It also retains the concurrency permits,
+// because a timeout, disconnect or expired local lease cannot prove provider work has
+// stopped. Only UnknownProviderEnded says that it has.
 func (e *Engine) MarkUnknown(ctx context.Context, claim DispatchClaim, reason string) error {
 	return e.MarkUnknownWithUsage(ctx, claim, reason, PartialUsage{})
 }
@@ -98,7 +103,13 @@ func (e *Engine) markUnknown(ctx context.Context, claim DispatchClaim, reason st
 	if !validAccountingTime(now) {
 		return false, fmt.Errorf("valid quota clock required")
 	}
-	err = updateKeys(ctx, e.store, claim.TenantID, attemptFootprint(claim.AttemptID, unknownActions...), func(tx Tx) (err error) {
+	footprint := attemptFootprint(claim.AttemptID, unknownActions...)
+	if reason == UnknownProviderEnded {
+		if footprint, err = e.endingCall(ctx, claim.TenantID, claim.AttemptID, footprint); err != nil {
+			return false, err
+		}
+	}
+	err = updateKeys(ctx, e.store, claim.TenantID, footprint, func(tx Tx) (err error) {
 		changed, err = markUnknownTx(tx, claim, reason, usage, now)
 		return err
 	})
@@ -125,6 +136,11 @@ func markUnknownTx(tx Tx, claim DispatchClaim, reason string, usage PartialUsage
 		return false, ErrInvalidTransition
 	}
 	record.UnknownReason = reason
+	if reason == UnknownProviderEnded {
+		if err := endConcurrency(tx, &record); err != nil {
+			return false, err
+		}
+	}
 	if len(usage.Observed) > 0 {
 		record.ObservedUsage = usage.Observed
 	}

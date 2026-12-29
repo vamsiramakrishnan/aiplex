@@ -85,6 +85,28 @@ func loadConcurrencyOwner(tx Tx, owners map[string]*attemptRecord, id string, ch
 	return nil, ConcurrencyLimit{}, fmt.Errorf("shared concurrency permit is unavailable: %w", ErrConflict)
 }
 
+// endConcurrency gives back the permits of an attempt whose call is over although its
+// usage is not known. A permit that descendants still use stays until the attempt is
+// settled. What was given back leaves the plan, so that the settlement, also by an earlier
+// release, does not give it back again.
+func endConcurrency(tx Tx, record *attemptRecord) error {
+	ended := *record
+	ended.Plan.Concurrency = nil
+	var kept []ConcurrencyLimit
+	for _, limit := range record.Plan.Concurrency {
+		if record.ConcurrencyReferences[limit.Key] > 0 {
+			kept = append(kept, limit)
+		} else {
+			ended.Plan.Concurrency = append(ended.Plan.Concurrency, limit)
+		}
+	}
+	if err := releaseConcurrency(tx, ended); err != nil {
+		return err
+	}
+	record.Plan.Concurrency = kept
+	return nil
+}
+
 // releaseConcurrency releases exactly one reference per completed attempt.
 // Spending settlement is independent: a parent can be terminal while unknown
 // descendant work still owns its shared permit.

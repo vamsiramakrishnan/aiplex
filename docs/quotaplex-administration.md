@@ -99,8 +99,9 @@ checks; old replicas must not silently continue under replaced bindings.
 An attempt enters the `unknown` state when it was dispatched and QuotaPlex never
 learned how it ended (a lost upstream response, a stream cut before final
 usage, a batch whose results are pending, a replica that was killed). It keeps its
-budget holds and concurrency permits until terminal evidence or a reviewed
-reconciliation settles it. Its age settles it only if you
+budget holds until terminal evidence or a reviewed reconciliation settles it, and
+its concurrency permits as well unless the provider ended the call
+(`provider_ended`). Its age settles it only if you
 [turn that on](quotaplex-integration.md#calls-without-a-final-usage-report).
 
 **What is reported.** For each tenant, a summary gives:

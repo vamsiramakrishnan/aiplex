@@ -569,9 +569,16 @@ AIPlex cannot know what the provider did or billed, so the attempt becomes `unkn
 keeps its full hold until terminal evidence or a
 [reviewed reconciliation](quotaplex-administration.md#reviewed-terminal-reconciliation)
 settles it. That is the default and the safe choice. It also means that a team whose
-calls are often cancelled can run out of a budget it has not spent. Such a call also keeps
-its place in every limit on open calls. A caller at that limit gets
-`429 QUOTA_CONCURRENCY_EXHAUSTED`, even if none of its calls is still running.
+calls are often cancelled can run out of a budget it has not spent.
+
+Who ended the call decides about its place in the limits on open calls:
+
+- **The provider, tool server or agent** (reason `provider_ended`): it answered with an
+  error or without usage, reported an error in its stream, or the connection to it broke.
+  The call is over, and its place is free at once.
+- **The caller, a time limit or AIPlex.** The call may still run at the provider, so it keeps
+  its place, like the calls of a lost replica. A caller at the limit gets
+  `429 QUOTA_CONCURRENCY_EXHAUSTED`, even if it no longer waits for any of its calls.
 
 Two settings let such attempts end by age. Both are off by default and take a Go
 duration from `1m` to `720h`:
