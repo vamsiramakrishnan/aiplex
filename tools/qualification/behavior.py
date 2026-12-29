@@ -203,6 +203,7 @@ CONTRACTS = {
         "pkg/quotaplex": (
             "TestProvisionalUsageTakesTheBestKnownQuantity", "TestProvisionalSettlementIsFinal",
             "TestEstimateFromTheDispatchIsKeptUnlessReplaced",
+            "TestCallEndedByTheProviderIsBookedWithoutAWait",
         ),
         "pkg/accounting": ("FuzzCallEndings",),
         "internal/api": ("TestInlineImageIsNoTextInAnEstimate",),

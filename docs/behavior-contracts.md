@@ -278,7 +278,8 @@ spend, tokens and requests using `FuzzQuotaSettlementHistory`.
 
 ### `spend.estimate` End a call without a final report once
 
-By default such a call keeps its hold. When an operator lets it end by age,
+By default such a call keeps its hold. When an operator lets it end by age, or
+at once because the provider ended it,
 book what the provider reported or, if that is larger, what the transferred text
 suggests within the limit that admission reserved. Mark a meter without either
 as unknown. The data of an image is no text. Show in every balance how many

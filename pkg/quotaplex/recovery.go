@@ -454,7 +454,8 @@ func NewRecovery(engine *Engine, resolver TrustedRecoveryResolver) (*Recovery, e
 }
 
 // SetAutoResolution lets unknown attempts end by age: those whose client
-// disconnected after the first duration, any other after the second. They are
+// disconnected after the first duration, any other after the second. The second also
+// ends the attempts whose call the provider ended, without a wait. They are
 // settled with what is known about their consumption (see PartialUsage) and marked
 // as provisional. A zero duration disables a rule. Without one, an attempt keeps
 // its hold until evidence or a reviewed reconciliation settles it.
@@ -801,6 +802,8 @@ func (r *Recovery) expired(attempt attemptRecord, now time.Time) string {
 	}
 	age := now.Sub(since)
 	switch {
+	case attempt.UnknownReason == UnknownProviderEnded && r.unknownAutoExpireAfter > 0:
+		return UnknownProviderEnded // no report can follow, and the call does not run any more
 	case attempt.UnknownReason == UnknownClientDisconnected && r.clientDisconnectSettleAfter > 0 && age >= r.clientDisconnectSettleAfter:
 		return "client_disconnected"
 	case r.unknownAutoExpireAfter > 0 && age >= r.unknownAutoExpireAfter:

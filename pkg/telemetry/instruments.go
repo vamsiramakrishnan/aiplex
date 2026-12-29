@@ -104,7 +104,7 @@ func newInstruments(m metric.Meter) *Instruments {
 		quotaLeaseFinishFailed: counter(MetricQuotaLeaseFinishFailed, "{lease}", "Quota lease settlements that failed to finish, by bounded plane label."),
 		quotaBindingExposure:   counter(MetricQuotaBindingExposureChanges, "{change}", "Quota binding exposure state transitions (quarantined or using_full_provider_limits), by state and reason."),
 		quotaUnavailableErrors: counter(MetricQuotaUnavailableErrors, "{error}", "Calls refused before dispatch because the quota store failed (503 QUOTA_UNAVAILABLE) or was busy (503 QUOTA_BUSY), by bounded error category."),
-		quotaAutoReconciled:    counter(MetricQuotaAutoReconciled, "{attempt}", "Unknown quota attempts settled by age, by reason."),
+		quotaAutoReconciled:    counter(MetricQuotaAutoReconciled, "{attempt}", "Unknown quota attempts settled without a final usage report, by reason."),
 		upstreamErrors:         counter(MetricUpstreamErrors, "{exchange}", "Managed exchanges that ended in an error or incomplete (upstream errors passed through included), by error.type."),
 		otlpIngest:             counter(MetricOTLPIngest, "{record}", "Records, data points and spans received over OTLP from harnesses, by signal, harness and outcome (recorded, duplicate, rejected, dropped, forwarded)."),
 		tagRejected:            counter(MetricTagRejected, "{tag}", "Record tags not stored, by reason (not_allowed, invalid, overflow)."),
@@ -371,7 +371,7 @@ func (in *Instruments) RecordQuotaAutoReconciled(ctx context.Context, reason str
 	if in == nil {
 		return
 	}
-	reason = boundedLabel(reason, "client_disconnected", "unknown_expired")
+	reason = boundedLabel(reason, "client_disconnected", "provider_ended", "unknown_expired")
 	in.quotaAutoReconciled.Add(ctx, 1, metric.WithAttributes(
 		attribute.String(AttrQuotaReason, reason),
 	))
