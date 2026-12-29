@@ -365,7 +365,7 @@ func (x *extendedExchange) serveBatchCreate() *fault {
 			}
 		}
 		if x.spec.provider == ProviderAnthropic {
-			record.Expected = anthropicBatchItems(x.body)
+			record.Expected = anthropicBatchItems(x.batch)
 		}
 		applyBatchObject(x.spec.provider, object, &record)
 		ctx, cancel := executionContext(x.r.Context())

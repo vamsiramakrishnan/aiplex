@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,7 +108,7 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 	cloned.URL.Path = "/api/v1/llm/native/" + id + path
 	cloned.URL.RawPath = ""
 	if body != nil {
-		cloned.Body = io.NopCloser(bytes.NewReader(body))
+		cloned.Body = replacedBody{readCloser(body), r.Body}
 		cloned.ContentLength = int64(len(body))
 		cloned.Header = cloned.Header.Clone()
 		cloned.Header.Del("Content-Length")

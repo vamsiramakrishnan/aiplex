@@ -161,6 +161,15 @@ func (x *routeExchange) hookedClientBody() []byte {
 	return bytes.Clone(x.hooks.canonicalOut)
 }
 
+// letGoOfRequest forgets the content that is kept for other attempts only. The answer can
+// take minutes. x.mu is held.
+func (x *routeExchange) letGoOfRequest() {
+	x.in.data = nil
+	if x.hooks != nil {
+		x.hooks.canonicalOut, x.hooks.in, x.hooks.out = nil, nil, nil
+	}
+}
+
 func (a *routeAttempt) set(fn func(*routeAttempt)) {
 	a.mu.Lock()
 	fn(a)
@@ -214,6 +223,9 @@ func (a *routeAttempt) instrument(r *http.Request, opts *modelapi.Options, usage
 		a.route.mu.Lock()
 		a.route.upstreamAttempts++
 		a.route.sent = a.route.sent || !outcome.NotSent
+		if outcome.Status/100 == 2 {
+			a.route.letGoOfRequest() // a success rules out another attempt
+		}
 		a.route.mu.Unlock()
 		if observe != nil {
 			observe(ctx, outcome)
@@ -857,6 +869,7 @@ func (h *ConnectedHandler) runRouteAttempt(
 		call:    call,
 		in:      attemptIn,
 	}
+	attempt.in.data = nil // the attempt stays in memory when its answer is held back
 	ar := r.WithContext(withRouteAttempt(r.Context(), attempt))
 	if number > 1 {
 		if idempotency := r.Header.Get("Idempotency-Key"); idempotency != "" {

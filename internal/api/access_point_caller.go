@@ -393,7 +393,7 @@ func delegateRequest(r *http.Request, call *accessPointCall, path, resourceID st
 	cloned.Body = http.NoBody
 	cloned.ContentLength = int64(len(body))
 	if body != nil {
-		cloned.Body = readCloser(body)
+		cloned.Body = replacedBody{readCloser(body), r.Body}
 	}
 	cloned.Header = r.Header.Clone()
 	cloned.Header.Del("Content-Length")

@@ -323,7 +323,10 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 	}
 	x := extendedExchange{
 		exchange: &exchange{g: g, w: w, r: r, owner: owner, op: op, metadata: metadata, run: run},
-		spec:     spec, images: images, body: body,
+		spec:     spec, images: images,
+	}
+	if spec.kind == kindBatchCreate {
+		x.batch = body
 	}
 	x.send(request, x.serve)
 	return true
@@ -548,7 +551,7 @@ type extendedExchange struct {
 	*exchange
 	spec   extendedSpec
 	images int64
-	body   []byte
+	batch  []byte // the request that creates one
 }
 
 // emit forwards one observation to the lease (or the legacy observer).

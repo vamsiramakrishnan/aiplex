@@ -2,6 +2,7 @@ package modelapi
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -51,8 +52,11 @@ func (x *exchange) send(request *http.Request, answer func()) {
 func (x *exchange) do(request *http.Request) *execution.UpstreamError {
 	ctx, trace := execution.TraceDispatch(request.Context())
 	x.trace = trace
+	letGo := sendOnce(request)
 	// #nosec G704 -- requests are built by this gateway for the operator-configured surface origin
 	response, err := x.g.client.Do(request.WithContext(ctx))
+	letGo()
+	x.metadata.RequestBody = nil
 	var failure *execution.UpstreamError
 	var outcome DispatchOutcome
 	if err != nil {
@@ -68,9 +72,31 @@ func (x *exchange) do(request *http.Request) *execution.UpstreamError {
 		x.report(failure.Kind(), failure)
 		return failure
 	}
+	if response.StatusCode/100 == 2 {
+		_ = x.r.Body.Close() // no other attempt can follow, so nothing needs its content
+	}
 	response.Body = trace.Body(ctx, response)
 	x.response = response
 	return nil
+}
+
+// sendOnce makes a request let go of its body once it is sent. Only a connection that
+// breaks before the provider answers needs the body again, so letGo must be called when
+// Do has returned. The request itself stays in memory until the answer has ended.
+func sendOnce(request *http.Request) (letGo func()) {
+	again := request.GetBody
+	if again == nil || request.Body == http.NoBody {
+		return func() {} // the body is a file, or there is none
+	}
+	request.Body = execution.ReadOnce(request.Body)
+	request.GetBody = func() (io.ReadCloser, error) {
+		body, err := again()
+		if err != nil {
+			return nil, err
+		}
+		return execution.ReadOnce(body), nil
+	}
+	return func() { again = nil }
 }
 
 // CachedResponse is a stored provider answer served without upstream I/O.
