@@ -499,6 +499,10 @@ A downstream disconnect carries no provider health verdict. Make that decision
 even when usage recording is disabled. How the quota attempt of a failed call
 settles changes neither the verdict nor the answer to the caller. A settlement
 that fails can hold back a complete answer. It never replaces a failure.
+While the breaker of a model's only backend is open, refuse its calls before
+quota admission and before anything is sent, and say when to try again. A rate
+limit of the provider, a caller that leaves or a refusal of AIPlex opens no
+breaker. Each failed probe keeps the breaker open longer.
 
 ### `upstream.failure` Say how an upstream call ended
 

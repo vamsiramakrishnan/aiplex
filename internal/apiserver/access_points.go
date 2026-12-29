@@ -9,9 +9,12 @@ import (
 // accessPointOptions binds access-point endpoints to operator configuration:
 // the skill registry, the authorization server advertised in RFC 9728
 // metadata (the verified token issuer, else the Hydra public URL) and the
-// browser origins accepted on MCP endpoints.
+// browser origins accepted on MCP endpoints, and the circuit breaker of the
+// models with one backend.
 func accessPointOptions(cfg *config.Config, skills registry.SkillsPlexStore) api.AccessPointOptions {
-	options := api.AccessPointOptions{Skills: skills, AllowedOrigins: cfg.AllowedOrigins}
+	options := api.AccessPointOptions{Skills: skills, AllowedOrigins: cfg.AllowedOrigins, UpstreamBreaker: api.UpstreamBreakerOptions{
+		Failures: cfg.UpstreamBreakerFailures, Cooldown: cfg.UpstreamBreakerCooldown, MaxCooldown: cfg.UpstreamBreakerMaxCooldown,
+	}}
 	if agents, ok := skills.(registry.AgentStore); ok {
 		options.Agents = agents
 	}

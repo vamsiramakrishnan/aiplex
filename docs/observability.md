@@ -607,7 +607,8 @@ out) has no span; it is in the record's `attempts`.
 | `aiplex.routing.attempts` | counter | `{attempt}` | One per attempt (skips included), by `aiplex.routing.outcome`. |
 | `aiplex.routing.retries` | counter | `{retry}` | Retries on the same backend, by the outcome that caused them. |
 | `aiplex.routing.fallbacks` | counter | `{fallback}` | Moves to the next backend, by the outcome that caused them. |
-| `aiplex.routing.breaker.transitions` | counter | `{transition}` | Breakers entering `aiplex.routing.breaker_state` (`closed`, `open`, `half_open`). |
+| `aiplex.routing.breaker.transitions` | counter | `{transition}` | Breakers entering `aiplex.routing.breaker_state` (`closed`, `open`, `half_open`), of routed models and of [models with one backend](reliability-and-routing.md#models-with-one-backend). |
+| `aiplex.routing.breaker.refusals` | counter | `{call}` | Calls of a model with one backend that its open breaker refused before anything was sent, by `aiplex.routing.breaker_state` (`open`, or `half_open` while a probe is under way). A routed model's skipped backend is an attempt with the outcome `breaker_open` instead. |
 | `aiplex.routing.breakers` | gauge | `{backend}` | Backends tracked by this process, by breaker state. Per process. |
 | `aiplex.cache.lookups` | counter | `{lookup}` | Response-cache decisions by `aiplex.cache.status`. |
 

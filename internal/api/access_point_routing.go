@@ -101,6 +101,20 @@ type routeExchange struct {
 	firstMissingGrant string
 	upstreamAttempts  int
 	sent              bool // an attempt may have reached a provider
+	// breakerWait is the shortest time that a skipped backend's breaker stays
+	// open, the Retry-After when no backend could be asked.
+	breakerWait    time.Duration
+	breakerSkipped bool
+}
+
+// noteBreakerWait keeps the shortest wait of the open breakers that were skipped.
+// A probe under way waits 0: its answer can close the breaker at once.
+func (x *routeExchange) noteBreakerWait(wait time.Duration) {
+	x.mu.Lock()
+	if !x.breakerSkipped || wait < x.breakerWait {
+		x.breakerWait, x.breakerSkipped = wait, true
+	}
+	x.mu.Unlock()
 }
 
 // routeAttempt is one attempt of a routed exchange.
@@ -537,6 +551,14 @@ func (h *ConnectedHandler) routeBreakers() *routing.Breakers {
 				prev(state)
 			}
 		}
+		changed := breakers.OnChange
+		lines := newBreakerLog()
+		breakers.OnChange = func(key, state string) {
+			lines.changed(breakers, key, state)
+			if changed != nil {
+				changed(key, state)
+			}
+		}
 		h.observedBreakers = breakers
 		telemetry.Metrics().ObserveBreakers(breakers.Counts)
 	}
@@ -733,6 +755,7 @@ backends:
 			}
 			admission := breakers.Allow(key, x.policy)
 			if !admission.Allowed {
+				x.noteBreakerWait(admission.RetryAfter)
 				x.addAttempt(usageledger.Attempt{SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, Outcome: routing.OutcomeBreakerOpen, BreakerState: admission.State, Reason: choice.Reason})
 				fallbackReason = routing.OutcomeBreakerOpen
 				continue backends
@@ -1000,7 +1023,10 @@ func (h *ConnectedHandler) finishRouteExchange(w http.ResponseWriter, r *http.Re
 func (h *ConnectedHandler) routeUnavailable(w http.ResponseWriter, r *http.Request, x *routeExchange) {
 	h.routeLedgerWithoutAttempt(w, r, x, http.StatusServiceUnavailable)
 	x.decorate(w.Header())
-	w.Header().Set("Retry-After", "1")
+	x.mu.Lock()
+	wait := x.breakerWait
+	x.mu.Unlock()
+	w.Header().Set("Retry-After", retryAfterSeconds(wait))
 	refuseNative(w, x.in.protocol, http.StatusServiceUnavailable, "NO_BACKEND_AVAILABLE", fmt.Sprintf("model %q has no backend available right now; retry later", x.entry.Name))
 }
 

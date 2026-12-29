@@ -8,9 +8,10 @@ from a response cache. This page states the safety rules exactly, what each
 setting does, what is recorded, and the limits. Read the
 [limits](#limits-and-what-has-not-been-validated) before relying on it.
 
-Nothing on this page changes a model entry that has only `surface_ref` and
-`native_model`: such a model is served exactly as before. Routing applies to a
-model with a `backends` list, a `routing` block or a `cache` block.
+A model entry that has only `surface_ref` and `native_model` is not routed: it
+has no retries, fallback or cache. It has a circuit breaker, set for the whole
+process ([models with one backend](#models-with-one-backend)). Routing applies to
+a model with a `backends` list, a `routing` block or a `cache` block.
 
 ## Preview a route before deployment
 
@@ -309,11 +310,74 @@ of one, a 503 opens the breaker and AIPlex returns that 503 to the caller.
 
 **Breakers are in memory, per API process.** Replicas do not share them, and a
 restart closes every breaker. When every backend is skipped, the caller gets 503
-`NO_BACKEND_AVAILABLE` (in the caller's protocol, with `Retry-After: 1`).
+`NO_BACKEND_AVAILABLE` in the caller's protocol. Its `Retry-After` is the time
+until the first of the skipped breakers lets a probe through, in whole seconds
+rounded up, and `1` when a probe is under way or no breaker was the reason.
 
 `GET /api/v1/access-points/{id}/routing` (operators; CLI `aiplex access-points
 routing <id>`) shows each backend's state, consecutive failures, when it will
 half-open, and its last eight outcomes, for the process that answered.
+
+### Models with one backend
+
+A model with only `surface_ref` and `native_model` has no other backend to move
+to. During an outage of its provider every call would still take a quota
+reservation and a place among the caller's open calls, be sent, and fail. Its
+breaker refuses those calls early instead. It has the same key as a routed
+backend's (tenant, access point, model name, surface and native model), and its
+settings apply to the whole process:
+
+| Setting | Default | What |
+| --- | --- | --- |
+| `AIPLEX_UPSTREAM_BREAKER_FAILURES` | `5` | Consecutive failures of the provider that open the breaker, at most 1000. `0` turns it off. |
+| `AIPLEX_UPSTREAM_BREAKER_COOLDOWN` | `30s` | How long it stays open before one probe is let through, `1s` to `1h`. |
+| `AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN` | `5m` | Each probe that fails doubles the time, up to this, which is at least the cooldown and at most `1h`. Set it to the cooldown to keep the time fixed. |
+
+These count as failures of the provider: its `500`, `502`, `503`, `504` and `529`; a
+connection that could not be made, or that broke or reached a time limit before
+the response head (`connect_error`, `transport_error`); and an answer with a
+success status that broke off, reached the time limit of the whole call, or
+carried an error event of the provider (`stream_aborted`). These do not count
+either way: `429` and `408`, which say something about the caller's traffic that
+the caller gets from the provider with its `Retry-After` (a [capacity
+policy](model-providers.md#capacity-policy) acts on rate limits); any other `4xx`; a
+caller that cancelled or left; a refusal of AIPlex (grant, access policy, quota,
+capacity, hook); and an answer that AIPlex refused to deliver (too large, no
+usage, contradicting itself). A success (`2xx`, or an opened session) sets the
+count back to zero.
+
+While the breaker is open, a call gets `503 NO_BACKEND_AVAILABLE` in the caller's
+protocol with `Retry-After`, the time until the probe in whole seconds rounded up.
+The refusal comes before the grants check, quota admission and the capacity gate,
+so the call takes no reservation and no concurrency place, and nothing is sent. It
+is recorded like the other refusals of an access point: one ledger record with
+`error_class` `breaker_open` and `not_sent`, without a price, and it counts in
+`aiplex.routing.breaker.refusals`. After the cooldown one call is sent as the
+probe; others that arrive meanwhile are refused with `Retry-After: 1`. Its success
+closes the breaker, and its failure opens it again for twice as long. A probe that
+AIPlex refuses before sending, or whose caller leaves, decides nothing, and the
+next call is the probe. Opening and closing are logged (a warning and an
+information line naming the tenant, access point, model and surface), at most once
+a minute per breaker; `lines_left_out` counts the lines that were not written.
+
+Limits:
+
+- Like the breakers of routed models, it is per replica. With several replicas
+  each one opens its own breaker, so up to five failed calls per replica reach
+  the provider before all of them refuse, and each replica sends its own probes.
+  A restart closes it.
+- A breaker belongs to one model of one access point. Two access points that use
+  the same surface open separately.
+- It counts consecutive failures. A provider that fails only some of the calls,
+  one in two for example, does not open it.
+- `GET /api/v1/access-points/{id}/routing` and the [preview](#preview-a-route-before-deployment)
+  show routed models only, not the state of this breaker.
+- It applies to calls through an access point. The direct routes under
+  `/api/v1/llm` have none.
+
+The breakers of routed models keep their own settings (`routing.breaker`): their
+`open_ms` does not grow after a failed probe, and `429` and `408` count, because
+another backend can take the call.
 
 ## `lowest_cost`
 
@@ -561,7 +625,8 @@ surface on Mock B listing `gpt`, as two backends of one model, show a fallback;
 ## Limits and what has not been validated
 
 - Performance and added latency have not been measured.
-- Breakers and the cache are per process and in memory.
+- Breakers and the cache are per process and in memory. This includes the
+  breakers of [models with one backend](#models-with-one-backend).
 - The behaviour has been tested against the local mock providers and in unit
   tests, not against real providers' failure modes. Whether a given provider
   billed a request it answered with 429, 503 or 529 is the provider's to say.

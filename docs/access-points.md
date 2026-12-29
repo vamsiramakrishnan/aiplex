@@ -934,7 +934,7 @@ drops the event because the break follows it at once, the caller still sees a br
 | Model routes | Wrong wire for the model's surface | 400 | `PROTOCOL_MISMATCH` |
 | Model routes | Surface unavailable, unsupported or alias unsupported; QoS without quota | 503 | `SURFACE_UNAVAILABLE`, `SURFACE_UNSUPPORTED`, `MODEL_ALIAS_UNSUPPORTED`, `QUOTA_UNAVAILABLE` |
 | Model routes | Model-less operation: ambiguous or unowned | 400, 404, 409 | `AMBIGUOUS_SURFACE`, `NOT_FOUND`, `AMBIGUOUS_RESOURCE` |
-| Routed models | No backend could be asked (breakers open, deadline) | 503 | `NO_BACKEND_AVAILABLE` |
+| Model routes | No backend could be asked: the [circuit breaker](reliability-and-routing.md#circuit-breakers) of every backend is open, also of a model's only backend, or a routed model's deadline passed (`Retry-After`; a ledger record is written) | 503 | `NO_BACKEND_AVAILABLE` |
 | Managed model path | Missing grant: operation, shared listing (body code `permission_denied` with the missing grants named) | 403 | `ACTION_DENIED` |
 | Managed model path | Unified access-policy denial (`access-policy`) or unverified group/store policy state | 403, 503 | `ACCESS_POLICY_DENIED`, `ACCESS_POLICY_UNAVAILABLE` |
 | Managed model path | Model not on the surface's list; resource ownership; other denied resource or model; context mismatch | 403 | `MODEL_NOT_ALLOWED`, `RESOURCE_FORBIDDEN`, `FORBIDDEN` |

@@ -38,7 +38,7 @@ type routeFixture struct {
 	scopes   []string
 }
 
-var routeModels = []string{"m", "m-b", "m-fault-s503", "m-fault-s503-n1", "m-fault-s500", "m-fault-s429-ra9", "m-fault-s429-n1-ra1", "m-fault-dropafter", "m-fault-dropbefore"}
+var routeModels = []string{"m", "m-b", "m-fault-s503", "m-fault-s503-n1", "m-fault-s503-n6", "m-fault-s500", "m-fault-s429-ra9", "m-fault-s429-n1-ra1", "m-fault-dropafter", "m-fault-dropbefore"}
 
 func newRouteFixture(t *testing.T) *routeFixture {
 	t.Helper()

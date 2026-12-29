@@ -234,7 +234,8 @@ func TestNoBackendAvailableIsAIPlexsDecisionAndAProviderErrorIsNot(t *testing.T)
 	tags, _ := NewTagPolicy([]string{"by_branch"}, 0)
 	f.h.Tags = tags
 	second := f.chat(hello, "X-AIPlex-Tags", "by_branch=smoke", "X-Client-Request-Id", "by-nb-1")
-	if second.Code != 503 || errCodeOf(second) != "NO_BACKEND_AVAILABLE" || second.Header().Get("Retry-After") != "1" {
+	// Retry-After is the time that the breaker stays open, rounded up.
+	if ra := second.Header().Get("Retry-After"); second.Code != 503 || errCodeOf(second) != "NO_BACKEND_AVAILABLE" || ra != "60" && ra != "59" {
 		t.Fatalf("breaker open, no backend: %d %q %v", second.Code, errCodeOf(second), second.Header())
 	}
 	recs := f.records()

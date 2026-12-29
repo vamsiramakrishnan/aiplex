@@ -217,6 +217,7 @@ const (
 	MetricRoutingRetries    = "aiplex.routing.retries"
 	MetricRoutingFallbacks  = "aiplex.routing.fallbacks"
 	MetricBreakerTransition = "aiplex.routing.breaker.transitions"
+	MetricBreakerRefusals   = "aiplex.routing.breaker.refusals"
 	MetricBreakers          = "aiplex.routing.breakers"
 	MetricCacheLookups      = "aiplex.cache.lookups"
 )

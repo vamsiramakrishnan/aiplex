@@ -213,6 +213,9 @@ type AccessPointOptions struct {
 	// MaxTelemetryBodyBytes overrides DefaultMaxTelemetryBodyBytes when an
 	// access point leaves max_telemetry_body_bytes unset.
 	MaxTelemetryBodyBytes int64
+	// UpstreamBreaker is the circuit breaker of the models with one backend
+	// (access_point_breaker.go). The zero value turns it off.
+	UpstreamBreaker UpstreamBreakerOptions
 }
 
 var (

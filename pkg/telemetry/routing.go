@@ -16,6 +16,7 @@ type routingInstruments struct {
 	retries     metric.Int64Counter
 	fallbacks   metric.Int64Counter
 	transitions metric.Int64Counter
+	refusals    metric.Int64Counter
 	cache       metric.Int64Counter
 	once        *sync.Once
 	breakersMu  *sync.Mutex
@@ -29,6 +30,7 @@ func newRoutingInstruments(m metric.Meter, counter func(name, unit, description 
 		retries:     counter(MetricRoutingRetries, "{retry}", "Retries on the same backend, by the outcome class that caused them."),
 		fallbacks:   counter(MetricRoutingFallbacks, "{fallback}", "Moves to the next backend, by the outcome class that caused them."),
 		transitions: counter(MetricBreakerTransition, "{transition}", "Circuit-breaker state changes, by new state."),
+		refusals:    counter(MetricBreakerRefusals, "{call}", "Calls of access-point models with one backend that AIPlex refused before anything was sent, because the backend's circuit breaker was open or half open, by breaker state."),
 		cache:       counter(MetricCacheLookups, "{lookup}", "Response-cache decisions: hit, miss or bypass."),
 		once:        &sync.Once{},
 		breakersMu:  &sync.Mutex{},
@@ -73,6 +75,15 @@ func (in *Instruments) RecordBreakerTransition(ctx context.Context, state string
 		return
 	}
 	in.routing.transitions.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrRoutingBreakerState, boundedLabel(state, "closed", "open", "half_open"))))
+}
+
+// RecordBreakerRefusal counts a call that an open breaker refused before quota
+// admission and dispatch.
+func (in *Instruments) RecordBreakerRefusal(ctx context.Context, state string) {
+	if in == nil || in.routing.refusals == nil {
+		return
+	}
+	in.routing.refusals.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrRoutingBreakerState, boundedLabel(state, "open", "half_open"))))
 }
 
 // RecordCacheLookup counts one cache decision.

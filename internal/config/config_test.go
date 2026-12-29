@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestDevelopmentRequiresLoopbackBind(t *testing.T) {
@@ -193,6 +194,12 @@ func TestRateLimitLoadShedAndRecoveryConfigValidation(t *testing.T) {
 		{"unknown_auto_expire_high", map[string]string{"AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER": "1000h"}},
 		{"policy_handover_high", map[string]string{"AIPLEX_QUOTA_POLICY_HANDOVER": "2h"}},
 		{"policy_handover_negative", map[string]string{"AIPLEX_QUOTA_POLICY_HANDOVER": "-1s"}},
+		{"breaker_failures_negative", map[string]string{"AIPLEX_UPSTREAM_BREAKER_FAILURES": "-1"}},
+		{"breaker_failures_high", map[string]string{"AIPLEX_UPSTREAM_BREAKER_FAILURES": "1001"}},
+		{"breaker_cooldown_zero", map[string]string{"AIPLEX_UPSTREAM_BREAKER_COOLDOWN": "0s"}},
+		{"breaker_cooldown_high", map[string]string{"AIPLEX_UPSTREAM_BREAKER_COOLDOWN": "2h", "AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN": "2h"}},
+		{"breaker_max_below_cooldown", map[string]string{"AIPLEX_UPSTREAM_BREAKER_COOLDOWN": "10m", "AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN": "5m"}},
+		{"breaker_max_high", map[string]string{"AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN": "61m"}},
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,5 +210,22 @@ func TestRateLimitLoadShedAndRecoveryConfigValidation(t *testing.T) {
 				t.Fatalf("expected Load error for %s (%v)", tc.name, tc.env)
 			}
 		})
+	}
+}
+
+func TestUpstreamBreakerSettings(t *testing.T) {
+	c, err := Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UpstreamBreakerFailures != 5 || c.UpstreamBreakerCooldown != 30*time.Second || c.UpstreamBreakerMaxCooldown != 5*time.Minute {
+		t.Fatalf("defaults: %d %s %s", c.UpstreamBreakerFailures, c.UpstreamBreakerCooldown, c.UpstreamBreakerMaxCooldown)
+	}
+	// 0 failures turns the breaker off; a cooldown without backoff is allowed.
+	t.Setenv("AIPLEX_UPSTREAM_BREAKER_FAILURES", "0")
+	t.Setenv("AIPLEX_UPSTREAM_BREAKER_COOLDOWN", "1m")
+	t.Setenv("AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN", "1m")
+	if c, err = Load(context.Background()); err != nil || c.UpstreamBreakerFailures != 0 || c.UpstreamBreakerMaxCooldown != time.Minute {
+		t.Fatalf("off: %+v %v", c, err)
 	}
 }

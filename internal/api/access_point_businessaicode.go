@@ -385,9 +385,7 @@ func (h *ConnectedHandler) AccessPointBusinessAICode(w http.ResponseWriter, r *h
 			fail(w, r, failure.status, failure.code, failure.message)
 			return
 		}
-		writer := &nativeErrorWriter{ResponseWriter: w, protocol: WireGenAI, call: call}
-		defer writer.finish()
-		h.ClientGateway(writer, inner)
+		h.serveOneBackend(w, r, inner, tenant, ap, call, *entry, WireGenAI, fail)
 		return
 	}
 

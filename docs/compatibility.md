@@ -35,6 +35,11 @@ This section also applies when you upgrade from 2.3.1 or 2.3.2.
    age. If you reconcile them by hand, set `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` and
    `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` to `"0"` in `api.env`. An upgrade from 2.2.0 needs
    that too, until its last pod has stopped.
+4. An access-point model with one backend now has a
+   [circuit breaker](reliability-and-routing.md#models-with-one-backend). During an outage of its
+   provider, its callers get `503 NO_BACKEND_AVAILABLE` with `Retry-After` from AIPlex after five
+   failed calls in a row on a replica, instead of the provider's error for every call. To keep the
+   previous behaviour, set `AIPLEX_UPSTREAM_BREAKER_FAILURES` to `"0"`.
 
 **While both versions run**, do not change the quota policy. A
 [handover](quotaplex-integration.md#roll-out-a-changed-policy) needs this release on both sides, so

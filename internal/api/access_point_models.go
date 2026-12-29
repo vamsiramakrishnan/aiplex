@@ -976,9 +976,7 @@ func (h *ConnectedHandler) dispatchAccessPointModel(w http.ResponseWriter, r *ht
 		fail(w, r, failure.status, failure.code, failure.message)
 		return
 	}
-	writer := &nativeErrorWriter{ResponseWriter: w, protocol: in.protocol, call: call}
-	defer writer.finish()
-	h.ClientGateway(writer, inner)
+	h.serveOneBackend(w, r, inner, tenant, ap, call, *entry, in.protocol, fail)
 }
 
 func effectiveBackendBridge(entry AccessPointModel, b routing.Backend) string {

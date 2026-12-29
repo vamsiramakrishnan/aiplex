@@ -485,9 +485,7 @@ func (h *ConnectedHandler) AccessPointResponsesWebSocket(w http.ResponseWriter, 
 	}
 	inner := delegateRequest(r, call, "/api/v1/llm/gateway/"+backend.SurfaceRef+"/v1/responses", backend.SurfaceRef, nil)
 	inner.URL.RawQuery = ""
-	writer := &nativeErrorWriter{ResponseWriter: w, protocol: WireOpenAIResponses, call: call}
-	defer writer.finish()
-	h.ClientGateway(writer, inner)
+	h.serveOneBackend(w, r, inner, tenant, ap, call, *entry, WireOpenAIResponses, fail)
 }
 
 // AccessPointListAgents lists the native cloud agents and shared agents

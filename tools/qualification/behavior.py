@@ -510,11 +510,16 @@ CONTRACTS = {
             "TestRoutedModelDownstreamDisconnectIsNeutralWithoutLedger",
             "TestFailedCallUnderQuota", "TestProviderErrorUnderQuotaFallsOver",
             "TestAbortKeepsLedgerAndBreaker",
+            "TestOneBackendBreakerOpensRefusesAndCloses", "TestOneBackendBreakerRefusesBeforeQuota",
+            "TestOneBackendBreakerIgnoresWhatIsNoProviderFailure", "TestRoutedBreakerSkipsOpenBackendAndSaysWhenToRetry",
         ),
         "pkg/providerlimits": (
             "TestHalfOpenAdmitsExactlyOneProbeUnderConcurrency", "TestUnansweredProbeIsReleasedOrExpires",
         ),
-        "pkg/routing": ("TestAffinityInterrogateBreakerFailoverAndHalfOpenRecoveryWithFakeClock",),
+        "pkg/routing": (
+            "TestAffinityInterrogateBreakerFailoverAndHalfOpenRecoveryWithFakeClock",
+            "TestBreakerLifecycleWithBackoff", "TestBreakerConcurrentProbe", "TestBreakerProbeEndedWithoutAnswerFreesTheProbe",
+        ),
     },
     "upstream.failure": {
         "internal/api": (

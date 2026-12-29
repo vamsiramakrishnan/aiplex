@@ -167,6 +167,10 @@ When the database cannot count, each replica applies the limit on its own, as wi
 
 [OTLP ingest](observability.md#harness-telemetry-received-over-otlp) has limits of its own, which stay per replica. Budgets and quota reservations are always shared through the store.
 
+### Provider outages
+
+When a provider keeps failing, each replica stops sending it calls for a while: the [circuit breaker](reliability-and-routing.md#circuit-breakers) of the backend opens after consecutive failures, five by default (`5xx`, broken connections and streams). A routed model moves on to its next backend. A model with one backend refuses with `503 NO_BACKEND_AVAILABLE` and the time until the next probe as `Retry-After`, before quota admission and before anything is sent ([models with one backend](reliability-and-routing.md#models-with-one-backend), `AIPLEX_UPSTREAM_BREAKER_FAILURES`). Breakers are per replica and in memory: with ten replicas up to fifty failed calls reach the provider before all of them refuse, and a restarted replica starts with closed breakers. `aiplex_routing_breakers` shows the open breakers of each replica.
+
 ## Load shedding
 
 Each API process runs a limited number of requests at once, in three separate lanes (`internal/apiserver/loadshed.go`). A request takes one slot of its lane until its handler returns. When every slot is taken it waits in the lane's FIFO queue for at most `AIPLEX_QUEUE_TIMEOUT`.
@@ -311,6 +315,7 @@ A headless Service alone does not help, because AIPlex connects to the first add
 
 ## Not covered yet
 
+- Circuit breakers are per replica. Replicas do not tell each other that a provider fails, and an outage is not detected for all of them at once.
 - Load shedding is a fixed per-replica limit, not adaptive concurrency: it does not lower the limit when latency rises. The limits and the in-flight autoscaling example have not been load-tested.
 - `values.schema.json` checks types and unknown keys. Range checks that already had a precise template message (replica counts, pool sizes, booleans the templates check with their own message) stay in the templates.
 - The Console has no disruption budget or autoscaling.

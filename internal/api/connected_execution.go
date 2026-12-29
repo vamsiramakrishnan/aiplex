@@ -264,6 +264,9 @@ func (h *ConnectedHandler) dispatchNativeModel(
 	if attempt := routeAttemptFrom(r.Context()); attempt != nil {
 		// One attempt of a routed access-point model (access_point_routing.go).
 		attempt.instrument(r, &opts, usage)
+	} else if watch := upstreamWatchFrom(r.Context()); watch != nil {
+		// A model with one backend and its circuit breaker (access_point_breaker.go).
+		watch.instrument(&opts)
 	}
 	gateway, e := modelapi.NewGateway(connection.Surface, opts)
 	if e != nil {
