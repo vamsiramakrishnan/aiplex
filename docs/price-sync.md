@@ -60,8 +60,9 @@ The calls made are:
 
 ## From the API and Console
 
-The same sync runs on the API server for administrators, so it can be driven from the Console,
-the Go SDK or any HTTP client without Google credentials on the admin's machine. The server reads
+The same sync runs on the API server for administrators, so it can be driven from the
+[Console](#in-the-console), the Go SDK, the read-only MCP tools of `aiplex mcp serve` or any HTTP
+client without Google credentials on the admin's machine. The server reads
 Google with **its own Google identity**: Application Default Credentials, which on Google Cloud
 is workload identity or the attached service account. No key is configured in AIPlex.
 
@@ -69,9 +70,9 @@ Settings, on every replica (the API reads them at startup):
 
 | Setting | Meaning |
 | --- | --- |
-| `AIPLEX_BILLING_ACCOUNT` | Required for the price routes. The billing account id; a `billingAccounts/` prefix and lower case are accepted and normalized. An invalid value stops the server at startup. |
+| `AIPLEX_BILLING_ACCOUNT` | Required for the price and mapping routes, and the only setting they need. The billing account id; a `billingAccounts/` prefix and lower case are accepted and normalized. An invalid value stops the server at startup. |
 | `AIPLEX_BILLING_SERVICE` | The billing service id whose SKUs are read. Default `C7E2-9256-1C43` (Vertex AI). |
-| `AIPLEX_BILLING_EXPORT_TABLE`, `AIPLEX_BILLING_JOB_PROJECT` | For [reconciliation](usage-ledger.md#from-the-api-and-console). |
+| `AIPLEX_BILLING_EXPORT_TABLE`, `AIPLEX_BILLING_JOB_PROJECT` | For [reconciliation](usage-ledger.md#from-the-api-and-console) only; price sync does not need them. |
 
 The server's identity needs read access to the billing account's SKUs and prices (for example
 the Billing Account Viewer role, which includes `billing.billingAccounts.get`).
@@ -82,12 +83,12 @@ comes from the verified identity only.
 
 | Route | What it does |
 | --- | --- |
-| `GET /billing/config` | `configured`, `billing_account`, `export_table`, `service`, `identity` (`workload`: credentials from the metadata server; `adc`: a credentials file; `unavailable`: none found) and `missing` (the settings that are not set). It looks for credentials but does not request a token, so `workload` or `adc` does not prove that Google will accept them. |
+| `GET /billing/config` | `configured` (true only when both `AIPLEX_BILLING_ACCOUNT` and `AIPLEX_BILLING_EXPORT_TABLE` are set; each route needs only its own), `billing_account`, `export_table`, `service`, `identity` (`workload`: credentials from the metadata server; `adc`: a credentials file; `unavailable`: none found) and `missing` (the settings that are not set). It looks for credentials but does not request a token, so `workload` or `adc` does not prove that Google will accept them. |
 | `GET /billing/price-mapping` | `{"mapping": {...}, "revision": n, "digest": "sha256:..."}`. The mapping is the same document as the mapping file, as JSON. None saved is an empty mapping at revision 0. |
 | `PUT /billing/price-mapping` | Body `{"mapping": {...}, "expected_digest": "sha256:..."}`. `expected_digest` is the digest the edit started from (`""` or the empty mapping's digest when none is saved); any other digest is refused with 409 `PRICE_MAPPING_CONFLICT`, so two admins cannot overwrite each other. Answers like `GET`. |
 | `POST /billing/price-mapping/draft` | Body `{"access_point": "<id>", "model": "<model>"}`. Drafts entries for the SKUs the stored mapping does not name and answers `{"proposed": [entries with status proposed], "warnings": [...]}`. **Nothing is stored**: the Console shows the drafts, and the admin saves the ones they accept with `PUT` (as `accepted`, or `rejected` to remember the decision). |
-| `POST /billing/prices/plan` | Body `{}` or `{"replace": true}`. Reads the account's SKUs and prices, applies the accepted entries with every check above, and answers the plan. **Writes nothing.** |
-| `POST /billing/prices/apply` | Body `{"plan_digest": "sha256:...", "models": ["<model>", ...], "replace": false}`. Builds the plan again; if its digest is not the one reviewed it is refused with 409 `PRICE_PLAN_STALE`. Otherwise it writes the listed models' prices only. |
+| `POST /billing/prices/plan` | Body empty, `{}` or `{"replace": true\|false}`. Reads the account's SKUs and prices, applies the accepted entries with every check above, and answers the plan. **Writes nothing.** |
+| `POST /billing/prices/apply` | Body `{"plan_digest": "sha256:...", "models": ["<model>", ...], "replace": false}`, 1 to 200 models. `replace` must be the value the plan was made with: apply builds the plan again with it, and if the digest is not the one reviewed (a changed input, or another `replace`) it is refused with 409 `PRICE_PLAN_STALE`. Otherwise it writes the listed models' prices only. |
 
 The plan lists `prices`, each with `model`, `surface` (always `""`: synced prices are not
 surface-scoped), `price_id`, `status`, `current` (the saved price, or `null`), `proposed` (the
@@ -105,7 +106,8 @@ the reason) and `skipped` the SKUs it does not use (`unmapped`, `proposed`, `ign
 `invalid`). `plan_digest` is the SHA-256 of the planned prices (without the time they were read),
 their statuses, the revisions of the saved prices they replace, and `replace`. A changed account
 price, mapping, or saved price therefore makes a reviewed plan stale. Apply answers
-`{"applied": [{"model", "price_id", "revision"}], "unchanged": [...], "refused": [{"model", "price_id", "reason"}]}`.
+`{"applied": [{"model", "price_id", "revision"}], "unchanged": ["<model>", ...], "refused": [{"model", "price_id", "reason"}]}`
+(`price_id` is left out of a refusal for a model that is not in the plan).
 A model that is not in the plan, a `kept_manual` price, and a price that changed while it was being
 written are refused, each with its reason; the others are still written.
 
@@ -128,7 +130,8 @@ request, which sees the entries saved since). A batch the access point refuses i
 `warnings`. A caller identified only by a TLS client certificate is forwarded with the same
 connection state, which has not been tested.
 
-Errors:
+Errors use the API's flat envelope, `{"code": "...", "message": "..."}` (with `request_id` and
+`trace_id` when known); the Go SDK returns it as an `*aiplex.Error` with `Code` and `StatusCode`.
 
 | Status and code | When |
 | --- | --- |
@@ -136,16 +139,60 @@ Errors:
 | 403 `BILLING_PERMISSION_DENIED` | Google refused the server's identity; the message names the permission. |
 | 502 `UPSTREAM_UNAVAILABLE` | Google did not answer, or answered with another error. |
 | 409 `PRICE_MAPPING_CONFLICT`, `PRICE_PLAN_STALE` | See above. |
+| 503 `PRICE_MAPPING_UNAVAILABLE` | The saved mapping no longer validates; a `PUT` replaces it. |
+| 503 `RESOURCES_UNAVAILABLE` | The resource store could not be read or written. |
+| 503 `DRAFTING_UNAVAILABLE` | This server cannot serve drafting calls in process. |
 | 400 `INVALID_PRICE_MAPPING`, `BAD_REQUEST` | The body is not valid. |
-| 403 `FORBIDDEN` | The caller is not an admin. |
+| 403 `FORBIDDEN`, `TENANT_REQUIRED` | The caller is not an admin, or has no verified tenant. |
 
 The Go SDK has `GetBillingConfig`, `GetPriceMapping`, `PutPriceMapping`, `DraftPriceMapping`,
-`PlanBillingPrices`, `ApplyBillingPrices` and `ReconcileBilling`.
+`PlanBillingPrices`, `ApplyBillingPrices` and `ReconcileBilling`. `aiplex mcp serve` has the
+read-only tools `billing_config` and `price_sync_plan`: they report the settings and the plan and
+never apply it (see [harness onboarding](harness-onboarding.md)). Saving the mapping and applying
+a plan are left to the Console, the SDK or HTTP.
 
 Limits of the API path, besides those below: plan and apply each read the Pricing API again (apply
 must, to check the digest), so a large account takes two full reads. A mapping file kept for the
 CLI and the stored mapping are separate; to move one to the other, send the file's entries as JSON
-with `PUT`. The routes are tested against loopback fakes of the Pricing API and BigQuery only.
+with `PUT`. The routes are tested against loopback fakes of the Pricing API and BigQuery only, in
+`internal/api` and end to end through the real binary (`tests/e2e`).
+
+### In the Console
+
+Administrators can run the same flow on the prices page (Usage, Model prices, **Sync from
+Google Cloud**). Other roles see the button disabled with the reason. The Console calls the
+API's billing routes, and the API calls Google with its own identity (workload identity or
+Application Default Credentials). No Google key or token passes through the browser.
+
+1. **Billing settings.** `GET /api/v1/billing/config` says whether the server has the billing
+   account and service, which identity it uses and which settings are missing. Price sync needs
+   only `AIPLEX_BILLING_ACCOUNT`: when it is not set, the page names the missing settings and
+   offers nothing else; a missing export table is shown as needed only for reconciliation.
+2. **Check prices.** `POST /api/v1/billing/prices/plan` returns the plan, which writes nothing.
+   Each row shows the model, the price id, its status (`new`, `changed`, `unchanged`,
+   `kept manual`, with the server's reason for a kept row) and the current and proposed rates.
+   The unpriced models and the skipped SKUs, each with its status and reason, and the warnings are
+   listed below it. **Replace prices set by hand** sends `replace: true`.
+3. **Apply selected.** Only `new` and `changed` rows can be selected.
+   `POST /api/v1/billing/prices/apply` sends the plan digest, the selected models and the
+   `replace` the plan was made with (if the checkbox changed after the check, the page says so and
+   applies the plan as checked). If the prices, the mapping or the saved prices changed after the
+   check, the server answers 409 `PRICE_PLAN_STALE`. Then nothing is written and the page asks you
+   to check prices again. The result names each written price id and revision, the models that
+   already matched and each refusal with its reason.
+4. **SKU mapping.** The mapping is stored per tenant on the server
+   (`GET`/`PUT /api/v1/billing/price-mapping`). The page lists each entry with its status.
+   **Draft with a model** takes an access point and one of its models and calls
+   `POST /api/v1/billing/price-mapping/draft`, which stores nothing. You accept or reject
+   each proposal. **Save decisions** saves the accepted ones with `status: accepted` and the
+   rejected ones with `status: rejected`, against the digest the mapping was read at. A rejected
+   entry is never priced, and because the mapping now names its SKU it is not drafted again. An
+   entry you did not decide on is not saved. If someone saved the mapping in the meantime, the
+   server answers 409 `PRICE_MAPPING_CONFLICT`. Then nothing is saved, your decisions are kept,
+   and **Reload latest version** loads the new mapping to save against.
+
+The Console screens are tested with mocked responses in the shape the server writes (including
+its flat error envelope). They have not been run against a live billing account.
 
 ## The mapping file
 
@@ -262,38 +309,6 @@ recorded in the usage ledger.
 
 Drafting removes typing, not review. The checks above catch a wrong unit, a duplicate or a
 missing meter; they cannot tell that a SKU for one model was proposed for another.
-
-## From the Console
-
-Administrators can run the same flow on the prices page (Usage, Model prices, **Sync from
-Google Cloud**). Other roles see the button disabled with the reason. The Console calls the
-API's billing routes, and the API calls Google with its own identity (workload identity or
-Application Default Credentials). No Google key or token passes through the browser.
-
-1. **Billing settings.** `GET /api/v1/billing/config` says whether the server has the billing
-   account and service, which identity it uses and which settings are missing
-   (`AIPLEX_BILLING_ACCOUNT`, `AIPLEX_BILLING_EXPORT_TABLE`, and so on). When it is not
-   configured, the page names the missing settings and offers nothing else.
-2. **Check prices.** `POST /api/v1/billing/prices/plan` returns the plan, which writes nothing.
-   Each row shows the model, the surface, its status (`new`, `changed`, `unchanged`,
-   `kept manual`) and the current and proposed rates. The unpriced models, the skipped SKUs and the
-   warnings are listed below it. **Replace prices set by hand** sends `replace: true`.
-3. **Apply selected.** Only `new` and `changed` rows can be selected.
-   `POST /api/v1/billing/prices/apply` sends the plan digest and the selected models. If the
-   prices, the mapping or the saved prices changed after the check, the server answers 409
-   `PRICE_PLAN_STALE`. Then nothing is written and the page asks you to check prices again.
-4. **SKU mapping.** The mapping is stored per tenant on the server
-   (`GET`/`PUT /api/v1/billing/price-mapping`). The page lists each entry with its status.
-   **Draft with a model** takes an access point and one of its models and calls
-   `POST /api/v1/billing/price-mapping/draft`, which stores nothing. You accept or reject
-   each proposal. **Save accepted entries** saves only the accepted ones, with
-   `status: accepted`, against the digest the mapping was read at. An entry you did not accept is
-   never saved. If someone saved the mapping in the meantime, the server answers 409
-   `PRICE_MAPPING_CONFLICT`. Then nothing is saved, your decisions are kept, and
-   **Reload latest version** loads the new mapping to save against.
-
-The Console screens were built against the billing routes' contract and tested with mocked
-responses only. They have not been run against a live billing account.
 
 ## Limits
 

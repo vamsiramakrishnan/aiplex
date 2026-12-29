@@ -121,7 +121,7 @@ func billingRefusal(apiErr *aiplex.Error, what string) (string, bool) {
 	case codeUpstreamUnavailable:
 		return fmt.Sprintf("Google could not be reached, so nothing was computed: %s\nHint: try again later; nothing was written", apiErr.Message), true
 	case codePriceMappingUnavailable:
-		return fmt.Sprintf("the saved price mapping cannot be read, so no plan was computed: %s\nHint: an administrator replaces it in the Console (Usage, Prices, Sync from Google Cloud, SKU mapping) or with PUT /api/v1/billing/price-mapping; nothing was written", apiErr.Message), true
+		return fmt.Sprintf("the saved price mapping cannot be read, so no plan was computed: %s\nHint: an administrator replaces it in the Console (Usage, Model prices, Sync from Google Cloud, SKU mapping) or with PUT /api/v1/billing/price-mapping; nothing was written", apiErr.Message), true
 	case codeResourcesUnavailable:
 		return fmt.Sprintf("the API could not read its saved configuration, so nothing was computed: %s\nHint: check that the API reaches its store (aiplex health), then call %s again", apiErr.Message, what), true
 	case codeUsageLedgerUnavailable:
@@ -302,7 +302,7 @@ func summarizePricePlan(plan *aiplex.BillingPricePlan, replace bool) pricePlanSu
 		Applicable: []string{}, KeptManual: []string{},
 		Unpriced: len(plan.Unpriced), Skipped: len(plan.Skipped), Warnings: len(plan.Warnings),
 		Note: "This plan wrote nothing. Unpriced models keep an unknown cost, never zero; skipped SKUs had no accepted mapping entry or failed a check. " + unknownCostNote,
-		Next: "An administrator reviews the plan and applies it: in the Console (Usage, Prices, Sync from Google Cloud), or with the SDK's ApplyBillingPrices (POST /api/v1/billing/prices/apply with plan_digest, the selected models and the same replace). Applying is refused (PRICE_PLAN_STALE) if the account's prices, the mapping or the saved prices changed since the plan. " +
+		Next: "An administrator reviews the plan and applies it: in the Console (Usage, Model prices, Sync from Google Cloud), or with the SDK's ApplyBillingPrices (POST /api/v1/billing/prices/apply with plan_digest, the selected models and the same replace). Applying is refused (PRICE_PLAN_STALE) if the account's prices, the mapping or the saved prices changed since the plan. " +
 			"Without the server's billing settings, `aiplex usage prices sync --billing-account <id> --mapping <file>` and then `--apply` does the same with local Google credentials.",
 	}
 	if !plan.FetchedAt.IsZero() {

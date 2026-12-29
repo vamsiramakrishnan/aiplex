@@ -775,7 +775,8 @@ export's follow `usage_start_time`, so a call that crosses midnight can land on 
 ### From the API and Console
 
 Administrators can run price sync and the daily reconciliation on the API server, so the Console
-(or any HTTP client, or the Go SDK) drives them without Google credentials on their own machine. The
+(or any HTTP client, the Go SDK, or the read-only MCP tools of `aiplex mcp serve`) drives them
+without Google credentials on their own machine. The
 server reads Google with its own identity: Application Default Credentials, which on Google Cloud is
 workload identity or the attached service account. No key is configured in AIPlex. The routes are
 under `/api/v1/billing`, admin role only, and deployment-wide (an identity bound to another tenant
@@ -785,13 +786,17 @@ is refused); the tenant is the caller's verified one.
   `AIPLEX_BILLING_EXPORT_TABLE` (`project.dataset.table`, checked like `--bigquery-table`) and
   optionally `AIPLEX_BILLING_JOB_PROJECT` for reconciliation. An invalid value stops the server at
   startup. `GET /api/v1/billing/config` reports them, which are `missing`, and what kind of Google
-  identity the server found (`workload`, `adc` or `unavailable`). A route whose setting is missing
-  answers 503 `BILLING_NOT_CONFIGURED` naming every missing setting, and the setup check
-  `BILLING_NOT_CONFIGURED` (info) reports them.
+  identity the server found (`workload`, `adc` or `unavailable`). Each route needs only its own
+  setting (the price routes the billing account, `/reconcile` the export table); `configured` is
+  true only when both are set. A route whose setting is missing answers 503
+  `BILLING_NOT_CONFIGURED` naming every missing setting, and the setup check
+  `BILLING_NOT_CONFIGURED` (info) reports them. Refusals are the API's flat
+  `{"code": "...", "message": "..."}` envelope.
 - **Prices.** `GET`/`PUT /api/v1/billing/price-mapping` (the reviewed SKU mapping, stored per tenant
   and guarded by its digest), `POST /api/v1/billing/price-mapping/draft` (a model proposes entries;
   nothing is stored), `POST /api/v1/billing/prices/plan` (writes nothing) and
-  `POST /api/v1/billing/prices/apply` (refused with 409 `PRICE_PLAN_STALE` when the plan changed).
+  `POST /api/v1/billing/prices/apply` (with the plan's digest and `replace`; refused with 409
+  `PRICE_PLAN_STALE` when the plan changed).
   Details are in [price sync](price-sync.md#from-the-api-and-console).
 - **Reconciliation.** `POST /api/v1/billing/reconcile` with `{"since": "72h", "tolerance": "2%",
   "compare": "gross"}` (every field optional; `until` is accepted too) runs the query above against
@@ -807,6 +812,9 @@ is refused); the tenant is the caller's verified one.
   permission needed; no answer, or another error, is 502 `UPSTREAM_UNAVAILABLE`. Messages carry
   Google's error text and resource names, never a token.
 
+- **MCP.** `billing_config`, `price_sync_plan` and `billing_reconcile` in `aiplex mcp serve` call
+  these routes and add a summary; they never write (see [harness onboarding](harness-onboarding.md)).
+
 Limits: tested against loopback fakes of the Pricing API and BigQuery only, not a live billing
 account or export. `--maximum-bytes-billed` has no API equivalent yet; the 93-day window bounds the
 query instead.
@@ -814,11 +822,13 @@ query instead.
 #### From the Console
 
 Administrators open **Billing reconciliation** (Operations in the navigation, or **Reconcile with
-billing** on the Usage page). The page first reads `GET /api/v1/billing/config`. If billing or the
-export table (`AIPLEX_BILLING_EXPORT_TABLE`) is not configured, it names the missing settings and
-stops. Otherwise you pick a window (the last 24 hours, 3 days, 7 days or 30 days), a tolerance and
+billing** on the Usage page). The page first reads `GET /api/v1/billing/config`. Reconciliation needs
+only the export table (`AIPLEX_BILLING_EXPORT_TABLE`): if it is not set, the page names the missing
+settings and stops; a missing billing account is shown as needed only for price sync. Otherwise you
+pick a window (the last 24 hours, 3 days, 7 days or 30 days), a tolerance and
 gross or net cost. `POST /api/v1/billing/reconcile` runs the BigQuery query with the server's own
-identity and returns the same report as `aiplex usage reconcile -o json`.
+identity and returns the same report as `aiplex usage reconcile -o json`; the page names the
+table, the window and the number of AIPlex records scanned.
 
 The page shows the totals per currency, one row per day, access point, surface and currency with
 its status, and the unattributed bucket. Unknown cost is never shown as `0`. If some records
@@ -826,7 +836,7 @@ of a row have unknown cost, AIPlex's amount reads `at least …`. If all of them
 `unknown`, and so does the difference. A row with no labelled export rows reads
 `no export rows`. A currency-mismatch row shows its difference as `unknown`, because amounts are
 not converted. Other roles see the screen as unavailable. The screen has been tested with mocked
-responses only.
+responses in the shape the server writes, not against a live export.
 
 ## Error classes
 

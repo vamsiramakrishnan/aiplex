@@ -79,7 +79,7 @@ Drafts are written to the mapping file as `status: proposed` and are never appli
 aiplex usage prices sync --billing-account 012345-6789AB-CDEF01 --mapping prices-mapping.yaml --apply
 ```
 
-The Console offers the same flow on the server (Sync from Google Cloud), using the server's own Google identity and a mapping stored in AIPlex. The MCP tools `billing_config` and `price_sync_plan` show whether the server is configured for it and what a sync would write; they never write. Applying is done by an administrator in the Console or with `--apply`.
+The Console offers the same flow on the server (Usage, Model prices, Sync from Google Cloud), using the server's own Google identity and a mapping stored in AIPlex, once an operator sets `AIPLEX_BILLING_ACCOUNT` on every replica (reconciliation on the server needs `AIPLEX_BILLING_EXPORT_TABLE` instead; each works without the other). The MCP tools `billing_config` and `price_sync_plan` show whether the server is configured for it and what a sync would write; they never write. A plan made on the server is applied by an administrator in the Console; the `--apply` above applies the local plan instead.
 
 Not validated against a live billing account: the Pricing API is a beta and was tested against a fake server only. Tiered and non-token prices stay unpriced.
 
@@ -99,7 +99,7 @@ Once the billing export to BigQuery is on and there is a few days of traffic:
 aiplex usage reconcile --bigquery-table <project>.<dataset>.<table> --since 72h --tolerance 2%
 ```
 
-It compares AIPlex's cost with the export per UTC day, access point and surface. The identity needs `bigquery.jobs.create` in the job project (`--job-project`, default the table's project) and read access to the export dataset; `--maximum-bytes-billed` caps what the query may bill. Rows with AIPlex records of unknown cost are `unverified`, never counted as zero. Today and yesterday are incomplete (the export lags 24 to 48 hours) and never fail. The MCP tool `billing_reconcile` runs the same comparison on the server when billing is configured there. Tested against fakes of the BigQuery API only, not a live export.
+It compares AIPlex's cost with the export per UTC day, access point and surface. The identity needs `bigquery.jobs.create` in the job project (`--job-project`, default the table's project) and read access to the export dataset; `--maximum-bytes-billed` caps what the query may bill. Rows with AIPlex records of unknown cost are `unverified`, never counted as zero. Today and yesterday are incomplete (the export lags 24 to 48 hours) and never fail. The MCP tool `billing_reconcile` runs the same comparison on the server when `AIPLEX_BILLING_EXPORT_TABLE` is set there. Tested against fakes of the BigQuery API only, not a live export.
 
 ## 10. Hand laptops to MDM
 
