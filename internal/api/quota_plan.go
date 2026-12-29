@@ -73,6 +73,7 @@ func (h *QuotaHost) plan(ctx context.Context, r *http.Request, in QuotaInvocatio
 	in.Body = append([]byte(nil), in.Body...)
 	in.Headers = in.Headers.Clone()
 	p.invocation = in
+	p.invocation.textCheck = new(quotaTextCheck)
 	for _, step := range []func(context.Context, *http.Request, *quotaPlan) error{
 		h.planTenant, h.planBinding, h.planCaller, h.planTarget, h.planBudgets, h.planBounds, h.planDemand,
 	} {

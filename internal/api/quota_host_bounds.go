@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -63,17 +64,41 @@ func quotaJSONUnique(decoder *json.Decoder, depth int) error {
 	return nil
 }
 
-func quotaJSONObject(body []byte) (map[string]json.RawMessage, error) {
-	if len(body) == 0 || len(body) > 8<<20 {
-		return nil, fmt.Errorf("bounded JSON body required")
+// quotaJSONSingleUnique checks that body is one JSON value with no repeated key and
+// no value nested more than 64 deep. Valid JSON is checked on its own bytes; invalid
+// JSON takes the decoder, which copies it but says what is wrong.
+func quotaJSONSingleUnique(body []byte) error {
+	if json.Valid(body) {
+		if err := modelapi.CheckJSONFields(body, modelapi.JSONFieldRules{MaxDepth: 64, ScalarsCount: true}); err != nil {
+			return quotaJSONFieldError(err)
+		}
+		return nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	if err := quotaJSONUnique(decoder, 0); err != nil {
-		return nil, err
+		return err
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return nil, fmt.Errorf("single JSON object required")
+		return fmt.Errorf("single JSON object required")
+	}
+	return nil
+}
+
+// quotaJSONFieldError spells the errors of CheckJSONFields as quotaJSONUnique does.
+func quotaJSONFieldError(err error) error {
+	if strings.HasPrefix(err.Error(), "JSON nesting") {
+		return fmt.Errorf("JSON nesting is too deep")
+	}
+	return fmt.Errorf("duplicate JSON field")
+}
+
+func quotaJSONObject(body []byte) (map[string]json.RawMessage, error) {
+	if len(body) == 0 || len(body) > 8<<20 {
+		return nil, fmt.Errorf("bounded JSON body required")
+	}
+	if err := quotaJSONSingleUnique(body); err != nil {
+		return nil, err
 	}
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(body, &object); err != nil || object == nil {
@@ -635,17 +660,18 @@ func validateTokenQuery(binding QuotaBinding, in QuotaInvocation) error {
 }
 
 func (h *QuotaHost) tokenBounds(ctx context.Context, binding QuotaBinding, target quotaplex.Target, in QuotaInvocation, now time.Time, counts map[string]int64, baicText, fallback bool) (map[string]int64, *QuotaBoundsProof, error) {
-	var output int64
-	var err error
-	if binding.Profile == quotaProfileGemini {
-		output, err = quotaGeminiTextOutput(binding, in.Body)
-	} else if quotaAgenticProfile(binding.Profile) {
-		output, err = quotaAgenticTextOutput(binding, in.Body)
-	} else if binding.Profile == quotaProfileEmbedding {
-		output, err = 0, quotaEmbeddingRequest(binding.OperationID, in.Body)
-	} else {
-		output, err = quotaProviderTextOutput(binding, in.Body)
-	}
+	output, err := in.textCheck.run(binding, in.Body, func() (int64, error) {
+		switch {
+		case binding.Profile == quotaProfileGemini:
+			return quotaGeminiTextOutput(binding, in.Body)
+		case quotaAgenticProfile(binding.Profile):
+			return quotaAgenticTextOutput(binding, in.Body)
+		case binding.Profile == quotaProfileEmbedding:
+			return 0, quotaEmbeddingRequest(binding.OperationID, in.Body)
+		default:
+			return quotaProviderTextOutput(binding, in.Body)
+		}
+	})
 	if err != nil {
 		return nil, nil, quotaStatus(400, "QUOTA_UNBOUNDED_REQUEST", "request is outside the protected text profile: "+err.Error())
 	}

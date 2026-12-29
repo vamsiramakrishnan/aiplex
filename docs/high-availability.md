@@ -130,7 +130,9 @@ Limits:
 
 ### Memory and long prompts
 
-A model call keeps its prompt in memory [until the provider has answered](#load-shedding), and needs several times its size for a moment while it is checked. Long prompts that arrive together add up. A pod that exceeds its memory limit is killed, and every call it serves ends with it. Before that the pod gets slow, because its CPUs have to check every prompt.
+A model call keeps its prompt in memory [until the provider has answered](#load-shedding), and needs several times its size for a moment while it is checked. Long prompts that arrive together add up.
+
+Measured on one replica of `aiplex dev` (in-memory store, mock model, OpenAI chat), 16 concurrent prompts of 6 MB each (96 MB together) raised the peak memory of the API process by 267 to 341 MB in two runs, about three times the prompts. Before AIPlex checked valid JSON on its own bytes and stopped reading a prompt a second time just before dispatch, the same test raised it by 482 to 488 MB. This is one measurement on one machine, not a capacity: the multiple depends on the protocol, the profile and the garbage collector, so load-test your own traffic. `TestLongPromptIsNotCopiedOverAndOver` keeps the copies of a Gemini call from growing back. A pod that exceeds its memory limit is killed, and every call it serves ends with it. Before that the pod gets slow, because its CPUs have to check every prompt.
 
 If your callers send long prompts together, give each pod more memory (`api.resources` together with `api.goMemLimit`), run more pods, or lower `api.concurrency.maxInFlight`.
 

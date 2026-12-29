@@ -42,6 +42,17 @@ func ValidateJSON(body []byte) error { return validateJSON(body) }
 // Native payloads remain byte-for-byte unchanged, but ambiguous duplicate JSON
 // fields are rejected before security-relevant fields are interpreted.
 func validateJSON(body []byte) error {
+	// Valid JSON is checked on its own bytes. Invalid JSON takes the decoder, which
+	// says what is wrong with it.
+	if json.Valid(body) {
+		return CheckJSONFields(body, JSONFieldRules{MaxDepth: MaxJSONDepth, FoldCase: true})
+	}
+	return validateJSONDecoder(body)
+}
+
+// validateJSONDecoder is the decoder-based check. It copies the body, so only
+// invalid JSON, which it refuses, takes it.
+func validateJSONDecoder(body []byte) error {
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.UseNumber()
 	var value func(depth int) error
