@@ -58,6 +58,22 @@ type Breakers struct {
 	// OnTransition, when set, is called (outside the lock) with the new
 	// state each time a breaker changes state.
 	OnTransition func(state string)
+	// OnChange, when set, is called after OnTransition with the breaker's key
+	// as well.
+	OnChange func(key, state string)
+}
+
+// transitioned reports a change of state outside the lock.
+func (s *Breakers) transitioned(key, state string) {
+	if state == "" {
+		return
+	}
+	if s.OnTransition != nil {
+		s.OnTransition(state)
+	}
+	if s.OnChange != nil {
+		s.OnChange(key, state)
+	}
 }
 
 // NewBreakers returns an empty set. now may be nil (time.Now).
@@ -75,7 +91,10 @@ type Admission struct {
 	// closes or reopens the breaker.
 	Probe bool
 	State string
-	gen   uint64
+	// RetryAfter is, for a refusal, how long the breaker stays open: zero
+	// while a probe is under way, whose answer decides.
+	RetryAfter time.Duration
+	gen        uint64
 }
 
 func (s *Breakers) nextGen() uint64 {
@@ -126,14 +145,12 @@ func (s *Breakers) Allow(key string, e Effective) Admission {
 	var transition string
 	defer func() {
 		s.mu.Unlock()
-		if transition != "" && s.OnTransition != nil {
-			s.OnTransition(transition)
-		}
+		s.transitioned(key, transition)
 	}()
 	switch b.state {
 	case StateOpen:
-		if now.Sub(b.opened) < b.openFor {
-			return Admission{State: StateOpen}
+		if wait := b.openFor - now.Sub(b.opened); wait > 0 {
+			return Admission{State: StateOpen, RetryAfter: wait}
 		}
 		b.state, b.probing, b.gen = StateHalfOpen, true, s.nextGen()
 		transition = StateHalfOpen
@@ -181,9 +198,13 @@ func (s *Breakers) Record(key string, e Effective, a Admission, outcome string, 
 		if a.Probe {
 			b.gen = s.nextGen()
 		}
-	case BreakerFailure(outcome):
+	case e.counts(outcome):
 		b.failures++
-		if b.state == StateHalfOpen || (b.state == StateClosed && b.failures >= e.BreakerFailures) {
+		switch {
+		case b.state == StateHalfOpen:
+			b.state, b.opened, b.openFor, b.gen = StateOpen, now, e.reopenFor(b.openFor), s.nextGen()
+			transition = StateOpen
+		case b.state == StateClosed && b.failures >= e.BreakerFailures:
 			b.state, b.opened, b.openFor, b.gen = StateOpen, now, e.BreakerOpen, s.nextGen()
 			transition = StateOpen
 		}
@@ -193,9 +214,20 @@ func (s *Breakers) Record(key string, e Effective, a Admission, outcome string, 
 		}
 	}
 	s.mu.Unlock()
-	if transition != "" && s.OnTransition != nil {
-		s.OnTransition(transition)
+	s.transitioned(key, transition)
+}
+
+// reopenFor is how long a breaker whose probe failed stays open: twice as long
+// as the last time, within BreakerOpen and BreakerMaxOpen.
+func (e Effective) reopenFor(last time.Duration) time.Duration {
+	if e.BreakerMaxOpen <= e.BreakerOpen {
+		return e.BreakerOpen
 	}
+	next := max(last, e.BreakerOpen) * 2
+	if next <= 0 || next > e.BreakerMaxOpen {
+		return e.BreakerMaxOpen
+	}
+	return next
 }
 
 // Release ends a probe whose attempt never reached the backend.

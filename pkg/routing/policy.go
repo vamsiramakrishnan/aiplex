@@ -260,28 +260,45 @@ func UpstreamStatusClass(status int) string {
 // BreakerFailure reports whether an outcome counts against a breaker.
 func BreakerFailure(outcome string) bool { return member(outcome, breakerFailure) }
 
+// counts reports whether an outcome counts against a breaker of this policy.
+func (e Effective) counts(outcome string) bool {
+	if e.BreakerIgnoresRateLimits && (outcome == OutcomeRateLimited || outcome == OutcomeRequestTimeout) {
+		return false
+	}
+	return BreakerFailure(outcome)
+}
+
 // Effective is a routing block with every default applied.
 type Effective struct {
-	Strategy               string
-	MaxAttempts            int
-	RetryOn                []string
-	BaseBackoff            time.Duration
-	MaxBackoff             time.Duration
-	MaxRetryAfter          time.Duration
-	Fallback               bool
-	FallbackOn             []string
-	QuotaFallback          bool
-	OnRateLimitedSet       bool
-	RateLimitedFallback    bool
-	Breaker                bool
-	BreakerFailures        int
-	BreakerOpen            time.Duration
-	InputWeight            int
-	OutputWeight           int
-	RequirePrice           bool
-	AffinityMode           string
-	AffinityMaxPrefixBytes int
-	Deadline               time.Duration
+	Strategy            string
+	MaxAttempts         int
+	RetryOn             []string
+	BaseBackoff         time.Duration
+	MaxBackoff          time.Duration
+	MaxRetryAfter       time.Duration
+	Fallback            bool
+	FallbackOn          []string
+	QuotaFallback       bool
+	OnRateLimitedSet    bool
+	RateLimitedFallback bool
+	Breaker             bool
+	BreakerFailures     int
+	BreakerOpen         time.Duration
+	// BreakerMaxOpen, when longer than BreakerOpen, doubles the open interval
+	// each time a probe fails, up to this cap. Zero keeps every interval at
+	// BreakerOpen. A routing block leaves it zero.
+	BreakerMaxOpen time.Duration
+	// BreakerIgnoresRateLimits leaves 429 and 408 out of the failures. Without
+	// another backend, a breaker that opened on them would turn the provider's
+	// answer about the caller's traffic, and its Retry-After, into a refusal of
+	// every caller.
+	BreakerIgnoresRateLimits bool
+	InputWeight              int
+	OutputWeight             int
+	RequirePrice             bool
+	AffinityMode             string
+	AffinityMaxPrefixBytes   int
+	Deadline                 time.Duration
 }
 
 // Compile compiles r into an Effective routing configuration with defaults applied.
