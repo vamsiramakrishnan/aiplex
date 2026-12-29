@@ -1,25 +1,27 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.1/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.3/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.3.3] - 2026-12-29
+
 ### Added
 
-- `gemini-agentic-text` admits [inline images and PDFs](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/model-metering-profiles.md#inline-images-and-pdfs). A coding agent that opened a screenshot got `400 QUOTA_UNBOUNDED_REQUEST`, and so did every later turn of that conversation. In an estimate an image counts as 1,120 tokens instead of the size of its data.
-- `AIPLEX_QUOTA_POLICY_HANDOVER`, in the chart `api.rollout.policyHandover`, lets replicas with the previous quota policy keep serving for up to an hour after a new revision is active. Without it they refuse every metered call until the rollout has replaced them, as in 2.3.0. [Roll out a changed policy](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/quotaplex-integration.md#roll-out-a-changed-policy) says what applies during a handover, that both sides need this version, and how to undo a change.
-- `AIPLEX_MAX_IN_FLIGHT_BODY_BYTES` limits the [sum of the request bodies](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/high-availability.md#load-shedding) that a replica holds for gateway calls, by default to an eighth of `GOMEMLIMIT`. A call that does not fit gets `503 SERVER_OVERLOADED` with `Retry-After`. Many long prompts at once could exhaust the memory of a replica and end all its calls.
+- `gemini-agentic-text` admits [inline images and PDFs](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.3/docs/model-metering-profiles.md#inline-images-and-pdfs). A coding agent that opened a screenshot got `400 QUOTA_UNBOUNDED_REQUEST`, and so did every later turn of that conversation. In an estimate an image counts as 1,120 tokens instead of the size of its data.
+- `AIPLEX_QUOTA_POLICY_HANDOVER`, in the chart `api.rollout.policyHandover`, lets replicas with the previous quota policy keep serving for up to an hour after a new revision is active. Without it they refuse every metered call until the rollout has replaced them, as in 2.3.0. [Roll out a changed policy](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.3/docs/quotaplex-integration.md#roll-out-a-changed-policy) says what applies during a handover, that both sides need this version, and how to undo a change.
+- `AIPLEX_MAX_IN_FLIGHT_BODY_BYTES` limits the [sum of the request bodies](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.3/docs/high-availability.md#load-shedding) that a replica holds for gateway calls, by default to an eighth of `GOMEMLIMIT`. A call that does not fit gets `503 SERVER_OVERLOADED` with `Retry-After`. Many long prompts at once could exhaust the memory of a replica and end all its calls.
 
-- An access-point model with one backend has a [circuit breaker](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/reliability-and-routing.md#models-with-one-backend), as each backend of a routed model has. After five consecutive failures of the provider (`5xx`, broken connections and streams; not `429`) its calls get `503 NO_BACKEND_AVAILABLE` with `Retry-After` for 30 seconds, before quota admission and before anything is sent. Then one probe is sent; each failed probe doubles the time, up to 5 minutes. During an outage every call used to take a reservation and a place among the open calls, reach the provider and fail. Set it with `AIPLEX_UPSTREAM_BREAKER_FAILURES` (`0` turns it off), `AIPLEX_UPSTREAM_BREAKER_COOLDOWN` and `AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN`. The breakers are per replica. A new counter, `aiplex.routing.breaker.refusals`, counts the refused calls.
+- An access-point model with one backend has a [circuit breaker](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.3/docs/reliability-and-routing.md#models-with-one-backend), as each backend of a routed model has. After five consecutive failures of the provider (`5xx`, broken connections and streams; not `429`) its calls get `503 NO_BACKEND_AVAILABLE` with `Retry-After` for 30 seconds, before quota admission and before anything is sent. Then one probe is sent; each failed probe doubles the time, up to 5 minutes. During an outage every call used to take a reservation and a place among the open calls, reach the provider and fail. Set it with `AIPLEX_UPSTREAM_BREAKER_FAILURES` (`0` turns it off), `AIPLEX_UPSTREAM_BREAKER_COOLDOWN` and `AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN`. The breakers are per replica. A new counter, `aiplex.routing.breaker.refusals`, counts the refused calls.
 
 ### Changed
 
 - `503 NO_BACKEND_AVAILABLE` of a routed model whose backends all have an open breaker says in `Retry-After` when the first of them lets a probe through, instead of always `1`.
 - A model call lets go of its prompt when the provider begins to answer. 2.3.0 kept copies of it in memory until the answer had ended.
-- A model call copies its prompt fewer times while it is checked: valid JSON is checked on its own bytes, and the check just before dispatch reuses the result of admission when nothing changed. A 4 MB Gemini call allocates about 25 bytes per prompt byte instead of about 50. With 16 concurrent 6 MB prompts on `aiplex dev` the API's peak memory grew by 267 to 341 MB instead of 482 to 488 MB ([memory and long prompts](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/high-availability.md#memory-and-long-prompts)).
-- A call that the provider, tool server or agent ended without a usage report gives back [its place among the open calls](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/quotaplex-integration.md#calls-without-a-final-usage-report) at once. It keeps its reservation, and its reason is `provider_ended`. With `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` it is booked within seconds instead of after that time.
+- A model call copies its prompt fewer times while it is checked: valid JSON is checked on its own bytes, and the check just before dispatch reuses the result of admission when nothing changed. A 4 MB Gemini call allocates about 25 bytes per prompt byte instead of about 50. With 16 concurrent 6 MB prompts on `aiplex dev` the API's peak memory grew by 267 to 341 MB instead of 482 to 488 MB ([memory and long prompts](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.3/docs/high-availability.md#memory-and-long-prompts)).
+- A call that the provider, tool server or agent ended without a usage report gives back [its place among the open calls](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.3/docs/quotaplex-integration.md#calls-without-a-final-usage-report) at once. It keeps its reservation, and its reason is `provider_ended`. With `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` it is booked within seconds instead of after that time.
 - `500`, `503` and `504` of a Google model on Vertex release the reservation, because Google charges only for a `200`. Partner models, the Gemini Developer API and Business AI Code keep it as before.
-- `values-ha.yaml` gives each API pod 4 GiB instead of 1 GiB, because of [long prompts](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/high-availability.md#memory-and-long-prompts).
+- `values-ha.yaml` gives each API pod 4 GiB instead of 1 GiB, because of [long prompts](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.3/docs/high-availability.md#memory-and-long-prompts).
 - `values-ha.yaml` ends cancelled calls after 5 minutes and other calls without a usage report after 10 minutes. Both times take precedence over those in the quota file. Set them to `"0"` until the last 2.2.0 pod has stopped.
 - `values-ha.yaml` hands a replaced quota policy over for 10 minutes.
 - A replica whose quota policy has been replaced asks its callers to try again: `503 QUOTA_CONFIGURATION_INACTIVE` with `Retry-After: 5` and a message of its own.
@@ -27,7 +29,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ### Upgrade
 
-Read [Upgrade from 2.3.0](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/compatibility.md#upgrade-from-230).
+Read [Upgrade from 2.3.0](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.3/docs/compatibility.md#upgrade-from-230).
 
 ## [2.3.2] - 2026-12-29
 
@@ -1069,7 +1071,9 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.1...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.3...HEAD
+[2.3.3]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.2...v2.3.3
+[2.3.2]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.1.0...v2.2.0
