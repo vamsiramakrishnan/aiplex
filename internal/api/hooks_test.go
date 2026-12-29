@@ -147,7 +147,7 @@ func TestModelHooksMaskDenyAndRecordWithoutContent(t *testing.T) {
 	if w.Code != 200 || f.calls.Load() != 1 {
 		t.Fatalf("masked exchange: %d %s", w.Code, w.Body.String())
 	}
-	want := strings.Replace(quotaHostModelBody, "hello", "hello [EMAIL]", 1)
+	want := strings.Replace(quotaHostModelBodyLabeled, "hello", "hello [EMAIL]", 1)
 	if len(upstreamBodies) != 1 || upstreamBodies[0] != want {
 		t.Fatalf("upstream body %q, want %q", upstreamBodies, want)
 	}

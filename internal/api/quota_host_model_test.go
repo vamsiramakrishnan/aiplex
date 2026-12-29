@@ -24,6 +24,10 @@ import (
 )
 
 const quotaHostModelBody = `{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":3}}`
+
+// quotaHostModelBodyLabeled is quotaHostModelBody as dispatched: with the
+// server-set Vertex AI billing labels.
+const quotaHostModelBodyLabeled = `{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":3},"labels":{"aiplex_surface":"surface","aiplex_tenant":"tenant"}}`
 const quotaHostModelTerminal = `{"responseId":"native-response","modelVersion":"model-v1","candidates":[{"index":0,"content":{"parts":[{"text":"native answer"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"cachedContentTokenCount":1,"candidatesTokenCount":2,"thoughtsTokenCount":1,"totalTokenCount":6}}`
 
 type quotaHostModelFixture struct {
@@ -226,7 +230,7 @@ func TestQuotaHostModelCountSettlesBeforeNativeBodyAndDeniesFurtherCalls(t *test
 			if writer.Code != 200 || writer.Body.String() != native || !bodyObserved || f.calls.Load() != 1 {
 				t.Fatalf("native count call failed: status=%d body=%q calls=%d", writer.Code, writer.Body.String(), f.calls.Load())
 			}
-			want := "/v1/projects/project/locations/us-central1/publishers/google/models/model-v1:generateContent|Bearer operator-owned-upstream-token|billing-project|" + quotaHostModelBody
+			want := "/v1/projects/project/locations/us-central1/publishers/google/models/model-v1:generateContent|Bearer operator-owned-upstream-token|billing-project|" + quotaHostModelBodyLabeled
 			if actual := <-seen; actual != want {
 				t.Fatalf("wrong native dispatch/billing/identity: %s", actual)
 			}

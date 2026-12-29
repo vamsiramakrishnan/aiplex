@@ -279,6 +279,10 @@ Surfaces targeting Anthropic Messages (`anthropic-messages` or `vertex-anthropic
   2. The last definition in `tools[]`.
   3. The latest eligible message content block (`text`, `tool_result`, `tool_use`, or `image`; `thinking`, `redacted_thinking`, and empty `text` blocks are skipped).
 
+## Billing labels on Vertex AI calls (`billing_labels`)
+
+Google Cloud surfaces stamp server-set `aiplex_surface`, `aiplex_access_point` and `aiplex_tenant` labels on outgoing calls: in the body `labels` of `models.generateContent` and `models.streamGenerateContent` for `publisher: google`, and in the `X-Vertex-AI-Labels` header of `models.rawPredict` and `models.streamRawPredict` for `publisher: anthropic`. A caller's `aiplex_*` labels are removed. `"billing_labels": false` on the surface stops AIPlex adding labels; the field is refused on Business AI Code, Cloud Code PA and provider surfaces, which never carry them. Keys, sanitizing and limits (pay-as-you-go only, the partner header unverified, nothing validated against a live billing export) are in [Billing labels on Vertex AI calls](usage-ledger.md#billing-labels-on-vertex-ai-calls).
+
 ## Authorization and credentials
 
 `NewGateway` requires a trusted request-context resolver, an authorizer, a

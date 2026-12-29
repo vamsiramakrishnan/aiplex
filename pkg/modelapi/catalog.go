@@ -229,6 +229,10 @@ type Surface struct {
 	// Limits configures optional per-surface request/response body, SSE frame,
 	// and stream duration bounds.
 	Limits *SurfaceLimits `json:"limits,omitempty"`
+	// BillingLabels set to false stops AIPlex stamping its aiplex_* billing
+	// labels on this Google Cloud surface's calls (billing_labels.go). Nil
+	// means on. It is refused on surfaces that never carry them.
+	BillingLabels *bool `json:"billing_labels,omitempty"`
 }
 
 var (
@@ -355,6 +359,9 @@ func validateSurfaceOrigin(raw string) (*url.URL, error) {
 func (s Surface) Validate() error {
 	if e := s.Limits.validate(); e != nil {
 		return e
+	}
+	if s.BillingLabels != nil && (s.Provider != nil || s.IsBusinessAICode() || s.IsCloudCodePA()) {
+		return fmt.Errorf("billing_labels applies only to Google Cloud (Vertex AI) surfaces")
 	}
 	if e := s.WebSocket.validate(); e != nil {
 		return e
@@ -608,6 +615,10 @@ func cloneSurface(s Surface) Surface {
 	if s.Limits != nil {
 		copy := *s.Limits
 		s.Limits = &copy
+	}
+	if s.BillingLabels != nil {
+		v := *s.BillingLabels
+		s.BillingLabels = &v
 	}
 	return s
 }

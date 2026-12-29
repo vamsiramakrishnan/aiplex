@@ -158,6 +158,14 @@ func (h *ConnectedHandler) nativeModelOptions(
 		},
 		Batches:      resourceBatchStore{store: h.Store},
 		BatchSettler: batchSettler{quota: h.Quota, capture: usage, tenant: tenant},
+		// The access point the usage ledger records, from the server-set call
+		// context; never from a header or body.
+		BillingAccessPoint: func(ctx context.Context) string {
+			if call := accessPointCallFrom(ctx); call != nil {
+				return call.ID
+			}
+			return ""
+		},
 	}
 	if h.Quota != nil {
 		opts.Execution = h.ModelExecutionPreparer(r, record, connection)

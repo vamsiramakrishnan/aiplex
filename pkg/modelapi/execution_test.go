@@ -142,7 +142,9 @@ func TestControlledHTTPAcknowledgesBeforeDeliveryAndIsolatesRequest(t *testing.T
 		}
 	}}
 	g.ServeHTTP(w, r)
-	if w.Code != 200 || w.Body.String() != controlledResponse || gotBody != controlledBody || r.Header.Get("Idempotency-Key") != "stable" {
+	// The dispatched body is the caller's body plus the billing labels.
+	wantBody := strings.TrimSuffix(controlledBody, "}") + `,"labels":{"aiplex_surface":"native","aiplex_tenant":"tenant"}}`
+	if w.Code != 200 || w.Body.String() != controlledResponse || gotBody != wantBody || r.Header.Get("Idempotency-Key") != "stable" {
 		t.Fatal(w.Code, w.Body.String(), gotBody)
 	}
 	if w.Header().Get(execution.AttemptHeader) != "attempt-1" {

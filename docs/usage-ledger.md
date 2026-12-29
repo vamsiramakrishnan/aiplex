@@ -682,6 +682,30 @@ When `AIPLEX_BIGQUERY_PROJECT`, `AIPLEX_BIGQUERY_DATASET`, and `AIPLEX_BIGQUERY_
 | `AIPLEX_BIGQUERY_FLUSH_INTERVAL` | `1s` | Maximum wait before flushing a partial batch. |
 | `AIPLEX_BIGQUERY_REQUEST_TIMEOUT` | `5s` | HTTP timeout for each `insertAll` call. |
 
+### Billing labels on Vertex AI calls
+
+Cloud Billing can split Vertex AI cost by request labels, and the labels appear in the Cloud Billing export to BigQuery. AIPlex sets its own labels on outgoing Vertex AI calls so that the billing export can be grouped the same way the usage ledger groups usage (`pkg/modelapi/billing_labels.go`):
+
+| Label key | Value | When set |
+| --- | --- | --- |
+| `aiplex_surface` | The model surface id (the record's `resource_id`) | Always, when it can be represented |
+| `aiplex_access_point` | The access point id (the record's `access_point_id`) | When the call came through an access point |
+| `aiplex_tenant` | The verified tenant id (the record's `tenant_id`) | When it can be represented and does not contain `@` |
+
+- **Where they go.** On surfaces with `publisher: google`, the labels are added to the `labels` field of the `models.generateContent` and `models.streamGenerateContent` request body. On surfaces with `publisher: anthropic`, they are sent in the `X-Vertex-AI-Labels` header (base64 of a JSON object) on `models.rawPredict` and `models.streamRawPredict`, and the body is not changed. No other operation, publisher or surface gets them: not `endpoints.*`, `countTokens`, `predict`, batch prediction jobs or Live sessions, and never Business AI Code, Cloud Code PA, the Gemini Developer API or other provider surfaces.
+- **Values come from server state only.** The access point id is the one the usage ledger records, the surface id is the dispatched surface and the tenant is the verified tenant. Labels never carry a principal, an email address, prompt text or a secret.
+- **Sanitizing.** Values are lowercased, every character other than `a-z`, `0-9`, `_` and `-` becomes `_`, and the result is cut to 63 characters (`modelapi.BillingLabelValue`). A value with no letter or digit left is omitted, not guessed. Ids that differ only in case, in `.` versus `_`, or after the 63rd character share a label value; use lowercase ids of at most 63 characters if the billing export must tell them apart.
+- **Caller labels.** A caller's labels whose key starts with `aiplex_` (any case) are removed, so a caller cannot move cost to another team or access point. Other caller labels pass through unchanged. A body whose `labels` is not an object of strings, or that would exceed Google's limit of 64 labels with the AIPlex labels added, is refused with `400 INVALID_REQUEST` before any quota lease is taken. A caller's own `X-Vertex-AI-Labels` header was never forwarded and still is not.
+- **Where in the request path.** Access policies, admission, content hooks, the quota lease and the response cache key all see the caller's body; the labels are added to the bytes that are dispatched, after those decisions. When labels are added or removed, the body is re-encoded as JSON (keys sorted, compact); its content is otherwise unchanged.
+- **Opting out.** Set `"billing_labels": false` on a Google Cloud surface to stop AIPlex adding its labels. A caller's `aiplex_*` labels are still removed; a body without them is dispatched unchanged. The field is refused on surfaces that never carry billing labels.
+
+Limits, from Google's documentation and not checked here:
+
+- Request labels reach Cloud Billing only for pay-as-you-go traffic. Requests served by Provisioned Throughput ignore them.
+- Google's pages disagree on whether the `X-Vertex-AI-Labels` header used for partner models such as Claude reaches Cloud Billing. Treat the `aiplex_*` labels on Anthropic calls as unverified.
+- Google allows up to 1,000 distinct values per label key over the life of a billing account. A deployment with many access points or surfaces can reach that limit.
+- Nothing here has been validated against a live Vertex AI endpoint or a live Cloud Billing export. The tests use local mock upstreams.
+
 ### Daily reconciliation with the Cloud Billing export
 
 `aiplex usage reconcile` compares AIPlex's cost with Google Cloud Billing per UTC day,

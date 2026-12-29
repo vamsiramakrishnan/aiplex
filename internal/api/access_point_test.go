@@ -396,7 +396,9 @@ func TestAccessPointModelProtocolsRouteToNativeSurfaces(t *testing.T) {
 	body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"native_extension":{"keep":true}}`
 	w := f.do("POST", "/ap/ide/v1beta/models/gemini-pro:generateContent", body, "Authorization", "Bearer caller-token")
 	calls := f.upstreamCalls()
-	if w.Code != 200 || len(calls) != 1 || calls[0].Path != "/v1/projects/project/locations/global/publishers/google/models/gemini-2.5-pro:generateContent" || calls[0].Body != body || calls[0].Authorization != "Bearer operator-upstream-token" {
+	// The native body is forwarded with the server-set billing labels added.
+	wantBody := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"labels":{"aiplex_access_point":"ide","aiplex_surface":"genai","aiplex_tenant":"tenant"},"native_extension":{"keep":true}}`
+	if w.Code != 200 || len(calls) != 1 || calls[0].Path != "/v1/projects/project/locations/global/publishers/google/models/gemini-2.5-pro:generateContent" || calls[0].Body != wantBody || calls[0].Authorization != "Bearer operator-upstream-token" {
 		t.Fatalf("GenAI routing: %d %s %+v", w.Code, w.Body.String(), calls)
 	}
 

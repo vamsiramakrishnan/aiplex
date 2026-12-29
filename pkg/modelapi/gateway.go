@@ -163,6 +163,11 @@ type Options struct {
 	// Cache is the exact-match response cache seam (dispatch.go). Nil
 	// disables caching.
 	Cache ResponseCache
+	// BillingAccessPoint returns the verified access point id of the call,
+	// or "" when it did not come through one. It feeds the
+	// aiplex_access_point billing label (billing_labels.go) and must never
+	// read caller-controlled input.
+	BillingAccessPoint func(context.Context) string
 }
 type compiledOperation struct {
 	operation Operation
@@ -393,6 +398,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAuthorizeError(w, e)
 		return
 	}
+	// Billing labels are stamped on the bytes that are dispatched, after
+	// admission, hooks, the quota lease and the cache key have all seen the
+	// caller's body. The merge is checked here so that a body it would refuse
+	// is refused before any lease is taken.
+	labelMode := g.billingLabelMode(op)
+	var billingLabels map[string]string
+	if labelMode != billingLabelsNone {
+		billingLabels = g.billingLabels(r.Context(), trusted)
+		if _, e = g.applyBillingLabels(labelMode, billingLabels, body, http.Header{}); e != nil {
+			writeProviderRequestError(w, e)
+			return
+		}
+	}
 	body, inspect, lease, e := g.prepareDispatch(r, trusted, op, metadata, body)
 	if e != nil {
 		writeDispatchError(w, e)
@@ -418,6 +436,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	token, e := g.options.TokenSource.Token(r.Context())
 	if e != nil || strings.TrimSpace(token) == "" {
 		errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "upstream identity unavailable")
+		return
+	}
+	if body, e = g.applyBillingLabels(labelMode, billingLabels, body, requestHeaders); e != nil {
+		writeProviderRequestError(w, e)
 		return
 	}
 	upstream, e := url.Parse(strings.TrimSuffix(g.surface.Origin, "/") + r.URL.EscapedPath())
