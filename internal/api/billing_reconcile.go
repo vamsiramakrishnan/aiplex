@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,15 +68,13 @@ func (g billingGateway) RoundTrip(req *http.Request) (*http.Response, error) {
 	defer cancel()
 	stop := context.AfterFunc(req.Context(), cancel)
 	defer stop()
-	var body io.Reader = http.NoBody
-	if req.Body != nil {
-		body = req.Body
+	// A server-side request for the router: a clone with the path and query
+	// alone, as a server receives it. Nothing here dials the network.
+	in := req.Clone(ctx)
+	if in.Body == nil {
+		in.Body = http.NoBody
 	}
-	in, err := http.NewRequestWithContext(ctx, req.Method, req.URL.RequestURI(), body)
-	if err != nil {
-		return nil, err
-	}
-	in.Header = req.Header.Clone()
+	in.URL = &url.URL{Path: req.URL.Path, RawPath: req.URL.RawPath, RawQuery: req.URL.RawQuery}
 	in.Header.Del("Authorization")
 	for _, name := range forwardedCallerHeaders {
 		for _, v := range g.from.Header.Values(name) {
