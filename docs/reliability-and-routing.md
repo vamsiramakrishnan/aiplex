@@ -370,6 +370,12 @@ Limits:
   the same surface open separately.
 - It counts consecutive failures. A provider that fails only some of the calls,
   one in two for example, does not open it.
+- It is shared by every caller of the model on the access point. A caller whose
+  requests make the provider answer `500` (a request the provider cannot handle)
+  can open it for the others for a cooldown, as with routed models. Its own
+  failed calls show in the ledger with the provider's status; set
+  `AIPLEX_UPSTREAM_BREAKER_FAILURES=0` where one access point serves callers that
+  must not affect each other this way.
 - `GET /api/v1/access-points/{id}/routing` and the [preview](#preview-a-route-before-deployment)
   show routed models only, not the state of this breaker.
 - It applies to calls through an access point. The direct routes under
