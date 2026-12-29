@@ -25,16 +25,25 @@ the administrator file, this process's environment and the user file. No
 microphone, sign-in or network access is needed. A successful command means
 the report was produced. Only a native pilot can verify voice access.
 
+Use --setup (admin role) to ask the API for setup mistakes that otherwise
+fail silently: role bindings that match nobody, operations without a quota
+binding, budgets QuotaPlex cannot enforce or that match no call, models
+without a price, and missing identity sources. Each finding names the command
+that fixes it. The command exits non-zero when any finding is an error.
+
 Usage:
   aiplex doctor [flags]
 
 Examples:
   aiplex doctor
   aiplex --context prod doctor --client
+  aiplex doctor --setup
+  aiplex doctor --setup -o json
 
 Flags:
       --client[=true|false]   Check only CLI settings, API health and identity
   -h, --help[=true|false]     help for doctor
+      --setup[=true|false]    Ask the API for setup mistakes and the commands that fix them (admin role)
       --voice[=true|false]    Inspect Antigravity Hub settings for native voice conflicts offline
 
 Global Flags:

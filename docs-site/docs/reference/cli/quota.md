@@ -272,7 +272,9 @@ Exit codes:
 ```text
 Write the quota file (AIPLEX_QUOTA_FILE) from the server's plan: the next policy revision and a
 request-count binding for every operation of the tenant's saved model surfaces, tool connections and
-agent connections. Bindings already configured for an operation are kept as they are. The server checks
+agent connections. Bindings already configured for an operation are kept as they are. Price books are
+rendered from the saved model prices for the bindings they can price exactly; the models they cannot
+price are listed, with the reason, and their cost stays unknown. The server checks
 the result the way a replica does at boot; nothing is written if it does not pass. Nothing is activated:
 mount the file on every replica and restart them.
 

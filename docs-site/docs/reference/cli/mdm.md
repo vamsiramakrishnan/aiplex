@@ -16,9 +16,11 @@ Usage:
   aiplex mdm [command]
 
 Examples:
+  aiplex mdm bundle --access-point eng --out ./mdm-eng
   aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com
 
 Available Commands:
+  bundle         Write every file an MDM administrator uploads, checked against the access point
   verify-user    Check this developer's effective CLI endpoint against enrollment
   export         Export a zero-secret MDM fleet bundle
   hub-enterprise Render business sign-in policy for an approved Antigravity Hub cohort
@@ -38,6 +40,64 @@ Global Flags:
       --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex mdm [command] --help" for more information about a command.
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mdm bundle`
+
+```text
+Writes one directory with the payloads for macOS (.mobileconfig and install
+script), Windows (Intune OMA-URI JSON and PowerShell remediation and detection)
+and Linux (managed files and install script), plus README.txt with the upload
+steps, the line that installs the AIPlex CLI (the token helper the harnesses
+call) and the command to verify one laptop.
+
+The access point comes from --access-point, or is the only access point the
+current context can see. With neither, the command fails and lists the access
+points you can see. It never assumes an access point. The access point must
+exist and admit you; each harness is checked against it, and one it cannot
+serve is left out (or, when named in --clients, fails the command).
+
+No token, API key or client secret is written. Harnesses get their credential
+on the laptop from 'aiplex auth print-token' after the developer signs in.
+
+Usage:
+  aiplex mdm bundle [flags]
+
+Examples:
+  aiplex mdm bundle --access-point eng --out ./mdm-eng
+  aiplex mdm bundle --access-point eng --os macos,windows --clients claude-code,antigravity
+  aiplex mdm bundle --access-point eng --base-url https://ai.example.com -o json
+
+Flags:
+      --access-point string        Access point ID (default: the only access point the current context can see)
+      --base-url string            Public HTTPS URL laptops use (default: the current context's API URL)
+      --clients strings            Harnesses to include (default: claude-code,codex,gemini-cli,antigravity, keeping those the access point serves)
+      --context-name string        CLI context name written to laptops (default "enterprise")
+  -h, --help[=true|false]          help for bundle
+      --linux-target string        Linux MDM: files, fleet or intune (default "files")
+      --macos-target string        macOS MDM: jamf, kandji, intune, fleet or files (default "jamf")
+      --organization string        Organization name placed in MDM profiles (default "AIPlex Enterprise")
+      --os strings                 Operating systems to render: macos, windows, linux (default [macos,windows,linux])
+      --out string                 Directory to write (default ./aiplex-mdm-<access point>); must be empty or absent
+      --token-proxy[=true|false]   Include the loopback token-proxy service for Gemini CLI and Antigravity (default true)
+      --windows-target string      Windows MDM: intune, fleet or files (default "intune")
+
+Global Flags:
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -95,7 +155,7 @@ Examples:
   aiplex mdm export --target intune --os windows --access-point eng --base-url https://ai.example.com --clients antigravity-web --allowed-workspace-domains corp.example.com --out-dir ./mdm-intune
 
 Flags:
-      --access-point string                            AIPlex access point ID (default "default")
+      --access-point string                            AIPlex access point ID (default: the only access point the current context can see; otherwise required)
       --allowed-workspace-domains strings              Workspace domains permitted for hosted browser sign-in (Chrome/Edge AllowedDomainsForApps)
       --base-url string                                AIPlex public HTTPS URL (defaults to current CLI context)
       --block-unmanaged-antigravity-web[=true|false]   Disable guest/incognito profiles and restrict unmanaged antigravity.google browser access

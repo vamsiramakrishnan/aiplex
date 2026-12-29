@@ -47,23 +47,34 @@ Exit codes:
 ### `aiplex envoylite render`
 
 ```text
-Render EnvoyLite configuration artifacts
+Render EnvoyLite configuration artifacts.
+
+Flags you leave out come from the CLI's own configuration: --upstream from the
+API the CLI targets (--url, AIPLEX_URL or the current context; not in
+docker-compose mode, which runs its own API container), and --access-point from
+the current context (aiplex config set-context --access-point) or a running
+aiplex dev. --egress renders the egress bridge with the bridge on loopback next
+to Envoy and callers' tokens in the x-aiplex-caller-token header. Explicit flags
+always win. There is no tenant setting: the API takes the tenant from each
+caller's verified token.
 
 Usage:
   aiplex envoylite render [flags]
 
 Examples:
+  aiplex envoylite render --egress --out-dir ./egress
   aiplex envoylite render --mode standalone --upstream http://aiplex-api:8081 --out-dir ./envoy
   aiplex envoylite render --mode docker-compose --upstream http://aiplex-api:8081 --iap --iap-audience /projects/123/global/backendServices/456
   aiplex envoylite render --mode standalone --egress-proxy-ext-proc-upstream https://egress-extproc.internal:9443 --out-dir ./envoy-egress
 
 Flags:
-      --access-point string                            Optional access point ID for route annotations
+      --access-point string                            Access point ID (default: the current context's saved access point, or a running aiplex dev's)
       --admin-port int                                 Envoy loopback admin port (default 9901)
       --allow-egress-callout[=true|false]              Expose /api/v1/egress/ alongside access points when --require-access-point is set (standalone and docker-compose modes)
       --authz-mode string                              ext_authz target: aiplex-authz, aiplex-api, or none (default "aiplex-authz")
       --authz-upstream string                          Upstream ext_authz origin (defaults to API upstream for aiplex-api, localhost:9191 for Rust)
       --browser-origins strings                        Exact canonical browser origins permitted for CORS and OPTIONS preflight (HTTPS, or loopback HTTP)
+      --egress[=true|false]                            Render the egress bridge preset with defaults (standalone: bridge at http://127.0.0.1:9443)
       --egress-proxy-downstream-mtls[=true|false]      Require client certificates on the standalone egress listener (mount tls.crt, tls.key and ca.crt under /etc/envoy/mtls)
       --egress-proxy-exempt-auth-hosts strings         Auth/token DNS hostnames bypassing ext_proc payload inspection in forward-proxy egress mode
       --egress-proxy-ext-authz-upstream string         Trusted gRPC identity service receiving the Authorization header for explicitly governed Business AI Code hosts (HTTPS or loopback)
@@ -88,7 +99,7 @@ Flags:
       --otlp-endpoint string                           OTLP gRPC collector address (default "http://otel-collector:4317")
       --out-dir string                                 Write rendered artifacts under this directory
       --require-access-point[=true|false]              Expose only access-point paths and exact health probes; also requires API-side enforcement
-      --upstream string                                Upstream aiplex-api origin (defaults to localhost:8080, or aiplex-api:8080 in Compose)
+      --upstream string                                Upstream aiplex-api origin (default: the API the CLI targets, else localhost:8080; aiplex-api:8080 in Compose)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

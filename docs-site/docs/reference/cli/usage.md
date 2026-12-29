@@ -40,6 +40,7 @@ Available Commands:
   discounts      Manage enterprise contract discounts on model spend (admins)
   licensed-seats Manage licensed seat roster entries for export attribution (admins)
   config         Show the deployment's usage settings
+  reconcile      Compare the usage ledger with the Cloud Billing export in BigQuery, per day
 
 Flags:
   -h, --help[=true|false]   help for usage
@@ -410,6 +411,7 @@ Available Commands:
   delete      Delete a price (uses the current revision unless --revision is given)
   catalog     Look up list prices in the bundled catalogues and import the ones you choose
   backfill    Price records that were written before a price existed (admin)
+  sync        Sync model prices from a Google Cloud billing account (Cloud Billing Pricing API)
 
 Flags:
   -h, --help[=true|false]   help for prices
@@ -829,6 +831,66 @@ Flags:
       --since string           Start of window: duration like 24h, 7d, or an RFC3339 time
       --until string           End of window (exclusive): duration ago like 1h, or an RFC3339 time
   -y, --yes[=true|false]       Do not ask for confirmation (required when there is no terminal)
+
+Global Flags:
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex usage prices sync`
+
+```text
+Reads the prices your Google Cloud billing account pays (contract prices where
+the account has them, list prices otherwise) for every SKU of one service
+(Vertex AI by default), and turns them into model-price resources.
+
+Which SKU is which model and meter comes only from the mapping file, which you
+review and keep in your own repository. Only entries with status: accepted are
+applied. --draft-with asks a model, through one of your access points, to
+propose entries for SKUs the file does not name yet; only the SKU id, its text,
+its unit and the service id are sent. Drafts are written to the file as
+status: proposed and are never applied until a person changes them to
+accepted (or names them with --accept).
+
+Before anything is written every accepted entry is checked: the SKU text must
+still match what was reviewed, the unit must be tokens, the price must have one
+tier, a meter must come from one SKU, and a model is priced only when both
+input_tokens and output_tokens are. Rates are converted exactly. Anything that
+fails stays unpriced and is listed. Without --apply nothing is written to
+AIPlex. Uses Application Default Credentials for Google.
+
+Usage:
+  aiplex usage prices sync --billing-account <id> --mapping <file> [flags]
+
+Examples:
+  aiplex usage prices sync --billing-account 012345-6789AB-CDEF01 --mapping prices-mapping.yaml
+  aiplex usage prices sync --billing-account 012345-6789AB-CDEF01 --mapping prices-mapping.yaml --draft-with team/<model>
+  aiplex usage prices sync --billing-account 012345-6789AB-CDEF01 --mapping prices-mapping.yaml --accept 1A2B-3C4D-5E6F --apply
+
+Flags:
+      --accept stringArray       Mark the proposed entry of this SKU id accepted, in the file and for this run (repeatable)
+      --apply[=true|false]       Write the planned prices to AIPlex (default: show the plan only)
+      --billing-account string   Google Cloud billing account id (XXXXXX-XXXXXX-XXXXXX)
+      --draft-with string        Draft entries for unmapped SKUs with <access-point>/<model>; drafts are written as status: proposed
+  -h, --help[=true|false]        help for sync
+      --mapping string           Mapping file (created when missing) (default "prices-mapping.yaml")
+      --quota-project string     Google project to bill the API calls to (x-goog-user-project); defaults to the credentials' quota project
+      --replace[=true|false]     Replace an existing price with the same id that did not come from this sync
+      --service string           Google billing service id whose SKUs are read (default: Vertex AI) (default "C7E2-9256-1C43")
+  -y, --yes[=true|false]         Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -1307,6 +1369,70 @@ Examples:
 
 Flags:
   -h, --help[=true|false]   help for config
+
+Global Flags:
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex usage reconcile`
+
+```text
+Compare AIPlex's cost with Google Cloud Billing, per UTC day, access point and
+surface. The billing side is the Cloud Billing export (standard or detailed) in
+BigQuery, grouped by the labels aiplex_access_point and aiplex_surface that
+AIPlex stamps on Vertex AI pay-as-you-go requests. The AIPlex side is the usage
+summary of managed model records (plane llmplex, provider --provider) grouped
+by access point and surface in day buckets.
+
+The export is read with BigQuery jobs.query using Application Default
+Credentials (gcloud auth application-default login). The window and every
+other value are query parameters; the table name is checked strictly.
+
+Each row shows the billed amount (gross cost, or cost plus credits with
+--compare net), AIPlex's settled plus estimated cost, how many AIPlex records
+have unknown cost (never counted as zero), the difference and a status:
+ok, outside_tolerance, unverified (AIPlex has unknown-cost records there),
+currency_mismatch (amounts are never converted) or incomplete. The export lags
+24 to 48 hours, so today and yesterday (UTC) are incomplete and never fail the
+run. Export cost of the service without AIPlex labels is shown as unattributed
+and not compared.
+
+The command exits 1 when any complete row is not ok, so it can run from cron or
+CI. It also fails when the ledger summary was truncated or reports lost writes.
+
+Usage:
+  aiplex usage reconcile [flags]
+
+Examples:
+  aiplex usage reconcile --bigquery-table my-billing-project.billing_export.gcp_billing_export_v1_0123AB_4567CD_89EF01 --since 72h
+  aiplex usage reconcile --bigquery-table my-billing-project.billing_export.gcp_billing_export_v1_0123AB_4567CD_89EF01 --since 7d --tolerance 2% --compare net -o json
+
+Flags:
+      --bigquery-endpoint string   Replace the BigQuery REST endpoint (https, or http on a loopback host for tests)
+      --bigquery-table string      Cloud Billing export table: project.dataset.table
+      --compare string             Billed amount to compare: gross (cost before credits) or net (cost plus credits) (default "gross")
+  -h, --help[=true|false]          help for reconcile
+      --job-project string         Project that runs the query job (default: the table's project)
+      --maximum-bytes-billed int   Refuse the query if it would bill more bytes than this (0: no limit)
+      --provider string            Ledger provider of the compared records (default "google")
+      --service string             Cloud Billing service description whose unlabelled rows are reported as unattributed (default "Vertex AI")
+      --since string               Start of window: duration like 72h, 7d, or an RFC3339 time (default "72h")
+      --tolerance string           Allowed difference: a percentage of the billed amount (2%) or an amount in the row's currency (0.50) (default "2%")
+      --until string               End of window (exclusive): duration ago like 24h, or an RFC3339 time (default: now)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

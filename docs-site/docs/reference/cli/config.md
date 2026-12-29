@@ -139,11 +139,12 @@ Examples:
   aiplex config set-context gcp --url https://aiplex.example.com --project my-project --region us-central1
 
 Flags:
-      --domain string       Custom domain
-  -h, --help[=true|false]   help for set-context
-      --project string      GCP project ID
-      --region string       GCP region
-      --url string          API base URL (required for a new context, HTTPS or loopback HTTP)
+      --access-point string   Default access point ID for commands that need one (envoylite render); "" clears it
+      --domain string         Custom domain
+  -h, --help[=true|false]     help for set-context
+      --project string        GCP project ID
+      --region string         GCP region
+      --url string            API base URL (required for a new context, HTTPS or loopback HTTP)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
