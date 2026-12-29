@@ -7,9 +7,42 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/api"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
+
+// The billing fixtures are the server's own types (internal/api), encoded as
+// the server encodes them, so the tools are tested against the real wire.
+func billingFixtures(t *testing.T) (config, plan string) {
+	t.Helper()
+	enc := func(v any) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	price := func(id string) usageledger.Price {
+		return usageledger.Price{ID: id, ModelID: id, Provider: "google", Currency: "USD", Scale: 9}
+	}
+	current := price("gcp-m3")
+	config = enc(api.BillingConfig{Configured: false, BillingAccount: "", ExportTable: "", Service: "svc", Identity: "workload",
+		Missing: []string{api.BillingAccountSetting, api.BillingExportTableSetting}})
+	plan = enc(api.BillingPricePlan{
+		PlanDigest: "sha256:plan", FetchedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		Prices: []api.BillingPlannedPrice{
+			{Model: "m1", Surface: "", PriceID: "gcp-m1", Status: api.BillingPriceNew, Proposed: price("gcp-m1"), SKUs: []string{"S1", "S2"}},
+			{Model: "m3", Surface: "", PriceID: "gcp-m3", Status: api.BillingPriceKeptManual, Detail: "a price with this id was set by hand; plan with replace to overwrite it", Current: &current, Proposed: price("gcp-m3"), SKUs: []string{"S3"}},
+		},
+		Unpriced: []api.BillingUnpriced{{Model: "m2", Status: "incomplete", Reason: "output_tokens not mapped"}},
+		Skipped:  []api.BillingSkipped{{SKU: "S9", Status: "proposed", Reason: "proposed, not accepted"}},
+		Warnings: []string{},
+	})
+	return config, plan
+}
 
 type adminFake struct {
 	billingStatus  int    // 0 serves the fixtures
@@ -18,6 +51,7 @@ type adminFake struct {
 	planQuery      string
 	priceBody      string
 	reconcileBody  string
+	config         string // replaces the billing config fixture
 	methods        map[string]string
 }
 
@@ -29,11 +63,11 @@ func (f *adminFake) server(t *testing.T) *Server {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
 	}
-	refuse := func(w http.ResponseWriter, status int, code, msg string) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(`{"error":{"code":"` + code + `","message":"` + msg + `"}}`))
+	// The API's flat error envelope: {"code", "message"}.
+	refuse := func(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+		api.Error(w, r, status, code, msg)
 	}
+	config, plan := billingFixtures(t)
 	billing := func(path, fixture string, capture *string) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			f.methods[path] = r.Method
@@ -42,7 +76,7 @@ func (f *adminFake) server(t *testing.T) *Server {
 				*capture = string(raw)
 			}
 			if f.billingStatus != 0 {
-				refuse(w, f.billingStatus, f.billingCode, "refused: needs bigquery.jobs.create on project p")
+				refuse(w, r, f.billingStatus, f.billingCode, "refused: needs bigquery.jobs.create on project p")
 				return
 			}
 			write(w, fixture)
@@ -51,7 +85,7 @@ func (f *adminFake) server(t *testing.T) *Server {
 	mux.HandleFunc("/api/v1/setup/checks", func(w http.ResponseWriter, r *http.Request) {
 		f.methods["/api/v1/setup/checks"] = r.Method
 		if f.setupForbidden {
-			refuse(w, http.StatusForbidden, "FORBIDDEN", "admin role required")
+			refuse(w, r, http.StatusForbidden, "FORBIDDEN", "admin role required")
 			return
 		}
 		write(w, `{"tenant_id":"acme","checks":[{"code":"MODEL_UNPRICED","severity":"warning","subject":"m1","message":"no price for m1 `+secret+`","fix":"aiplex usage prices set m1"},{"code":"ROLE_BINDING_EMPTY","severity":"error","message":"binding matches nobody","fix":"aiplex iam bindings get x"}],"errors":1,"warnings":1}`)
@@ -61,8 +95,11 @@ func (f *adminFake) server(t *testing.T) *Server {
 		f.planQuery = r.URL.RawQuery
 		write(w, `{"tenant_id":"acme","policy":{"id":"p"},"bindings":[{"id":"b1"}],"generated":3,"kept":1,"dropped":["old"],"price_books":["pb1"],"unpriced":[{"resource":"s1","model":"m2","reason":"no saved price"}],"validation":{"valid":true,"validator":"quotaplex","reference":{"id":"p","revision":4,"digest":"sha256:aa"}},"warnings":["w1"]}`)
 	})
-	billing("/api/v1/billing/config", `{"configured":false,"billing_account":"","export_table":"","service":"svc","identity":"workload","missing":["AIPLEX_BILLING_ACCOUNT","AIPLEX_BILLING_EXPORT_TABLE"]}`, nil)
-	billing("/api/v1/billing/prices/plan", `{"plan_digest":"sha256:plan","fetched_at":"2026-12-01T00:00:00Z","prices":[{"model":"m1","status":"new","current":null,"proposed":{"id":"m1"},"skus":["S1","S2"]},{"model":"m3","status":"kept_manual","current":{"id":"m3"},"proposed":{"id":"m3"},"skus":["S3"]}],"unpriced":[{"model":"m2","reason":"output_tokens not mapped"}],"skipped":[{"sku":"S9","reason":"proposed"}],"warnings":[]}`, &f.priceBody)
+	if f.config != "" {
+		config = f.config
+	}
+	billing("/api/v1/billing/config", config, nil)
+	billing("/api/v1/billing/prices/plan", plan, &f.priceBody)
 	billing("/api/v1/billing/reconcile", `{"table":"p.d.t","job_project":"p","service":"Vertex AI","provider":"google","since":"2026-11-28T00:00:00Z","until":"2026-12-01T00:00:00Z","compare":"gross","tolerance":"2%","incomplete_from":"2026-11-30","rows":[{"day":"2026-11-28","access_point":"ide","surface":"s1","currency":"USD","billed":"1.00","aiplex_cost":"0.90","aiplex_unknown_cost_records":2,"difference":"0.10","status":"unverified"},{"day":"2026-11-30","currency":"USD","status":"ok","incomplete":true}],"totals":[{"currency":"USD","billed":"1.00","aiplex_cost":"0.90","includes_unknown":true}],"aiplex_unknown_cost_records":2,"failures":1,"ok":false,"notes":[],"ledger_records_scanned":12}`, &f.reconcileBody)
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
@@ -182,6 +219,26 @@ func TestBillingConfigToolNamesMissingSettings(t *testing.T) {
 	if !strings.Contains(out["next"].(string), "No key") {
 		t.Fatalf("next must say no key is configured: %v", out["next"])
 	}
+	if out["price_sync_available"] != false || out["reconcile_available"] != false {
+		t.Fatalf("availability = %+v", out)
+	}
+}
+
+func TestBillingConfigToolReportsEachRouteOnItsOwnSetting(t *testing.T) {
+	f := &adminFake{config: `{"configured":false,"billing_account":"012345-6789AB-CDEF01","export_table":"","service":"svc","identity":"workload","missing":["AIPLEX_BILLING_EXPORT_TABLE"]}`}
+	out, _, isErr := callTool(t, f.server(t), "billing_config", `{}`)
+	if isErr {
+		t.Fatalf("billing_config failed: %+v", out)
+	}
+	if out["price_sync_available"] != true || out["reconcile_available"] != false {
+		t.Fatalf("availability = %+v", out)
+	}
+	if sum := out["summary"].(string); !strings.Contains(sum, "Price sync is configured") || !strings.Contains(sum, "missing AIPLEX_BILLING_EXPORT_TABLE") {
+		t.Fatalf("summary = %v", sum)
+	}
+	if !strings.Contains(out["next"].(string), "price_sync_plan") {
+		t.Fatalf("next = %v", out["next"])
+	}
 }
 
 func TestPriceSyncPlanToolWritesNothingAndPointsToApply(t *testing.T) {
@@ -205,10 +262,23 @@ func TestPriceSyncPlanToolWritesNothingAndPointsToApply(t *testing.T) {
 	if len(by) != 2 || by["new"] == nil || by["kept_manual"] == nil {
 		t.Fatalf("by_status = %+v", by)
 	}
-	if !strings.Contains(sum["next"].(string), "Sync from Google Cloud") || !strings.Contains(sum["next"].(string), "--apply") {
+	if sum["replace"] != true || sum["fetched_at"] != "2026-12-01T00:00:00Z" {
+		t.Fatalf("summary = %+v", sum)
+	}
+	if apl := sum["applicable_models"].([]any); len(apl) != 1 || apl[0] != "m1" {
+		t.Fatalf("applicable_models = %+v", apl)
+	}
+	if kept := sum["kept_manual"].([]any); len(kept) != 1 || !strings.Contains(kept[0].(string), "m3: a price with this id was set by hand") {
+		t.Fatalf("kept_manual = %+v", kept)
+	}
+	if !strings.Contains(sum["next"].(string), "Sync from Google Cloud") || !strings.Contains(sum["next"].(string), "--apply") || !strings.Contains(sum["next"].(string), "same replace") {
 		t.Fatalf("next = %v", sum["next"])
 	}
-	if _, _, isErr := callTool(t, s, "price_sync_plan", `{}`); isErr || f.priceBody != `{}` {
+	planOut := out["plan"].(map[string]any)
+	if first := planOut["prices"].([]any)[0].(map[string]any); first["price_id"] != "gcp-m1" || first["surface"] != "" {
+		t.Fatalf("plan row = %+v", first)
+	}
+	if _, _, isErr := callTool(t, s, "price_sync_plan", `{}`); isErr || f.priceBody != `{"replace":false}` {
 		t.Fatalf("default body = %q", f.priceBody)
 	}
 }
@@ -216,7 +286,7 @@ func TestPriceSyncPlanToolWritesNothingAndPointsToApply(t *testing.T) {
 func TestBillingReconcileToolSendsWindowAndFlagsLowerBounds(t *testing.T) {
 	f := &adminFake{}
 	s := f.server(t)
-	out, _, isErr := callTool(t, s, "billing_reconcile", `{"since":"7d","tolerance":"1%","compare":"net"}`)
+	out, _, isErr := callTool(t, s, "billing_reconcile", `{"since":"7d","until":"24h","tolerance":"1%","compare":"net"}`)
 	if isErr {
 		t.Fatalf("billing_reconcile failed: %+v", out)
 	}
@@ -224,7 +294,7 @@ func TestBillingReconcileToolSendsWindowAndFlagsLowerBounds(t *testing.T) {
 	if err := json.Unmarshal([]byte(f.reconcileBody), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["since"] != "7d" || body["tolerance"] != "1%" || body["compare"] != "net" {
+	if body["since"] != "7d" || body["until"] != "24h" || body["tolerance"] != "1%" || body["compare"] != "net" {
 		t.Fatalf("body = %+v", body)
 	}
 	sum := out["summary"].(map[string]any)
@@ -249,7 +319,11 @@ func TestBillingToolsExplainRefusals(t *testing.T) {
 		tool      string
 		wantParts []string
 	}{
-		{http.StatusServiceUnavailable, "BILLING_NOT_CONFIGURED", "price_sync_plan", []string{"not configured", "billing_config", "no key"}},
+		{http.StatusServiceUnavailable, "BILLING_NOT_CONFIGURED", "price_sync_plan", []string{"not configured", "billing_config", "No key", "price_sync_plan needs AIPLEX_BILLING_ACCOUNT"}},
+		{http.StatusServiceUnavailable, "PRICE_MAPPING_UNAVAILABLE", "price_sync_plan", []string{"price mapping cannot be read", "nothing was written"}},
+		{http.StatusServiceUnavailable, "USAGE_LEDGER_UNAVAILABLE", "billing_reconcile", []string{"usage ledger cannot be read"}},
+		{http.StatusUnprocessableEntity, "USAGE_SUMMARY_TRUNCATED", "billing_reconcile", []string{"shorter window", "since and until"}},
+		{http.StatusBadRequest, "BAD_REQUEST", "billing_reconcile", []string{"refused the arguments of billing_reconcile"}},
 		{http.StatusForbidden, "BILLING_PERMISSION_DENIED", "billing_reconcile", []string{"Google refused", "bigquery.jobs.create", "billing_reconcile again"}},
 		{http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "billing_reconcile", []string{"could not be reached", "nothing was written"}},
 		{http.StatusForbidden, "FORBIDDEN", "billing_config", []string{"admin role", "whoami"}},

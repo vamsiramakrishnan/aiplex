@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
@@ -17,10 +18,18 @@ import (
 // writes. Applying a price plan, writing the quota file and fixing setup
 // findings stay with an administrator in the CLI or the Console.
 
+// Refusal codes of the /api/v1/billing routes (internal/api/billing*.go).
 const (
 	codeBillingNotConfigured    = "BILLING_NOT_CONFIGURED"
 	codeBillingPermissionDenied = "BILLING_PERMISSION_DENIED"
 	codeUpstreamUnavailable     = "UPSTREAM_UNAVAILABLE"
+	codePriceMappingUnavailable = "PRICE_MAPPING_UNAVAILABLE"
+	codeResourcesUnavailable    = "RESOURCES_UNAVAILABLE"
+	codeUsageLedgerUnavailable  = "USAGE_LEDGER_UNAVAILABLE"
+	codeUsageSummaryTruncated   = "USAGE_SUMMARY_TRUNCATED"
+	codeBadRequest              = "BAD_REQUEST"
+	billingAccountSetting       = "AIPLEX_BILLING_ACCOUNT"
+	billingExportTableSetting   = "AIPLEX_BILLING_EXPORT_TABLE"
 	maxQuotaPlanConcurrency     = 100000
 	maxReconcileArgLen          = 64
 )
@@ -50,7 +59,7 @@ var adminTools = []tool{
 		name:  "billing_config",
 		title: "Show billing configuration (admin)",
 		description: "Show whether the server is configured to read Google Cloud billing (admin role): billing account, Cloud Billing export table, billing service, the Google identity the server uses (workload, adc or unavailable) and the settings that are missing. " +
-			"Settings live in the server configuration; no key is part of it.",
+			"Price sync needs only AIPLEX_BILLING_ACCOUNT and reconciliation only AIPLEX_BILLING_EXPORT_TABLE; configured is true only when both are set. Settings live in the server configuration; no key is part of it.",
 		schema: objectSchema(nil, map[string]any{}),
 		run:    runBillingConfig,
 	},
@@ -71,6 +80,7 @@ var adminTools = []tool{
 			"AIPlex records with unknown cost are counted, never added as zero; a total that includes them is a lower bound. Days the export has not finished (24 to 48 hours) are incomplete and never fail. Same report as `aiplex usage reconcile -o json`.",
 		schema: objectSchema(nil, map[string]any{
 			"since":     str("Start of the window: a duration such as 72h or 7d, or an RFC 3339 time (server default 72h)."),
+			"until":     str("End of the window (exclusive): a duration ago such as 24h, or an RFC 3339 time (server default now). The window is at most 93 days."),
 			"tolerance": str("Allowed difference: a percentage of the billed amount (2%) or an amount in the row's currency (0.50). Server default 2%."),
 			"compare":   strEnum("Billed amount compared: gross (cost before credits, default) or net (cost plus credits).", "gross", "net"),
 		}),
@@ -79,26 +89,51 @@ var adminTools = []tool{
 }
 
 // adminToolError turns the refusals of the admin routes into messages that say
-// what to do. Other errors are returned unchanged, so formatToolError can add
-// its sign-in and connectivity hints.
+// what to do. The API answers with a flat {"code", "message"} envelope, which
+// the SDK returns as an *aiplex.Error with Code and StatusCode. Other errors
+// are returned unchanged, so formatToolError can add its sign-in and
+// connectivity hints.
 func adminToolError(err error, what, cli string) error {
 	var apiErr *aiplex.Error
 	if !errors.As(err, &apiErr) {
 		return err
 	}
+	if msg, ok := billingRefusal(apiErr, what); ok {
+		return errors.New(msg)
+	}
 	switch {
-	case apiErr.Code == codeBillingNotConfigured:
-		return fmt.Errorf("billing is not configured on this server: %s\nHint: call billing_config to see the missing settings. An operator sets them in the server configuration (AIPLEX_BILLING_ACCOUNT, AIPLEX_BILLING_EXPORT_TABLE) and restarts the API; no key is needed, the server uses its own Google identity", apiErr.Message)
-	case apiErr.Code == codeBillingPermissionDenied:
-		return fmt.Errorf("Google refused the server's identity: %s\nHint: grant the server's Google identity the permission named above (on the billing account, or on the export dataset and job project), then call %s again", apiErr.Message, what)
-	case apiErr.Code == codeUpstreamUnavailable:
-		return fmt.Errorf("Google could not be reached, so nothing was computed: %s\nHint: try again later; nothing was written", apiErr.Message)
 	case apiErr.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("%s needs the admin role in your tenant: %s\nHint: call whoami to see your roles, then ask a tenant administrator to grant admin or to run `%s`", what, apiErr.Message, cli)
 	case apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusMethodNotAllowed:
 		return fmt.Errorf("this AIPlex API does not serve %s (it may be an earlier release): %s\nHint: upgrade the API, or run `%s`", what, apiErr.Message, cli)
 	}
 	return err
+}
+
+// billingRefusal words the refusals specific to the billing routes. Nothing
+// was written in any of them.
+func billingRefusal(apiErr *aiplex.Error, what string) (string, bool) {
+	switch apiErr.Code {
+	case codeBillingNotConfigured:
+		return fmt.Sprintf("billing is not configured on this server for %s: %s\nHint: call billing_config to see the missing settings and the server's Google identity. price_sync_plan needs %s and billing_reconcile needs %s; an operator sets them in the server configuration on every replica and restarts the API. No key is needed: the server uses its own Google identity", what, apiErr.Message, billingAccountSetting, billingExportTableSetting), true
+	case codeBillingPermissionDenied:
+		return fmt.Sprintf("Google refused the server's identity: %s\nHint: grant the server's Google identity the permission named above (on the billing account, or on the export dataset and job project), then call %s again", apiErr.Message, what), true
+	case codeUpstreamUnavailable:
+		return fmt.Sprintf("Google could not be reached, so nothing was computed: %s\nHint: try again later; nothing was written", apiErr.Message), true
+	case codePriceMappingUnavailable:
+		return fmt.Sprintf("the saved price mapping cannot be read, so no plan was computed: %s\nHint: an administrator replaces it in the Console (Usage, Prices, Sync from Google Cloud, SKU mapping) or with PUT /api/v1/billing/price-mapping; nothing was written", apiErr.Message), true
+	case codeResourcesUnavailable:
+		return fmt.Sprintf("the API could not read its saved configuration, so nothing was computed: %s\nHint: check that the API reaches its store (aiplex health), then call %s again", apiErr.Message, what), true
+	case codeUsageLedgerUnavailable:
+		return fmt.Sprintf("the usage ledger cannot be read, so nothing was compared: %s\nHint: the ledger must be enabled and reachable on the API; see docs/usage-ledger.md", apiErr.Message), true
+	case codeUsageSummaryTruncated:
+		return fmt.Sprintf("the window has more usage than one summary holds, so AIPlex totals would be low and nothing was compared: %s\nHint: call %s again with a shorter window (since and until)", apiErr.Message, what), true
+	case codeBadRequest:
+		if apiErr.StatusCode == http.StatusBadRequest {
+			return fmt.Sprintf("the API refused the arguments of %s: %s", what, apiErr.Message), true
+		}
+	}
+	return "", false
 }
 
 type setupChecksResult struct {
@@ -186,9 +221,13 @@ func summarizeQuotaPlan(plan *aiplex.QuotaDeploymentPlan) quotaPlanSummary {
 }
 
 type billingConfigResult struct {
-	Summary string                      `json:"summary"`
-	Next    string                      `json:"next"`
-	Config  *aiplex.BillingConfigStatus `json:"config"`
+	Summary string                `json:"summary"`
+	Next    string                `json:"next"`
+	Config  *aiplex.BillingConfig `json:"config"`
+	// PriceSync and Reconcile say whether each route has the setting it
+	// needs: price sync the billing account, reconciliation the export table.
+	PriceSync bool `json:"price_sync_available"`
+	Reconcile bool `json:"reconcile_available"`
 }
 
 func runBillingConfig(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
@@ -196,20 +235,30 @@ func runBillingConfig(ctx context.Context, s *Server, args json.RawMessage) (any
 	if err := decodeArgs(args, &empty); err != nil {
 		return nil, err
 	}
-	cfg, err := s.Client.FetchBillingConfig(ctx)
+	cfg, err := s.Client.GetBillingConfig(ctx)
 	if err != nil {
 		return nil, adminToolError(err, "billing_config", "aiplex usage reconcile --bigquery-table <project.dataset.table>")
 	}
-	out := billingConfigResult{Config: cfg}
+	if cfg.Missing == nil {
+		cfg.Missing = []string{}
+	}
+	out := billingConfigResult{Config: cfg, PriceSync: cfg.BillingAccount != "", Reconcile: cfg.ExportTable != ""}
+	const settingsHint = "An operator sets the missing settings in the server configuration on every replica (AIPLEX_BILLING_ACCOUNT for price sync, AIPLEX_BILLING_EXPORT_TABLE for reconciliation; optional AIPLEX_BILLING_SERVICE, AIPLEX_BILLING_JOB_PROJECT) and restarts the API. No key is configured: the server uses its own Google identity."
 	switch {
-	case !cfg.Configured:
-		out.Summary = "Billing is not configured. Missing: " + listOrUnknown(cfg.Missing) + "."
-		out.Next = "An operator sets the missing settings in the server configuration (AIPLEX_BILLING_ACCOUNT, AIPLEX_BILLING_EXPORT_TABLE; optional AIPLEX_BILLING_SERVICE, AIPLEX_BILLING_JOB_PROJECT) and restarts the API. No key is configured: the server uses its own Google identity."
+	case !out.PriceSync && !out.Reconcile:
+		out.Summary = "Billing is not configured: neither price sync nor reconciliation can run. Missing: " + listOrUnknown(cfg.Missing) + "."
+		out.Next = settingsHint
 	case cfg.Identity == "unavailable" || cfg.Identity == "":
 		out.Summary = "Billing settings are present, but the server has no usable Google identity, so price_sync_plan and billing_reconcile will fail."
 		out.Next = "Give the API workload a Google identity (workload identity, or Application Default Credentials) with read access to the billing account and the export table."
+	case !out.Reconcile:
+		out.Summary = fmt.Sprintf("Price sync is configured (account %s, service %s, identity %s). Reconciliation is not: missing %s.", cfg.BillingAccount, orDash(cfg.Service), cfg.Identity, listOrUnknown(cfg.Missing))
+		out.Next = "Call price_sync_plan to see what a price sync would write. " + settingsHint
+	case !out.PriceSync:
+		out.Summary = fmt.Sprintf("Reconciliation is configured (export table %s, identity %s). Price sync is not: missing %s.", cfg.ExportTable, cfg.Identity, listOrUnknown(cfg.Missing))
+		out.Next = "Call billing_reconcile to compare the ledger with the export. " + settingsHint
 	default:
-		out.Summary = fmt.Sprintf("Billing is configured: account %s, export table %s, service %s, identity %s.", orDash(cfg.BillingAccount), orDash(cfg.ExportTable), orDash(cfg.Service), cfg.Identity)
+		out.Summary = fmt.Sprintf("Billing is configured: account %s, export table %s, service %s, identity %s.", cfg.BillingAccount, cfg.ExportTable, orDash(cfg.Service), cfg.Identity)
 		out.Next = "Call price_sync_plan to see what a price sync would write, or billing_reconcile to compare the ledger with the export. Neither writes anything."
 	}
 	return out, nil
@@ -217,9 +266,12 @@ func runBillingConfig(ctx context.Context, s *Server, args json.RawMessage) (any
 
 type pricePlanSummary struct {
 	PlanDigest string         `json:"plan_digest"`
+	Replace    bool           `json:"replace"`
 	FetchedAt  string         `json:"fetched_at"`
 	Written    bool           `json:"written"`
 	ByStatus   map[string]int `json:"by_status"`
+	Applicable []string       `json:"applicable_models"`
+	KeptManual []string       `json:"kept_manual"`
 	Unpriced   int            `json:"unpriced_models"`
 	Skipped    int            `json:"skipped_skus"`
 	Warnings   int            `json:"warnings"`
@@ -238,17 +290,42 @@ func runPriceSyncPlan(ctx context.Context, s *Server, args json.RawMessage) (any
 	if err != nil {
 		return nil, adminToolError(err, "price_sync_plan", "aiplex usage prices sync --billing-account <id> --mapping <file>")
 	}
-	by := map[string]int{}
-	for _, p := range plan.Prices {
-		by[p.Status]++
+	if !strings.HasPrefix(plan.PlanDigest, "sha256:") {
+		return nil, errors.New("the API answered a price plan without a plan_digest, so it cannot be reviewed or applied; nothing was written")
 	}
+	return map[string]any{"summary": summarizePricePlan(plan, a.Replace), "plan": plan}, nil
+}
+
+func summarizePricePlan(plan *aiplex.BillingPricePlan, replace bool) pricePlanSummary {
 	sum := pricePlanSummary{
-		PlanDigest: plan.PlanDigest, FetchedAt: plan.FetchedAt, Written: false, ByStatus: by,
+		PlanDigest: plan.PlanDigest, Replace: replace, Written: false, ByStatus: map[string]int{},
+		Applicable: []string{}, KeptManual: []string{},
 		Unpriced: len(plan.Unpriced), Skipped: len(plan.Skipped), Warnings: len(plan.Warnings),
 		Note: "This plan wrote nothing. Unpriced models keep an unknown cost, never zero; skipped SKUs had no accepted mapping entry or failed a check. " + unknownCostNote,
-		Next: "An administrator reviews the plan and applies it: in the Console with Sync from Google Cloud, or with `aiplex usage prices sync --billing-account <id> --mapping <file>` and then `--apply`. Applying is refused if the plan changed since it was reviewed (plan_digest).",
+		Next: "An administrator reviews the plan and applies it: in the Console (Usage, Prices, Sync from Google Cloud), or with the SDK's ApplyBillingPrices (POST /api/v1/billing/prices/apply with plan_digest, the selected models and the same replace). Applying is refused (PRICE_PLAN_STALE) if the account's prices, the mapping or the saved prices changed since the plan. " +
+			"Without the server's billing settings, `aiplex usage prices sync --billing-account <id> --mapping <file>` and then `--apply` does the same with local Google credentials.",
 	}
-	return map[string]any{"summary": sum, "plan": plan}, nil
+	if !plan.FetchedAt.IsZero() {
+		sum.FetchedAt = plan.FetchedAt.UTC().Format(time.RFC3339)
+	}
+	seen := map[string]bool{}
+	for _, p := range plan.Prices {
+		sum.ByStatus[p.Status]++
+		switch p.Status {
+		case "new", "changed":
+			if !seen[p.Model] {
+				seen[p.Model] = true
+				sum.Applicable = append(sum.Applicable, p.Model)
+			}
+		case "kept_manual":
+			entry := p.Model
+			if p.Detail != "" {
+				entry += ": " + p.Detail
+			}
+			sum.KeptManual = append(sum.KeptManual, entry)
+		}
+	}
+	return sum
 }
 
 type reconcileSummary struct {
@@ -265,24 +342,28 @@ type reconcileSummary struct {
 
 func runBillingReconcile(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
 	var a aiplex.BillingReconcileRequest
-	if err := decodeArgsNamed(args, map[string]*string{"since": &a.Since, "tolerance": &a.Tolerance, "compare": &a.Compare}); err != nil {
+	if err := decodeArgsNamed(args, map[string]*string{"since": &a.Since, "until": &a.Until, "tolerance": &a.Tolerance, "compare": &a.Compare}); err != nil {
 		return nil, err
 	}
-	a.Since, a.Tolerance, a.Compare = strings.TrimSpace(a.Since), strings.TrimSpace(a.Tolerance), strings.TrimSpace(a.Compare)
+	a.Since, a.Until = strings.TrimSpace(a.Since), strings.TrimSpace(a.Until)
+	a.Tolerance, a.Compare = strings.TrimSpace(a.Tolerance), strings.TrimSpace(a.Compare)
 	if a.Compare != "" && a.Compare != "gross" && a.Compare != "net" {
 		return nil, fmt.Errorf("compare must be gross or net")
 	}
-	if len(a.Since) > maxReconcileArgLen || len(a.Tolerance) > maxReconcileArgLen {
-		return nil, fmt.Errorf("since and tolerance must be at most %d characters", maxReconcileArgLen)
+	if len(a.Since) > maxReconcileArgLen || len(a.Until) > maxReconcileArgLen || len(a.Tolerance) > maxReconcileArgLen {
+		return nil, fmt.Errorf("since, until and tolerance must be at most %d characters", maxReconcileArgLen)
 	}
-	rep, err := s.Client.ReconcileBillingExport(ctx, a)
+	rep, err := s.Client.ReconcileBilling(ctx, a)
 	if err != nil {
 		return nil, adminToolError(err, "billing_reconcile", "aiplex usage reconcile --bigquery-table <project.dataset.table>")
+	}
+	if rep.Report == nil {
+		return nil, errors.New("the API answered a reconciliation without a report, so nothing can be said about it")
 	}
 	return map[string]any{"summary": summarizeReconcile(rep), "report": rep}, nil
 }
 
-func summarizeReconcile(rep *aiplex.BillingReconcileResult) reconcileSummary {
+func summarizeReconcile(rep *aiplex.BillingReconcileReport) reconcileSummary {
 	sum := reconcileSummary{
 		OK: rep.OK, Failures: rep.Failures, Rows: len(rep.Rows), ByStatus: map[string]int{},
 		IncompleteFrom: rep.IncompleteFrom, AIPlexUnknownCostRecords: rep.AIPlexUnknownCostRecords,
