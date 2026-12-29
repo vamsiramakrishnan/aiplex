@@ -14,7 +14,7 @@ import (
 )
 
 // A long prompt is read a few times on its way through AIPlex, not dozens. Each
-// call used to allocate about 50 bytes per prompt byte: two validators copied the
+// call used to allocate about 51 bytes per prompt byte (62 with -race): two validators copied the
 // whole request into a json.Decoder, and the text profile check read it again just
 // before dispatch. This budget, for the whole test process (client, AIPlex and the
 // test upstream), keeps those copies from coming back.
@@ -64,8 +64,13 @@ func TestLongPromptIsNotCopiedOverAndOver(t *testing.T) {
 	}
 	runtime.ReadMemStats(&b)
 	perByte := float64(b.TotalAlloc-a.TotalAlloc) / float64(n*len(prompt))
-	t.Logf("prompt %d bytes: %.1f bytes allocated per prompt byte per call", len(prompt), perByte)
-	if perByte > 32 {
-		t.Fatalf("a call allocates %.1f bytes per prompt byte; the budget is 32", perByte)
+	// Measured: about 26 bytes, and 37 with -race; before, 51 and 62.
+	budget := 32.0
+	if raceDetector {
+		budget = 45
+	}
+	t.Logf("prompt %d bytes: %.1f bytes allocated per prompt byte per call (budget %.0f)", len(prompt), perByte, budget)
+	if perByte > budget {
+		t.Fatalf("a call allocates %.1f bytes per prompt byte; the budget is %.0f", perByte, budget)
 	}
 }
