@@ -8,6 +8,9 @@ import { parseUsageJSON, type Count, type ModelPrice } from './usage'
 // the server's own Google identity; the Console never holds a Google key.
 // Counters decode exactly (int64 values beyond the browser-safe range arrive as
 // decimal strings); amounts are exact decimal strings and are never added up here.
+// The server is internal/api/billing*.go. A refusal is the flat API envelope
+// {"code", "message"}; authenticatedRequest throws it as an HTTPError whose code
+// and status are the response's.
 const base = '/api/v1/billing'
 
 function billingRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -29,9 +32,14 @@ export const isPricePlanStale = (err: unknown) => errorCode(err) === PRICE_PLAN_
 export const isPriceMappingConflict = (err: unknown) => errorCode(err) === PRICE_MAPPING_CONFLICT
 export const isBillingNotConfigured = (err: unknown) => errorCode(err) === BILLING_NOT_CONFIGURED && errorStatusOf(err) === 503
 
+/** Setting names of GET /api/v1/billing/config `missing`. */
+export const BILLING_ACCOUNT_SETTING = 'AIPLEX_BILLING_ACCOUNT'
+export const BILLING_EXPORT_TABLE_SETTING = 'AIPLEX_BILLING_EXPORT_TABLE'
+
 /** Which Google identity the server uses for billing calls. */
 export type BillingIdentity = 'workload' | 'adc' | 'unavailable'
 export interface BillingConfig {
+  /** True only when both the billing account and the export table are set. Each route needs only its own setting. */
   configured: boolean
   billing_account: string
   /** The Cloud Billing export table (`project.dataset.table`), or '' when it is not set. */
@@ -42,10 +50,19 @@ export interface BillingConfig {
   missing: string[]
 }
 export const getBillingConfig = () => billingRequest<BillingConfig>('/config')
+/** What a billing screen needs: price sync the billing account, reconciliation the export table. */
+export type BillingNeed = 'prices' | 'reconcile'
+export const settingFor = (need: BillingNeed) => (need === 'prices' ? BILLING_ACCOUNT_SETTING : BILLING_EXPORT_TABLE_SETTING)
+/** Whether the server has the setting the screen's routes need. */
+export const canRun = (config: BillingConfig, need: BillingNeed) => (need === 'prices' ? !!config.billing_account : !!config.export_table)
 
 // ---- SKU mapping ------------------------------------------------------------
 
-/** proposed (drafted, never applied), accepted (applied) or a reviewed status such as ignored. */
+/**
+ * proposed (drafted, never applied), accepted (applied), ignored (a person marked the SKU as not a token price) or
+ * rejected (a reviewer turned the drafted entry down). Ignored and rejected entries are never priced, and the server
+ * does not draft entries for SKUs the mapping already names.
+ */
 export type MappingStatus = 'proposed' | 'accepted' | 'rejected' | 'ignored' | string
 export interface MappingEntry {
   sku_id: string
@@ -70,12 +87,14 @@ export const draftPriceMapping = (accessPoint: string, model: string) =>
   post<PriceMappingDraft>('/price-mapping/draft', { access_point: accessPoint, model })
 
 /**
- * The saved mapping with the drafted entries the admin accepted, each saved as accepted. Entries that were not
- * accepted are left out, so nothing drafted is saved without a per-entry accept. An accepted entry replaces a saved
- * entry for the same SKU.
+ * The saved mapping with the admin's decisions on drafted entries: accepted entries are saved as accepted, rejected
+ * ones as rejected, so the server never prices them and does not draft them again. Undecided entries are left out, so
+ * nothing drafted is saved without a per-entry decision. A decided entry replaces a saved entry for the same SKU.
  */
-export function mappingWithAccepted(saved: PriceMappingDocument | undefined, accepted: readonly MappingEntry[]): PriceMappingDocument {
-  const bySku = new Map(accepted.map((e) => [e.sku_id, { ...e, status: 'accepted' as const }]))
+export function mappingWithDecisions(saved: PriceMappingDocument | undefined, accepted: readonly MappingEntry[], rejected: readonly MappingEntry[] = []): PriceMappingDocument {
+  const bySku = new Map<string, MappingEntry>()
+  for (const e of rejected) bySku.set(e.sku_id, { ...e, status: 'rejected' })
+  for (const e of accepted) bySku.set(e.sku_id, { ...e, status: 'accepted' })
   const kept = (saved?.entries ?? []).filter((e) => !bySku.has(e.sku_id))
   return { version: saved?.version ?? 1, entries: [...kept, ...bySku.values()] }
 }
@@ -85,8 +104,13 @@ export function mappingWithAccepted(saved: PriceMappingDocument | undefined, acc
 export type PricePlanStatus = 'new' | 'changed' | 'unchanged' | 'kept_manual'
 export interface PricePlanRow {
   model: string
+  /** Always '' today: a synced price applies on every surface of the model. */
   surface: string
+  /** The model-price id the row writes, or keeps. */
+  price_id: string
   status: PricePlanStatus | string
+  /** Why a kept_manual row is kept. */
+  detail?: string
   current: ModelPrice | null
   proposed: ModelPrice
   skus: string[]
@@ -95,20 +119,29 @@ export interface PricePlan {
   plan_digest: string
   fetched_at: string
   prices: PricePlanRow[]
-  unpriced: { model: string; reason: string }[]
-  skipped: { sku: string; reason: string }[]
+  /** status is the mapping status that left the model unpriced (for example incomplete or conflict). */
+  unpriced: { model: string; status: string; reason: string }[]
+  /** status is the SKU's mapping status (for example unmapped, proposed, ignored, rejected or invalid). */
+  skipped: { sku: string; status: string; reason: string }[]
   warnings: string[]
 }
 export interface PriceApplyResult {
-  applied: { model: string; revision: Count }[]
-  unchanged: (string | { model: string })[]
-  refused: { model: string; reason: string }[]
+  applied: { model: string; price_id: string; revision: Count }[]
+  /** Model ids whose saved price already matched. */
+  unchanged: string[]
+  refused: { model: string; price_id?: string; reason: string }[]
 }
+/** A plan with the replace flag it was made with: apply must send the same flag. */
+export interface ReviewedPricePlan extends PricePlan { replace: boolean }
 /** Reads the Pricing API with the server's identity and applies the accepted mapping entries. Writes nothing. */
-export const planPrices = (replace = false) => post<PricePlan>('/prices/plan', replace ? { replace: true } : {})
-/** Writes only the listed models' prices; 409 PRICE_PLAN_STALE when plan_digest no longer matches. */
-export const applyPrices = (planDigest: string, models: readonly string[]) =>
-  post<PriceApplyResult>('/prices/apply', { plan_digest: planDigest, models: [...models] })
+export const planPrices = async (replace = false): Promise<ReviewedPricePlan> =>
+  ({ ...(await post<PricePlan>('/prices/plan', { replace })), replace })
+/**
+ * Writes only the listed models' prices. replace must be the flag the plan was made with: the server recomputes the
+ * plan with it and answers 409 PRICE_PLAN_STALE when the digest no longer matches.
+ */
+export const applyPrices = (planDigest: string, models: readonly string[], replace: boolean) =>
+  post<PriceApplyResult>('/prices/apply', { plan_digest: planDigest, models: [...models], replace })
 /** Only new and changed rows can be applied. */
 export const applicable = (row: PricePlanRow) => row.status === 'new' || row.status === 'changed'
 
@@ -150,6 +183,15 @@ export interface ReconcileTotal {
   unattributed: string
 }
 export interface ReconcileReport {
+  /** The export table, job project, unattributed service and ledger provider the server compared. */
+  table: string
+  job_project: string
+  service: string
+  provider: string
+  /** RFC 3339 times of the window [since, until). */
+  since: string
+  until: string
+  ledger_records_scanned: Count
   compare: Compare | string
   tolerance: string
   incomplete_from: string
@@ -161,7 +203,8 @@ export interface ReconcileReport {
   ok: boolean
   notes: string[]
 }
-export interface ReconcileRequest { since: string; tolerance: string; compare: Compare }
+/** since and until are durations ago (72h, 7d) or RFC 3339 times; until defaults to now. */
+export interface ReconcileRequest { since: string; until?: string; tolerance: string; compare: Compare }
 export const reconcileBilling = (req: ReconcileRequest) => post<ReconcileReport>('/reconcile', req)
 
 /** True when a counter decoded as a number or decimal string is above zero. */

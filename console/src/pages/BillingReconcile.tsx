@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import * as billing from '../api/billing'
 import { BillingConfigStatus } from '../components/PriceSync'
 import { ErrorPanel } from '../components/UsageError'
-import { Code, EmptyState, Field, FilterBar, Loading, Notice, Page, PageHeader, Section, StatusBadge, Table, Td, Th, inputClass, selectClass, type Tone } from '../components/ui'
+import { Code, EmptyState, Field, FilterBar, Loading, Notice, Page, PageHeader, Section, StatusBadge, Table, Td, Th, Time, inputClass, selectClass, type Tone } from '../components/ui'
 
 const SINCE = [
   { id: '24h', label: 'Last 24 hours' },
@@ -113,17 +113,14 @@ export default function BillingReconcile() {
   const [compare, setCompare] = useState<billing.Compare>('gross')
   const run = useMutation({ mutationFn: billing.reconcileBilling })
   const toleranceError = validTolerance(tolerance) ? undefined : 'Enter a percentage from 0% to 100%, such as 2%, or an amount, such as 0.50.'
-  const ready = config.data?.configured && !!config.data.export_table
+  const ready = !!config.data && billing.canRun(config.data, 'reconcile')
 
   return <Page>
     <PageHeader title="Billing reconciliation" description="Compare the cost AIPlex recorded with the Cloud Billing export, per day, access point and surface." />
     <Section title="Billing settings">
       {config.isPending ? <Loading label="Loading the billing settings…" />
         : config.isError ? <ErrorPanel error={config.error} what="the billing settings" onRetry={() => void config.refetch()} />
-        : <>
-          <BillingConfigStatus config={config.data} need="reconcile" />
-          {config.data.configured && !config.data.export_table && <Notice tone="warning" role="alert">The Cloud Billing export table is not set (AIPLEX_BILLING_EXPORT_TABLE), so there is nothing to compare with.</Notice>}
-        </>}
+        : <BillingConfigStatus config={config.data} need="reconcile" />}
     </Section>
     {ready && <Section title="Reconcile with billing" description="The server queries the export table with its own identity. Amounts are exact decimals from both sides.">
       <FilterBar label="Reconciliation settings" applyLabel={run.isPending ? 'Reconciling…' : 'Reconcile'} applyDisabledReason={toleranceError ? 'Correct the tolerance first.' : run.isPending ? 'A reconciliation is running.' : undefined}
@@ -140,7 +137,7 @@ export default function BillingReconcile() {
         </select>}</Field>
       </FilterBar>
       {run.isError && <ErrorPanel error={run.error} what="the reconciliation" />}
-      {run.data && <p className="text-xs text-muted">Compared {run.data.compare} cost with a tolerance of <Code nowrap>{run.data.tolerance}</Code>.</p>}
+      {run.data && <p className="text-xs text-muted">Compared {run.data.compare} cost in <Code nowrap>{run.data.table}</Code> from <Time value={run.data.since} /> to <Time value={run.data.until} /> with a tolerance of <Code nowrap>{run.data.tolerance}</Code>, against {String(run.data.ledger_records_scanned)} AIPlex record(s).</p>}
     </Section>}
     {ready && run.data && <Report report={run.data} />}
     {ready && !run.data && !run.isPending && !run.isError && <EmptyState>Choose a window and a tolerance, then reconcile to compare recorded cost with the export.</EmptyState>}

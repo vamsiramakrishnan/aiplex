@@ -21,6 +21,8 @@ const row = (over: Record<string, unknown>) => ({
 })
 // A counter beyond the browser-safe range (unattributed line items) must arrive digit for digit.
 const reportText = JSON.stringify({
+  table: 'proj.billing.export', job_project: 'proj', service: 'Vertex AI', provider: 'google',
+  since: '2026-12-19T00:00:00Z', until: '2026-12-29T00:00:00Z', ledger_records_scanned: 42,
   compare: 'gross', tolerance: '2%', incomplete_from: '2026-12-28',
   rows: [
     row({}),
@@ -51,7 +53,7 @@ beforeEach(() => {
     const method = init?.method ?? 'GET'
     calls.push({ method, path: url.pathname, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined })
     const handler = routes[`${method} ${url.pathname}`]
-    if (!handler) return new Response(JSON.stringify({ error: { code: 'NO_ROUTE', message: 'no route' } }), { status: 500 })
+    if (!handler) return new Response(JSON.stringify({ code: 'NO_ROUTE', message: 'no route' }), { status: 500 })
     const reply = handler(undefined)
     return new Response(reply.raw ?? JSON.stringify(reply.body ?? {}), { status: reply.status ?? 200 })
   }))
@@ -80,6 +82,7 @@ describe('Billing reconciliation', () => {
     expect(within(rowOf(table, '2026-12-28')).getByText('incomplete')).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('4 complete row(s) are outside 2%')
     expect(screen.getByText(/rows from 2026-12-28 on are marked incomplete/)).toBeInTheDocument()
+    expect(screen.getByText(/against 42 AIPlex record\(s\)/)).toHaveTextContent('proj.billing.export')
   })
 
   it('shows unknown cost as unknown or a lower bound, never as 0', async () => {
@@ -130,15 +133,23 @@ describe('Billing reconciliation', () => {
     expect(screen.queryByRole('form', { name: 'Reconciliation settings' })).toBeNull()
   })
 
+  it('runs with only the export table set, and says the billing account is needed only for price sync', async () => {
+    routes['GET /api/v1/billing/config'] = () => ({ body: { ...config, configured: false, billing_account: '', missing: ['AIPLEX_BILLING_ACCOUNT'] } })
+    show()
+    expect(await screen.findByRole('form', { name: 'Reconciliation settings' })).toBeInTheDocument()
+    expect(screen.getByText('not set (needed only for price sync)')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('needs the export table even when price sync is configured', async () => {
-    routes['GET /api/v1/billing/config'] = () => ({ body: { ...config, export_table: '' } })
+    routes['GET /api/v1/billing/config'] = () => ({ body: { ...config, configured: false, export_table: '', missing: ['AIPLEX_BILLING_EXPORT_TABLE'] } })
     show()
     expect(await screen.findByText(/export table is not set/)).toBeInTheDocument()
     expect(screen.queryByRole('form', { name: 'Reconciliation settings' })).toBeNull()
   })
 
   it('shows a BigQuery refusal with the permission it names', async () => {
-    routes['POST /api/v1/billing/reconcile'] = () => ({ status: 403, body: { error: { code: 'BILLING_PERMISSION_DENIED', message: 'the server identity lacks bigquery.jobs.create' } } })
+    routes['POST /api/v1/billing/reconcile'] = () => ({ status: 403, body: { code: 'BILLING_PERMISSION_DENIED', message: 'the server identity lacks bigquery.jobs.create' } })
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Reconcile' }))
     expect(await screen.findByText(/bigquery.jobs.create/)).toBeInTheDocument()

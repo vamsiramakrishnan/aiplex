@@ -300,6 +300,33 @@ const EXACT_CODE_GUIDE: Record<string, CodeGuideEntry> = {
     message: 'The usage ledger is currently unavailable.',
     unavailable: true,
   },
+  BILLING_NOT_CONFIGURED: {
+    title: 'Billing not configured',
+    message: 'The server is not configured for this Google Cloud billing action.',
+    hint: 'Price sync needs AIPLEX_BILLING_ACCOUNT and reconciliation needs AIPLEX_BILLING_EXPORT_TABLE, set on every API replica, and a Google identity for the server (workload identity or application default credentials). No key is configured in AIPlex.',
+    unavailable: true,
+  },
+  BILLING_PERMISSION_DENIED: {
+    title: 'Google refused the server',
+    message: "Google refused the server's identity.",
+    hint: "Grant the server's Google identity the permission the message names, then try again. Nothing was written.",
+  },
+  PRICE_MAPPING_UNAVAILABLE: {
+    title: 'SKU mapping unreadable',
+    message: 'The saved SKU mapping is not valid, so no price plan can be made.',
+    hint: 'Save a corrected mapping; nothing was written.',
+    unavailable: true,
+  },
+  DRAFTING_UNAVAILABLE: {
+    title: 'Drafting unavailable',
+    message: 'This server cannot draft mapping entries through an access point.',
+    unavailable: true,
+  },
+  USAGE_SUMMARY_TRUNCATED: {
+    title: 'Window too large',
+    message: 'The usage summary for this window was truncated, so AIPlex totals would be low.',
+    hint: 'Choose a shorter window and reconcile again.',
+  },
   LEDGER_UNAVAILABLE: {
     title: 'Usage ledger unavailable',
     message: 'The usage ledger is currently unavailable.',

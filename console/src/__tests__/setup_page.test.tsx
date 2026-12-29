@@ -42,7 +42,7 @@ beforeEach(() => {
     const url = new URL(input, 'http://localhost')
     calls.push(url)
     const handler = routes[`${init?.method ?? 'GET'} ${url.pathname}`]
-    if (!handler) return new Response(JSON.stringify({ error: { code: 'NO_ROUTE', message: 'no route' } }), { status: 500 })
+    if (!handler) return new Response(JSON.stringify({ code: 'NO_ROUTE', message: 'no route' }), { status: 500 })
     const { status = 200, body, raw } = handler(url)
     return new Response(raw ?? JSON.stringify(body ?? {}), { status })
   }))
@@ -90,7 +90,7 @@ describe('Setup page', () => {
   })
 
   it('shows a refusal as an error, never as a clean setup', async () => {
-    routes['GET /api/v1/setup/checks'] = () => ({ status: 403, body: { error: { code: 'FORBIDDEN', message: 'setup checks require the admin role' } } })
+    routes['GET /api/v1/setup/checks'] = () => ({ status: 403, body: { code: 'FORBIDDEN', message: 'setup checks require the admin role' } })
     show()
     expect(await screen.findByRole('alert')).toHaveTextContent('setup checks require the admin role')
     expect(screen.queryByText(/found no setup mistakes/)).toBeNull()
