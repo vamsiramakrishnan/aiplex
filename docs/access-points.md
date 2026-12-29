@@ -319,6 +319,7 @@ Other model errors:
 | `503 MODEL_ALIAS_UNSUPPORTED` | The client name differs from `native_model`, and the wire and surface cannot rewrite the name (see the aliasing table). |
 | `404 MODULE_DISABLED` | The `llmplex` module is off. |
 | `413 REQUEST_TOO_LARGE` | The body exceeds 8 MiB. |
+| `400 QUOTA_UNBOUNDED_REQUEST` | The request has a part whose cost the [metering profile](model-metering-profiles.md) of the binding cannot limit, for example a server-side tool or no output limit. The message names it. |
 
 Model aliasing is limited. The client name may differ from `native_model` only when the
 access point can rewrite it. Each wire rewrites the name in one place:

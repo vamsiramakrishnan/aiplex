@@ -647,7 +647,7 @@ func (h *QuotaHost) tokenBounds(ctx context.Context, binding QuotaBinding, targe
 		output, err = quotaProviderTextOutput(binding, in.Body)
 	}
 	if err != nil {
-		return nil, nil, quotaStatus(400, "QUOTA_UNBOUNDED_REQUEST", "request is outside the protected text profile")
+		return nil, nil, quotaStatus(400, "QUOTA_UNBOUNDED_REQUEST", "request is outside the protected text profile: "+err.Error())
 	}
 	if !quotaInterfacePresent(h.bounds) {
 		return nil, nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "trusted provider exposure authority required")
