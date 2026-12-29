@@ -467,7 +467,8 @@ the text of the error breaks off. Other failures keep exposure retained as unkno
 | --- | --- | --- |
 | OpenAI, Azure OpenAI, OpenAI-compatible | 400, 401, 403, 404, 413, 422, 429 | 5xx incl. 503, cut connections, errors after a 2xx |
 | Anthropic | 400, 401, 402, 403, 404, 413, 429, 529 `overloaded_error` | 500 `api_error`, 504 `timeout_error`, mid-stream `error` events |
-| Google (Vertex incl. partner rawPredict, Gemini) | 400, 401, 403, 404, 429 `RESOURCE_EXHAUSTED` | 500, 503, 504 |
+| Google models on Vertex | 400, 401, 403, 404, 429 `RESOURCE_EXHAUSTED`, and 500, 503, 504, because Google [charges only for a 200](https://cloud.google.com/vertex-ai/generative-ai/pricing) | 502, cut connections, errors after a 2xx |
+| Partner models on Vertex (rawPredict), Gemini Developer API, Business AI Code | 400, 401, 403, 404, 429 `RESOURCE_EXHAUSTED` | 500, 503, 504 |
 | Bedrock | 400 `ValidationException`/`ServiceQuotaExceededException`, 401, 403, 404, 429 `ThrottlingException`/`ModelNotReadyException` | 408 `ModelTimeoutException`, 424 `ModelErrorException`, 500, 503 |
 
 The provider's actual native model identifier is recorded separately from the

@@ -193,7 +193,11 @@ CONTRACTS = {
             "TestLifecycleActualOverrunIsDebtRatherThanDiscardedUsage",
         ),
         "pkg/accounting": ("TestTerminalReceiptUsesDurablePricingDecision",),
-        "internal/api": ("TestQuotaHostUnknownWorkRetainsExposureAndBlocksNextDispatch",),
+        "internal/api": (
+            "TestQuotaHostUnknownWorkRetainsExposureAndBlocksNextDispatch",
+            "TestStrictProfileProviderRejectionReleasesHold",
+        ),
+        "pkg/modelapi": ("TestServerErrorIsFreeOnlyWhereDocumented",),
     },
     "spend.estimate": {
         "pkg/quotaplex": (

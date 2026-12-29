@@ -8,7 +8,8 @@ import "github.com/vamsiramakrishnan/aiplex/pkg/execution"
 // usage, is not billed, and is terminal evidence that the request was not
 // processed. Everything else (500, 502, 503, 504, 408, 424, a cut connection,
 // or an error event after a 2xx) stays ambiguous: the request body was
-// accepted and work may have run, so exposure is retained.
+// accepted and work may have run, so exposure is retained. The exception is a
+// provider that documents that it does not charge for such an answer.
 //
 // Per provider (the status line is the evidence; the body is relayed as sent):
 //
@@ -22,7 +23,9 @@ import "github.com/vamsiramakrishnan/aiplex/pkg/execution"
 //	Google (Vertex, incl. partner rawPredict, and Gemini): 400
 //	  INVALID_ARGUMENT/FAILED_PRECONDITION, 401 UNAUTHENTICATED, 403
 //	  PERMISSION_DENIED, 404 NOT_FOUND, 429 RESOURCE_EXHAUSTED. 500/503/504
-//	  are retained.
+//	  are retained, except for Google's own models on Vertex: "You're charged
+//	  only for requests that return a 200 response code"
+//	  (https://cloud.google.com/vertex-ai/generative-ai/pricing).
 //	Bedrock Runtime: 400 ValidationException/ServiceQuotaExceededException,
 //	  403 AccessDeniedException, 404 ResourceNotFoundException, 429
 //	  ThrottlingException/ModelNotReadyException. 408 ModelTimeoutException,
@@ -37,6 +40,9 @@ func (g *Gateway) rejectedBeforeProcessing(status int) bool {
 	}
 	if g.surface.BedrockMantle() || g.surface.hasOperation(AzureAnthropicMessagesOperation) {
 		return status == 402 || status == 413 || status == 529
+	}
+	if provider == "" && g.surface.Publisher == "google" {
+		return status == 500 || status == 503 || status == 504
 	}
 	switch provider {
 	case ProviderOpenAI, ProviderAzureOpenAI, ProviderOpenAICompatible:

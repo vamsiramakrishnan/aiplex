@@ -14,7 +14,8 @@ import (
 // A provider rejection that its documentation defines as "not processed"
 // (rate limit, overload, authentication/permission, request validation)
 // reaches the client unchanged and releases the hold; an ambiguous failure
-// (5xx after the body was accepted) keeps exposure retained.
+// (5xx after the body was accepted) keeps exposure retained, unless the
+// provider documents that it does not charge for it.
 func TestStrictProfileProviderRejectionReleasesHold(t *testing.T) {
 	anthropic := modelapi.Provider{ID: modelapi.ProviderAnthropic, AnthropicVersion: "2023-06-01"}
 	openai := modelapi.Provider{ID: modelapi.ProviderOpenAI}
@@ -37,7 +38,10 @@ func TestStrictProfileProviderRejectionReleasesHold(t *testing.T) {
 		{"openai-503-retained", modelapi.ProviderOpenAI, quotaProfileOpenAI, "openai.v1.responses", "/v1/responses", `{"model":"model-v1","input":"hello","max_output_tokens":3,"store":false}`, "openai-responses", openai, false, 503, `{"error":{"message":"overloaded","type":"server_error"}}`, false},
 		{"bedrock-throttling", modelapi.ProviderBedrock, quotaProfileBedrockConverse, "bedrock.converse", "/model/model-v1/converse", `{"messages":[{"role":"user","content":[{"text":"x"}]}],"inferenceConfig":{"maxTokens":3}}`, "bedrock-converse", bedrock, false, 429, `{"message":"Too many requests, please wait before trying again."}`, true},
 		{"google-429", "google", quotaProfileGemini, "models.generateContent", "/v1/projects/project/locations/us-central1/publishers/google/models/model-v1:generateContent", quotaHostModelBody, "", modelapi.Provider{}, true, 429, `{"error":{"code":429,"message":"Resource exhausted, please try again later.","status":"RESOURCE_EXHAUSTED"}}`, true},
-		{"google-503-retained", "google", quotaProfileGemini, "models.generateContent", "/v1/projects/project/locations/us-central1/publishers/google/models/model-v1:generateContent", quotaHostModelBody, "", modelapi.Provider{}, true, 503, `{"error":{"code":503,"message":"unavailable","status":"UNAVAILABLE"}}`, false},
+		{"google-500", "google", quotaProfileGemini, "models.generateContent", "/v1/projects/project/locations/us-central1/publishers/google/models/model-v1:generateContent", quotaHostModelBody, "", modelapi.Provider{}, true, 500, `{"error":{"code":500,"message":"unavailable","status":"INTERNAL"}}`, true},
+		{"google-503", "google", quotaProfileGemini, "models.generateContent", "/v1/projects/project/locations/us-central1/publishers/google/models/model-v1:generateContent", quotaHostModelBody, "", modelapi.Provider{}, true, 503, `{"error":{"code":503,"message":"unavailable","status":"UNAVAILABLE"}}`, true},
+		{"google-504", "google", quotaProfileGemini, "models.generateContent", "/v1/projects/project/locations/us-central1/publishers/google/models/model-v1:generateContent", quotaHostModelBody, "", modelapi.Provider{}, true, 504, `{"error":{"code":504,"message":"unavailable","status":"DEADLINE_EXCEEDED"}}`, true},
+		{"google-502-retained", "google", quotaProfileGemini, "models.generateContent", "/v1/projects/project/locations/us-central1/publishers/google/models/model-v1:generateContent", quotaHostModelBody, "", modelapi.Provider{}, true, 502, `{"error":{"code":502,"message":"unavailable","status":"UNKNOWN"}}`, false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

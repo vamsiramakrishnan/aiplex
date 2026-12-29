@@ -268,7 +268,8 @@ Provider pricing and ceilings require independent qualification.
 ### `spend.settle` Account for one outcome once
 
 A request aborted before dispatch releases its hold. A dispatched request
-without conclusive usage retains its exposure across restart. Terminal
+without conclusive usage retains its exposure across restart. An answer that the
+provider documents as free releases its hold. Terminal
 evidence binds the claim, model, pricing decision and counts. Identical
 evidence replays cleanly. Conflicting evidence cannot replace it. A cache hit
 or rejection keeps its terminal pricing decision when a receipt is completed.
