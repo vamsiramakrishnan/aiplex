@@ -37,6 +37,8 @@ export const NAV_SPEC: readonly NavSpec[] = [
   { to: '/fleet', label: 'Fleet', purpose: 'Rollouts & device evidence', group: 'Operations', need: 'operator' },
   { to: '/identity/users', label: 'User identity', group: 'Operations', need: 'operator' },
   { to: '/platform', label: 'Platform', purpose: 'Storage & health', group: 'Operations', need: 'operator' },
+  { to: '/setup', label: 'Setup', purpose: 'Setup checks and the quota file', group: 'Operations', need: 'admin', deploymentOnly: true },
+  { to: '/billing/reconcile', label: 'Billing reconciliation', purpose: 'Recorded cost against the Cloud Billing export', group: 'Operations', need: 'admin' },
   { to: '/dashboard', label: 'Dashboard', group: 'Operations', need: 'admin', deploymentOnly: true },
   { to: '/permissions', label: 'Permissions', group: 'Operations', need: 'admin', deploymentOnly: true },
 ]

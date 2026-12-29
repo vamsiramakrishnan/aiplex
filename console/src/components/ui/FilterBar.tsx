@@ -7,23 +7,27 @@ import { Panel } from './Panel'
 
 /**
  * Filters above a list: a Panel holding a grid of Fields. `onApply` adds an "Apply filters" button (and submits on
- * Enter); `onReset` adds "Reset fields"; `actions` adds more buttons after them. `label` names the form.
+ * Enter); `applyLabel` renames it for a form that runs something ("Reconcile"), and `applyDisabledReason` disables it,
+ * and Enter, with the reason. `onReset` adds "Reset fields"; `actions` adds more buttons after them. `label` names
+ * the form.
  */
-export function FilterBar({ label, children, onApply, onReset, actions }: {
+export function FilterBar({ label, children, onApply, applyLabel = 'Apply filters', applyDisabledReason, onReset, actions }: {
   label: string
   children: ReactNode
   onApply?: () => void
+  applyLabel?: string
+  applyDisabledReason?: string
   onReset?: () => void
   actions?: ReactNode
 }) {
-  const submit = (e: FormEvent) => { e.preventDefault(); onApply?.() }
+  const submit = (e: FormEvent) => { e.preventDefault(); if (!applyDisabledReason) onApply?.() }
   return (
     <form aria-label={label} onSubmit={submit}>
       <Panel className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{children}</div>
         {(onApply || onReset || actions) && (
           <div className="flex flex-wrap items-center gap-3">
-            {onApply && <Button type="submit" variant="primary">Apply filters</Button>}
+            {onApply && <Button type="submit" variant="primary" disabledReason={applyDisabledReason}>{applyLabel}</Button>}
             {onReset && <Button variant="ghost" onClick={onReset}>Reset fields</Button>}
             {actions}
           </div>

@@ -811,6 +811,23 @@ Limits: tested against loopback fakes of the Pricing API and BigQuery only, not 
 account or export. `--maximum-bytes-billed` has no API equivalent yet; the 93-day window bounds the
 query instead.
 
+#### From the Console
+
+Administrators open **Billing reconciliation** (Operations in the navigation, or **Reconcile with
+billing** on the Usage page). The page first reads `GET /api/v1/billing/config`. If billing or the
+export table (`AIPLEX_BILLING_EXPORT_TABLE`) is not configured, it names the missing settings and
+stops. Otherwise you pick a window (the last 24 hours, 3 days, 7 days or 30 days), a tolerance and
+gross or net cost. `POST /api/v1/billing/reconcile` runs the BigQuery query with the server's own
+identity and returns the same report as `aiplex usage reconcile -o json`.
+
+The page shows the totals per currency, one row per day, access point, surface and currency with
+its status, and the unattributed bucket. Unknown cost is never shown as `0`. If some records
+of a row have unknown cost, AIPlex's amount reads `at least …`. If all of them do, it reads
+`unknown`, and so does the difference. A row with no labelled export rows reads
+`no export rows`. A currency-mismatch row shows its difference as `unknown`, because amounts are
+not converted. Other roles see the screen as unavailable. The screen has been tested with mocked
+responses only.
+
 ## Error classes
 
 `error_class` is set when `status` is not `ok`. Provider and gateway failures use the

@@ -38,6 +38,8 @@ const Marketplace = lazy(() => import('./pages/Marketplace'))
 const Approvals = lazy(() => import('./pages/Approvals'))
 const Memory = lazy(() => import('./pages/Memory'))
 const Me = lazy(() => import('./pages/Me'))
+const Setup = lazy(() => import('./pages/Setup'))
+const BillingReconcile = lazy(() => import('./pages/BillingReconcile'))
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, verifying } = useAuth()
@@ -128,6 +130,8 @@ function AppRoutes() {
           <Route path="/alerts" element={<RequireRole need="operator" what="Alerts"><Alerts /></RequireRole>} />
           <Route path="/networking" element={<RequireRole need="operator" what="Networking"><Networking /></RequireRole>} />
           <Route path="/platform" element={<RequireRole need="operator" what="Platform"><Platform /></RequireRole>} />
+          <Route path="/setup" element={<RequireRole need="admin" what="Setup checks"><Setup /></RequireRole>} />
+          <Route path="/billing/reconcile" element={<RequireRole need="admin" what="Billing reconciliation"><BillingReconcile /></RequireRole>} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

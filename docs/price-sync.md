@@ -263,6 +263,38 @@ recorded in the usage ledger.
 Drafting removes typing, not review. The checks above catch a wrong unit, a duplicate or a
 missing meter; they cannot tell that a SKU for one model was proposed for another.
 
+## From the Console
+
+Administrators can run the same flow on the prices page (Usage, Model prices, **Sync from
+Google Cloud**). Other roles see the button disabled with the reason. The Console calls the
+API's billing routes, and the API calls Google with its own identity (workload identity or
+Application Default Credentials). No Google key or token passes through the browser.
+
+1. **Billing settings.** `GET /api/v1/billing/config` says whether the server has the billing
+   account and service, which identity it uses and which settings are missing
+   (`AIPLEX_BILLING_ACCOUNT`, `AIPLEX_BILLING_EXPORT_TABLE`, and so on). When it is not
+   configured, the page names the missing settings and offers nothing else.
+2. **Check prices.** `POST /api/v1/billing/prices/plan` returns the plan, which writes nothing.
+   Each row shows the model, the surface, its status (`new`, `changed`, `unchanged`,
+   `kept manual`) and the current and proposed rates. The unpriced models, the skipped SKUs and the
+   warnings are listed below it. **Replace prices set by hand** sends `replace: true`.
+3. **Apply selected.** Only `new` and `changed` rows can be selected.
+   `POST /api/v1/billing/prices/apply` sends the plan digest and the selected models. If the
+   prices, the mapping or the saved prices changed after the check, the server answers 409
+   `PRICE_PLAN_STALE`. Then nothing is written and the page asks you to check prices again.
+4. **SKU mapping.** The mapping is stored per tenant on the server
+   (`GET`/`PUT /api/v1/billing/price-mapping`). The page lists each entry with its status.
+   **Draft with a model** takes an access point and one of its models and calls
+   `POST /api/v1/billing/price-mapping/draft`, which stores nothing. You accept or reject
+   each proposal. **Save accepted entries** saves only the accepted ones, with
+   `status: accepted`, against the digest the mapping was read at. An entry you did not accept is
+   never saved. If someone saved the mapping in the meantime, the server answers 409
+   `PRICE_MAPPING_CONFLICT`. Then nothing is saved, your decisions are kept, and
+   **Reload latest version** loads the new mapping to save against.
+
+The Console screens were built against the billing routes' contract and tested with mocked
+responses only. They have not been run against a live billing account.
+
 ## Limits
 
 - **Not validated against a live billing account.** The client is built from Google's

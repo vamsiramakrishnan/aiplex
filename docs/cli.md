@@ -216,6 +216,15 @@ boot. Findings name ids, issuers, pool ids and counts; they never contain a secr
 | `BILLING_NOT_CONFIGURED` | info | `AIPLEX_BILLING_ACCOUNT` or `AIPLEX_BILLING_EXPORT_TABLE` is not set, so the `/api/v1/billing` routes (price sync and reconciliation from the API and the Console) answer 503 for what needs it. The CLI commands, which use your own Google credentials, are not affected. | Set the missing settings on every replica, run the API with a Google identity that can read them, and restart; see [price sync](price-sync.md#from-the-api-and-console) |
 | `SETUP_CHECK_UNAVAILABLE` | error | A check could not read what it needs, so its result is unknown. It is never reported as passing. | Check the store with `aiplex health`, then run `aiplex doctor --setup` again |
 
+The Console's **Setup** page (Operations, administrators only) shows the same findings, grouped
+by severity, with a Copy button for each `aiplex` command in a fix, and **Run checks again**.
+**Download quota file** reads `GET /api/v1/quota/deployment-plan` and shows its warnings, unpriced
+models and validation. If the plan validates, it downloads `quota.json`, in the shape
+`aiplex quota deployment-file` writes. The file holds only this tenant and is not merged with an
+existing file. To keep the other tenants and sections of a quota file, use
+`aiplex quota deployment-file --from <current quota file>`. If the plan does not validate, nothing
+is downloaded.
+
 Limits: the checks read saved configuration only. They do not call providers, verify that a
 price is correct, or prove that a group exists in the identity provider. `MODEL_UNPRICED`
 looks at standard-tier, non-batch prices only. A missing surface or an access point that does

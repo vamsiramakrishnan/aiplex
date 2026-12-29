@@ -5,6 +5,7 @@ import { describeApiError, isRevisionConflict, isRevisionRequired } from '../api
 import { importPriceCatalog, searchPriceCatalog, type PriceCatalogImportResponse } from '../api/integrations'
 import { ErrorPanel } from '../components/UsageError'
 import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
+import PriceSync, { describeMeters } from '../components/PriceSync'
 import { useAccess } from '../hooks/useAccess'
 import { Button, ConfirmAction, EmptyState, Field, Loading, Notice, Panel, Section, Table, Td, Th, Time, checkboxClass, inputClass, selectClass } from '../components/ui'
 
@@ -115,11 +116,6 @@ export function priceFromDraft(draft: PriceDraft, stored?: api.ModelPrice): { pr
   return { errors, price: merged }
 }
 
-const describeMeters = (p: api.ModelPrice) => {
-  const entries = Object.entries(p.meters).filter(([, v]) => v)
-  return entries.map(([m, rate]) => `${m} ${rate!.numerator}/${rate!.denominator}`).join(', ')
-}
-
 const describeSelectors = (p: api.ModelPrice) => [
   p.batch === undefined ? '' : `batch ${p.batch ? 'only' : 'excluded'}`,
   p.service_tier ? `tier ${p.service_tier}` : '',
@@ -150,6 +146,7 @@ export default function UsagePrices() {
   const [acceptPartial, setAcceptPartial] = useState(true)
   const [replaceExisting, setReplaceExisting] = useState(false)
   const [importRes, setImportRes] = useState<PriceCatalogImportResponse | null>(null)
+  const [syncOpen, setSyncOpen] = useState(false)
 
   const catalogQuery = useQuery({
     queryKey: ['price-catalog', catalogSource, catalogQ],
@@ -256,9 +253,11 @@ export default function UsagePrices() {
   return <Section id="model-prices" title="Model prices"
     description="Prices are matched to each exchange by model, provider and selectors; cost stays unknown for records no price covers. Changes are checked by optimistic concurrency against the stored revision."
     actions={<div className="flex flex-wrap gap-2">
+      <Button disabledReason={adminReason} aria-expanded={syncOpen} onClick={() => setSyncOpen((o) => !o)}>{syncOpen ? 'Hide Google Cloud sync' : 'Sync from Google Cloud'}</Button>
       <Button disabledReason={adminReason} onClick={() => { setCatalogOpen((o) => !o); setImportRes(null) }}>{catalogOpen ? 'Hide catalog import' : 'Import catalog'}</Button>
       <Button disabledReason={adminReason} onClick={() => open({ mode: 'create' }, blankDraft())}>Add price</Button>
     </div>}>
+    {syncOpen && !adminReason && <PriceSync />}
     {catalogOpen && (
       <div role="group" aria-label="Bundled price catalog" className="mb-4">
         <Panel className="space-y-4">

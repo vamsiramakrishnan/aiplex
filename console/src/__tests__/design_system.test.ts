@@ -56,7 +56,7 @@ const PROPER_NOUNS = new Set([
   'Grafana', 'Prometheus', 'Docker', 'Python', 'Go', 'Node', 'Slack', 'GitHub', 'Okta', 'Antigravity', 'Amazon',
   'AWS', 'Cursor', 'Windsurf', 'Zed', 'Linux', 'Windows', 'Mac', 'Apple',
 ])
-// "Desktop" is a proper noun only in "Claude Desktop".
+// "Desktop" is a proper noun only in "Claude Desktop", and "Cloud" only in "Google Cloud".
 const titleCaseWords = (text: string): string[] => text
   .split(/[.!?:]\s*/)
   .flatMap((sentence) => {
@@ -64,6 +64,7 @@ const titleCaseWords = (text: string): string[] => text
     return words.flatMap((w, i) => {
       if (i === 0 || !/^[A-Z][a-z]+$/.test(w) || PROPER_NOUNS.has(w)) return []
       if (w === 'Desktop' && words[i - 1] === 'Claude') return []
+      if (w === 'Cloud' && words[i - 1] === 'Google') return []
       return [w]
     })
   })
@@ -162,6 +163,8 @@ describe('Console follows console/DESIGN.md', () => {
     expect(titleCaseWords('Add Provider')).toEqual(['Provider'])
     expect(titleCaseWords('Add provider')).toEqual([])
     expect(titleCaseWords('Claude Desktop setup')).toEqual([])
+    expect(titleCaseWords('Sync from Google Cloud')).toEqual([])
+    expect(titleCaseWords('Sync from Cloud')).toEqual(['Cloud'])
     expect(titleCaseWords('Done. Next Step')).toEqual(['Step'])
   })
 

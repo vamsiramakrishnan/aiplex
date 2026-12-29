@@ -462,6 +462,18 @@ describe('FilterBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reset fields' }))
     expect(onReset).toHaveBeenCalledTimes(1)
   })
+  it('names Apply for a form that runs something, and disables it and Enter with a reason', () => {
+    const onApply = vi.fn()
+    const { rerender } = render(<FilterBar label="Run settings" onApply={onApply} applyLabel="Reconcile" applyDisabledReason="Correct the tolerance first."><Field label="Tolerance">{(c) => <input {...c} />}</Field></FilterBar>)
+    const button = screen.getByRole('button', { name: 'Reconcile' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('title', 'Correct the tolerance first.')
+    fireEvent.submit(screen.getByRole('form', { name: 'Run settings' }))
+    expect(onApply).not.toHaveBeenCalled()
+    rerender(<FilterBar label="Run settings" onApply={onApply} applyLabel="Reconcile"><Field label="Tolerance">{(c) => <input {...c} />}</Field></FilterBar>)
+    fireEvent.submit(screen.getByRole('form', { name: 'Run settings' }))
+    expect(onApply).toHaveBeenCalledTimes(1)
+  })
   it('has no buttons when nothing applies or resets', () => {
     render(<FilterBar label="Filters"><Field label="Agent">{(c) => <input {...c} />}</Field></FilterBar>)
     expect(screen.queryByRole('button')).toBeNull()

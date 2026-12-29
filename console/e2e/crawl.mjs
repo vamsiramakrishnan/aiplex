@@ -29,7 +29,7 @@ const operator = [
   '/audit', '/alerts', '/policies', '/hooks', '/runs', '/networking', '/integrations', '/agents', '/fleet', '/platform',
 ]
 const seeds = {
-  admin: [...operator, '/tenants', '/dashboard', '/permissions'],
+  admin: [...operator, '/tenants', '/dashboard', '/permissions', '/setup', '/billing/reconcile'],
   deployer: [...operator, '/dashboard'],
   norole: [...common, '/permissions'],
 }

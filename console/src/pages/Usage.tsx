@@ -12,7 +12,7 @@ import { UsageTruncationNotice } from '../components/UsageTruncationNotice'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import ShortId from '../components/ShortId'
 import { formatTime } from '../lib/format'
-import { Badge, Button, CodeBlock, FilterBar, TimeRangeField, CopyButton, DescriptionList, EmptyState, Field, Loading, Notice, Page, PageHeader, Pager, Panel, Section, Stat, StatusBadge, Table, TextLink, Td, Th, Time, checkboxClass, inputClass, selectClass } from '../components/ui'
+import { Badge, Button, LinkButton, CodeBlock, FilterBar, TimeRangeField, CopyButton, DescriptionList, EmptyState, Field, Loading, Notice, Page, PageHeader, Pager, Panel, Section, Stat, StatusBadge, Table, TextLink, Td, Th, Time, checkboxClass, inputClass, selectClass } from '../components/ui'
 
 const muted = 'text-xs text-muted'
 
@@ -982,6 +982,7 @@ export default function Usage() {
             ? 'Masked tenant usage, FinOps cost attribution and CSV exports.'
             : 'Requests, tokens and cost of your own model and tool calls.'
       }
+      actions={access.isAdmin ? <LinkButton to="/billing/reconcile">Reconcile with billing</LinkButton> : undefined}
     />
     <UsageFilters
       draft={draft}
