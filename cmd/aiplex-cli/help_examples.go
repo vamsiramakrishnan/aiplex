@@ -15,6 +15,10 @@ aiplex dev env --context local`,
 	"login":  "aiplex login\naiplex login --context prod",
 	"logout": "aiplex logout\naiplex --context prod logout",
 
+	"mdm bundle": `aiplex mdm bundle --access-point eng --out ./mdm-eng
+aiplex mdm bundle --access-point eng --os macos,windows --clients claude-code,antigravity
+aiplex mdm bundle --access-point eng --base-url https://ai.example.com -o json`,
+
 	"config":                 "aiplex config show\naiplex config set-context prod --url https://aiplex.example.com",
 	"config show":            "aiplex config show\naiplex config show -o json",
 	"config set-context":     "aiplex config set-context prod --url https://aiplex.example.com\naiplex config set-context gcp --url https://aiplex.example.com --project my-project --region us-central1",

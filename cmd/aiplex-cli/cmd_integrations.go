@@ -22,9 +22,10 @@ func mdmCmd() *cobra.Command {
 		Long: `Render deterministic, zero-secret enterprise MDM packages (Jamf Pro,
 Kandji, Microsoft Intune, FleetDM/osquery, or raw OS system policy files)
 for coding harnesses and the loopback aiplex auth token-proxy daemon.`,
-		Example: `  aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com`,
+		Example: `  aiplex mdm bundle --access-point eng --out ./mdm-eng
+  aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com`,
 	}
-	cmd.AddCommand(mdmVerifyUserCmd(), mdmExportCmd(), mdmHubEnterpriseCmd(), mdmEnrollmentCmd("plan", "Preview system file changes and conflicting existing policy"), mdmEnrollmentCmd("apply", "Apply an approved system-file enrollment"), mdmEnrollmentCmd("verify", "Verify system files against an approved enrollment"))
+	cmd.AddCommand(mdmBundleCmd(), mdmVerifyUserCmd(), mdmExportCmd(), mdmHubEnterpriseCmd(), mdmEnrollmentCmd("plan", "Preview system file changes and conflicting existing policy"), mdmEnrollmentCmd("apply", "Apply an approved system-file enrollment"), mdmEnrollmentCmd("verify", "Verify system files against an approved enrollment"))
 	return cmd
 }
 
@@ -77,7 +78,7 @@ func mdmExportCmd() *cobra.Command {
 func registerMDMExportFlags(cmd *cobra.Command, opts *mdmExportOpts) {
 	cmd.Flags().StringVar(&opts.vendor, "target", mdm.TargetJamf, "MDM platform: jamf, kandji, intune, fleet, or files")
 	cmd.Flags().StringVar(&opts.osTarget, "os", mdm.OSMacOS, "Target OS: macos, windows, or linux")
-	cmd.Flags().StringVar(&opts.accessPoint, "access-point", "default", "AIPlex access point ID")
+	cmd.Flags().StringVar(&opts.accessPoint, "access-point", "", "AIPlex access point ID (default: the only access point the current context can see; otherwise required)")
 	cmd.Flags().StringVar(&opts.baseURL, "base-url", "", "AIPlex public HTTPS URL (defaults to current CLI context)")
 	cmd.Flags().StringVar(&opts.contextName, "context-name", "enterprise", "Managed CLI context name")
 	cmd.Flags().StringVar(&opts.org, "organization", "AIPlex Enterprise", "Organization name placed in MDM profiles")
@@ -116,6 +117,15 @@ func runMDMExport(cmd *cobra.Command, opts mdmExportOpts) error {
 	}
 	if len(opts.clients) == 0 {
 		opts.clients = []string{mdm.ClientClaudeCode, mdm.ClientCodex, mdm.ClientGeminiCLI}
+	}
+	// Never fall back to a guessed access point: every payload carries its
+	// URL, so a wrong ID ships a fleet that cannot reach its models.
+	if strings.TrimSpace(opts.accessPoint) == "" {
+		ap, err := resolveMDMAccessPoint(cmd, "")
+		if err != nil {
+			return err
+		}
+		opts.accessPoint = ap
 	}
 	allowedModels, groupSource, policyWarnings, groupNote, err := resolveMDMGroupPolicy(cmd, &opts)
 	if err != nil {

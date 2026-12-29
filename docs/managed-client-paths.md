@@ -41,7 +41,7 @@ aiplex connect local --client codex --check --request-id "$REQUEST_ID" -o json
 
 ## Deploy managed settings
 
-Use the same exported enrollment for machine-level `aiplex mdm plan`, `apply` and `verify`. Run the native client as the developer to verify that it consumed the setting. An approved file on disk and a model request recorded against the intended AIPlex access point answer different questions.
+`aiplex mdm bundle --access-point <id>` writes the payloads for all three operating systems and a `README.txt` with upload and verify steps ([one command for the whole upload](integrations-iap-wif-envoylite-mdm.md#one-command-for-the-whole-upload-aiplex-mdm-bundle)); push it to a canary group first. Use the same exported enrollment for machine-level `aiplex mdm plan`, `apply` and `verify`. Run the native client as the developer to verify that it consumed the setting. An approved file on disk and a model request recorded against the intended AIPlex access point answer different questions.
 
 | Client | Linux | macOS | Windows |
 | --- | --- | --- | --- |

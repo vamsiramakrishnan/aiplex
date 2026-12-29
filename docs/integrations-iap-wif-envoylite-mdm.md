@@ -145,6 +145,29 @@ aiplex envoylite render \
 - **Clients**: Claude Code (`managed-settings.json`), Codex (`requirements.toml` + `managed_config.toml`), Gemini CLI (system `settings.json`), Antigravity (`admin_settings.json`), Antigravity ACP, and Branchyard (`branchyard.toml`), plus the loopback `aiplex auth token-proxy` daemon.
 - **Enterprise CLI fallback**: `aiplex` automatically merges read-only enterprise contexts from `/Library/Application Support/aiplex/config.json` (macOS), `/etc/aiplex/config.json` (Linux), or `%ProgramData%\aiplex\config.json` (Windows) when the user has not configured a local context.
 
+### One command for the whole upload: `aiplex mdm bundle`
+
+`aiplex mdm bundle` writes everything an MDM administrator uploads, for macOS, Windows and Linux at once, from the current CLI context:
+
+```bash
+aiplex mdm bundle --access-point eng --out ./mdm-eng
+```
+
+- **Access point.** It comes from `--access-point`, or is the only access point the current context can see. With neither (several visible, or none), the command fails and lists the access points you can see; it never assumes one. The access point must exist and admit you (`GET /api/v1/access-points/{id}`); a missing one fails with exit code 4 and the list of visible ones. Without a selected context (or `--url`) the command cannot list or check access points and refuses.
+- **Harnesses.** Each harness is checked against the access point with the same call `aiplex connect` uses (`GET /api/v1/overview/access-points/{id}/connect?client=…`). By default the bundle covers `claude-code`, `codex`, `gemini-cli` and `antigravity` and leaves out, with a note, any the access point says it cannot serve. A harness named in `--clients` that the access point cannot serve fails the command. A sign-in failure or outage fails the command rather than dropping harnesses.
+- **Output.** `README.txt` (upload steps, the CLI install line, the verify commands and the canary note) and one directory per OS, each the unchanged output of the `mdm export` renderers: `macos/` (`--macos-target`, default `jamf`: `.mobileconfig` and install script), `windows/` (`--windows-target`, default `intune`: OMA-URI JSON with PowerShell remediation and detection scripts), `linux/` (`--linux-target`, default `files`: managed files and install script). Each directory has its own `enrollment.json` and `README.md`. The output directory must be empty or absent, so a bundle never mixes with an older one.
+- **No secrets.** Payloads carry the access point URL and the token helper command (`aiplex --context enterprise auth print-token`), never a credential. Before writing, the command refuses any file that contains the caller's own token or anything shaped like a signed token, and names the file, not the value.
+- **Policy from a URL.** The payloads hold the small managed files themselves. AIPlex does not serve managed harness settings at a URL, so no harness is pointed at one; serving them is future work.
+- **Laptop URL.** `--base-url` sets the public URL laptops use when it differs from the API URL of your context.
+
+**Push to a canary group first.** Assign the profiles to a small test group, a few laptops per OS and harness, before the whole fleet. A malformed managed-settings file can stop a harness from launching for everyone who receives it. Expand after the verify step in `README.txt` (`mdm verify` as administrator, then `mdm verify-user`, `login` and `whoami --server` as the developer, then one model request per harness) passes on those laptops. [Fleet rollouts](fleet-rollouts.md) record the rings.
+
+The bundle has been run against `aiplex dev` and tested against a fake API; it has not been uploaded to a live Jamf, Kandji or Intune tenant.
+
+### Per-target export: `aiplex mdm export`
+
+`aiplex mdm export` renders one MDM target and OS at a time, with every option. `--access-point` has no default: without it, the command uses the only access point the current context can see, or fails with the list (earlier releases silently used `default`). With `--access-point` it renders offline and does not check that the access point exists.
+
 ```bash
 aiplex mdm export \
   --target jamf \
@@ -163,7 +186,7 @@ For Antigravity clients (`antigravity` / `antigravity-acp`), `--model-discovery 
 ## Validation Status
 
 - **Validated hermetically (automated unit & integration tests)**:
-  - Go tests (`go test -race`) covering `pkg/mdm`, `pkg/envoylite`, `pkg/identitydiscover`, `pkg/userfederation` (`google-iap`), `internal/auth` IAP opt-in + BeyondCorp access levels, `internal/api` MDM/EnvoyLite/OIDC/EnvoyAuthorize handlers, and `cmd/aiplex-cli` offline `mdm export` / `envoylite render`.
+  - Go tests (`go test -race`) covering `pkg/mdm`, `pkg/envoylite`, `pkg/identitydiscover`, `pkg/userfederation` (`google-iap`), `internal/auth` IAP opt-in + BeyondCorp access levels, `internal/api` MDM/EnvoyLite/OIDC/EnvoyAuthorize handlers, `cmd/aiplex-cli` offline `mdm export` / `envoylite render`, and `mdm bundle` / `mdm export` access point resolution against a fake API (`cmd/aiplex-cli/cmd_mdm_bundle_test.go`).
   - Rust `authz/` tests (`cargo test --locked`) covering ES256 P-256 verification, algorithm-confusion rejection, opt-in `X-Goog-Iap-Jwt-Assertion`, `/ap/<id>/...` paths, and `x-jwt-sub` header injection.
 - **Validated with actual Envoy and local fixtures**: Compose stacks run
   `envoylite.EnvoyImage`, Envoy `v1.40.2` pinned by the digest of its
