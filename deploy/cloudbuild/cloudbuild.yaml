@@ -44,6 +44,22 @@ steps:
       - .
     waitFor: ['-']  # Can run in parallel with API tests
 
+  # ─── 3b. Build the egress bridge image (on by default in the chart) ───
+  - id: build-egress
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --target
+      - egress-extproc
+      - -t
+      - ${_REGISTRY}/aiplex-egress-extproc:${COMMIT_SHA}
+      - --build-arg
+      - REVISION=${COMMIT_SHA}
+      - -f
+      - Dockerfile
+      - .
+    waitFor: [test-api]
+
   # ─── 4. Push images and record their digests ───
   - id: push-api
     name: gcr.io/cloud-builders/docker
@@ -70,6 +86,19 @@ steps:
         echo "$${ref#*@}" > /workspace/aiplex-console.digest
         grep -Eq '^sha256:[0-9a-f]{64}$' /workspace/aiplex-console.digest
     waitFor: [build-console]
+
+  - id: push-egress
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        docker push ${_REGISTRY}/aiplex-egress-extproc:${COMMIT_SHA}
+        ref=$(docker inspect --format='{{index .RepoDigests 0}}' ${_REGISTRY}/aiplex-egress-extproc:${COMMIT_SHA})
+        echo "$${ref#*@}" > /workspace/aiplex-egress-extproc.digest
+        grep -Eq '^sha256:[0-9a-f]{64}$' /workspace/aiplex-egress-extproc.digest
+    waitFor: [build-egress]
 
   # ─── 5. Vulnerability scanning ───
   - id: scan-api
@@ -124,6 +153,22 @@ steps:
           --keyversion=projects/${PROJECT_ID}/locations/${_KMS_LOCATION}/keyRings/${_KMS_KEYRING}/cryptoKeys/${_KMS_KEY}/cryptoKeyVersions/1
     waitFor: [push-console]
 
+  - id: sign-egress
+    name: gcr.io/cloud-builders/gcloud
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        DIGEST=$(cat /workspace/aiplex-egress-extproc.digest)
+
+        gcloud container binauthz attestations sign-and-create \
+          --project=${PROJECT_ID} \
+          --artifact-url="${_REGISTRY}/aiplex-egress-extproc@$${DIGEST}" \
+          --attestor=projects/${PROJECT_ID}/attestors/${_ATTESTOR_ID} \
+          --keyversion=projects/${PROJECT_ID}/locations/${_KMS_LOCATION}/keyRings/${_KMS_KEYRING}/cryptoKeys/${_KMS_KEY}/cryptoKeyVersions/1
+    waitFor: [push-egress]
+
   # ─── 7. Deploy via Helm ───
   # The chart renders <repository>:<tag>; passing "<sha>@<digest>" as the tag
   # makes the pod spec name the attested digest, which is what Binary
@@ -137,6 +182,7 @@ steps:
         set -euo pipefail
         API_DIGEST=$(cat /workspace/aiplex-api.digest)
         CONSOLE_DIGEST=$(cat /workspace/aiplex-console.digest)
+        EGRESS_DIGEST=$(cat /workspace/aiplex-egress-extproc.digest)
         gcloud container clusters get-credentials aiplex --region=${_REGION} --project=${PROJECT_ID}
 
         helm upgrade --install aiplex deploy/helm/aiplex \
@@ -147,9 +193,10 @@ steps:
           --set global.registry=${_REGISTRY} \
           --set "api.image.tag=${COMMIT_SHA}@$${API_DIGEST}" \
           --set "console.image.tag=${COMMIT_SHA}@$${CONSOLE_DIGEST}" \
+          --set "egress.image.digest=$${EGRESS_DIGEST}" \
           --wait \
           --timeout 5m
-    waitFor: [sign-api, sign-console]
+    waitFor: [sign-api, sign-console, sign-egress]
 
 substitutions:
   _REGISTRY: us-central1-docker.pkg.dev/${PROJECT_ID}/aiplex
@@ -167,3 +214,4 @@ options:
 images:
   - ${_REGISTRY}/aiplex-api:${COMMIT_SHA}
   - ${_REGISTRY}/aiplex-console:${COMMIT_SHA}
+  - ${_REGISTRY}/aiplex-egress-extproc:${COMMIT_SHA}

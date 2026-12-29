@@ -512,6 +512,155 @@
       },
       "additionalProperties": false
     },
+    "egress": {
+      "type": "object",
+      "description": "Egress bridge: Envoy and aiplex-egress-extproc (docs/enforced-egress.md).",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "autoscaling": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "type": "integer"
+            },
+            "maxReplicas": {
+              "type": "integer"
+            },
+            "targetCPUUtilizationPercentage": {
+              "type": "integer"
+            },
+            "behavior": {
+              "type": "object",
+              "description": "autoscaling/v2 HorizontalPodAutoscalerBehavior."
+            }
+          },
+          "additionalProperties": false
+        },
+        "accessPoint": {
+          "type": "string",
+          "pattern": "^([A-Za-z0-9][A-Za-z0-9._-]{0,127})?$"
+        },
+        "identityHeader": {
+          "type": "string"
+        },
+        "governedHosts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+          },
+          "minItems": 1
+        },
+        "exemptAuthHosts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+          }
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30000
+        },
+        "maxRequestBodyBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 67108864
+        },
+        "streamIdleTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400
+        },
+        "allowNonHumanWorkload": {
+          "type": "boolean"
+        },
+        "requireBaicTokenBudget": {
+          "type": "boolean"
+        },
+        "clientNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+          }
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$",
+              "description": "sha256:<64 lowercase hex>. When set the image is repository@digest and the tag is ignored."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Defaults to global.registry/aiplex-egress-extproc at the chart appVersion."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        },
+        "envoy": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string"
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^(sha256:[a-f0-9]{64})?$",
+                  "description": "sha256:<64 lowercase hex>. When set the image is repository@digest and the tag is ignored."
+                }
+              },
+              "additionalProperties": false,
+              "description": "Defaults to envoyproxy/envoy:v1.40.2."
+            },
+            "maxHeapBytes": {
+              "type": "integer",
+              "minimum": 67108864
+            },
+            "resources": {
+              "type": "object",
+              "description": "Free-form Kubernetes map, passed through."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "console": {
       "type": "object",
       "properties": {

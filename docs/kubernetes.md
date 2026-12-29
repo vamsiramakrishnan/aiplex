@@ -1,6 +1,6 @@
 # Run the AIPlex API on Kubernetes
 
-Use the portable package for a **new** API deployment on Kubernetes 1.30 or later. Start with a private ClusterIP, two API replicas, a service account and a disruption budget. Add an existing Gateway, Istio and an Anvil connection only when you need them. No cloud account, in-chart identity server, cluster role or console image is required.
+Use the portable package for a **new** API deployment on Kubernetes 1.30 or later. Start with a private ClusterIP, two API replicas, a service account and a disruption budget, plus the [egress bridge](#the-egress-bridge-is-on-by-default), which is on by default. Add an existing Gateway, Istio and an Anvil connection only when you need them. No cloud account, in-chart identity server, cluster role or console image is required.
 
 **Existing installations** should keep the full chart and their existing namespace choices. Switching a full installation to the portable package can remove resources, including namespaces managed by older charts. The full chart now marks chart-created namespaces for retention on uninstall. Check ownership before reinstalling. Merge overrides with current defaults rather than reusing stale values.
 
@@ -44,7 +44,7 @@ In another shell, check `curl -fsS http://127.0.0.1:8080/readyz`. For management
 
 To build the same package from a checkout, run `bash tools/render-chart.sh --package .` with Helm 3, Python 3 and PyYAML. The package omits the optional Ory dependencies. The source chart retains its original GKE defaults.
 
-**Pin the image by digest.** Every image value (`api`, `console`, `authz`, `opa`, `otel`) takes `repository`, `tag` and `digest`. With `digest` set, the reference is `repository@sha256:...` and the tag is ignored, so a moved tag cannot change what runs:
+**Pin the image by digest.** Every image value (`api`, `console`, `authz`, `opa`, `otel`, `egress`, `egress.envoy`) takes `repository`, `tag` and `digest`. With `digest` set, the reference is `repository@sha256:...` and the tag is ignored, so a moved tag cannot change what runs:
 
 ```yaml
 api:
@@ -52,11 +52,42 @@ api:
     digest: sha256:<the release image digest>
 ```
 
-The chart refuses a digest that is not `sha256:` and 64 lowercase hex characters. The OPA and OpenTelemetry collector images ship pinned by digest.
+The chart refuses a digest that is not `sha256:` and 64 lowercase hex characters. The OPA, OpenTelemetry collector and Envoy images ship pinned by digest.
 
 **Values are schema-checked.** The chart carries `values.schema.json`. Helm refuses an unknown key in a section the chart owns, so a typo such as `api.replcas` fails the install instead of being ignored. The Ory subchart sections, `global` and Kubernetes pass-through maps (`env`, `resources`, `nodeSelector`, `tolerations`, `affinity`, annotations) stay open.
 
 **Overload.** Each API replica runs at most `api.concurrency.maxInFlight` gateway requests (default 512) and queues up to `maxQueued` (256) for at most `queueTimeout` (2s); beyond that it answers `503 SERVER_OVERLOADED` with `Retry-After`. Operator routes and callers' self-service routes each have slots of their own (`adminMaxInFlight`, `adminMaxQueued`, 64 each). Probes are exempt. See [load shedding](high-availability.md#load-shedding) before you change them.
+
+## The egress bridge is on by default
+
+Both the full chart and the portable package install `aiplex-egress`: Envoy and
+`aiplex-egress-extproc` in one pod, wired to the chart's own `aiplex-api`
+Service. Harnesses that keep their native provider sign-in send model calls
+through it, and each call is admitted, policy-checked, quota-reserved and
+settled by the API before Envoy forwards it. What it enforces, and what the
+network must still enforce, is in
+[enforced egress](enforced-egress.md#the-egress-bridge-in-the-helm-chart).
+`helm upgrade --wait` also waits for these pods, so the
+`aiplex-egress-extproc` image of the same release (and `envoyproxy/envoy`) must
+be pullable from the cluster.
+
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `egress.enabled` | `true` | `false` leaves the bridge out entirely. |
+| `egress.replicas` / `egress.autoscaling` | `2` / off | Two or more pods add a disruption budget, spread and surge-only rollouts. The HPA scales on the Envoy container's CPU. |
+| `egress.identityHeader` | `x-aiplex-caller-token` | Header carrying the caller's own AIPlex token. Envoy strips it before any provider or token endpoint. Required; provider credential headers are refused. |
+| `egress.accessPoint` | `""` | Access point sent with every evaluation. |
+| `egress.governedHosts` / `egress.exemptAuthHosts` | envoylite defaults | Provider hosts the bridge governs, and token endpoints passed through uninspected. Other hosts get `403`. |
+| `egress.timeoutMs`, `maxRequestBodyBytes`, `streamIdleTimeoutSeconds` | `5000`, 8 MiB, `1800` | Decision deadline, buffered request limit, stream idle limit. |
+| `egress.allowNonHumanWorkload` | `false` | Refuse service-account callers unless `true`. |
+| `egress.requireBaicTokenBudget` | `false` | Require a confirmed per-user USD budget for Business AI Code generation. |
+| `egress.clientNamespaces` | `[]` | With `mesh.enabled`: namespaces admitted to the bridge. Empty admits any workload with a mesh identity. |
+| `egress.port` | `8080` | Envoy listener and Service port. |
+| `egress.image` | `<global.registry>/aiplex-egress-extproc:<appVersion>` | The bridge, also used by the init container that renders `envoy.yaml`. |
+| `egress.envoy.image`, `maxHeapBytes`, `resources` | `v1.40.2` by digest, 384 MiB, 512Mi limit | Envoy; keep the heap ceiling at about 75–85% of the memory limit. |
+
+The chart installs no NetworkPolicy. Blocking direct provider access from
+harness namespaces is the cluster's job.
 
 ## Require an approved Antigravity process on GKE
 

@@ -145,6 +145,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if len(os.Args) > 1 && os.Args[1] == renderEnvoyCommand {
+		if err := runRenderEnvoy(os.Args[2:], os.Stderr); err != nil {
+			slog.Error("render-envoy failed", "error", err)
+			os.Exit(2)
+		}
+		return
+	}
+
 	cfg, err := parseConfig(os.Args[1:], os.LookupEnv, io.Discard)
 	if err != nil {
 		slog.Error("invalid configuration", "error", err)

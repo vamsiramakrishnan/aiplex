@@ -96,6 +96,15 @@ func configVariants() []configVariant {
 		{"egress-standalone-downstream-mtls", Request{EgressProxy: &EgressProxy{
 			ExtProcUpstream: "https://processor.example:9443", DownstreamMTLS: true,
 		}}},
+		// The Helm chart's default (deploy/helm/aiplex/templates/egress.yaml).
+		{"egress-helm-chart-default", Request{
+			Name: "aiplex-egress", ListenPort: 8080, AdminPort: 9901,
+			AIPlexUpstream: "http://aiplex-api.aiplex-system.svc.cluster.local:8080",
+			EgressProxy: &EgressProxy{
+				ExtProcUpstream: "http://127.0.0.1:9443", IdentityHeader: "x-aiplex-caller-token",
+				GovernedHosts: DefaultGovernedEgressHosts(), ExemptAuthHosts: DefaultExemptAuthHosts(),
+			},
+		}},
 		{"egress-compose-iap", Request{Mode: ModeDockerSidecar, EnableIAP: true, IAPAudience: variantIAPAudience, EnableOTLP: true, AccessPointID: "eng",
 			EgressProxy: &EgressProxy{ExtProcUpstream: "http://127.0.0.1:9090", TimeoutMS: 2500}}},
 	}

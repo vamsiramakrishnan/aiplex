@@ -266,6 +266,88 @@ authz:
       cpu: 500m
       memory: 128Mi
 
+# ─── Egress bridge (on by default) ───
+# Envoy plus aiplex-egress-extproc in one pod (templates/egress.yaml). Harnesses
+# that keep their native provider sign-in send model calls here; each call is
+# admitted, policy-checked, quota-reserved and settled through the API's
+# /api/v1/egress/evaluate and /settle before Envoy forwards it to the provider.
+# Unlisted hosts get 403. It listens on plain HTTP inside the cluster, routes
+# by the request's Host, and is not a CONNECT proxy: block direct provider
+# paths in the network as well. See docs/enforced-egress.md.
+# Set enabled: false to leave it out. The chart publishes it on no Gateway.
+egress:
+  enabled: true
+  replicas: 2
+  # Optional HPA on the Envoy container's CPU (replaces replicas).
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    behavior: {}
+  # Access point passed to every /evaluate call. Empty: the API decides from
+  # the caller and the request.
+  accessPoint: ""
+  # Callers send their own AIPlex token in this header ("Bearer <token>" or
+  # the bare token). The bridge passes it to the API, which verifies it, and
+  # Envoy strips it before any provider or token endpoint sees it. Never a
+  # provider credential header.
+  identityHeader: x-aiplex-caller-token
+  # Provider hosts the bridge governs, and token endpoints that pass without
+  # inspection. These are the envoylite defaults.
+  governedHosts:
+  - businessaicode.googleapis.com
+  - cloudcode-pa.googleapis.com
+  - generativelanguage.googleapis.com
+  - aiplatform.googleapis.com
+  - api.anthropic.com
+  - api.openai.com
+  exemptAuthHosts:
+  - sts.googleapis.com
+  - oauth2.googleapis.com
+  - accounts.google.com
+  - iamcredentials.googleapis.com
+  # Envoy listener and Service port.
+  port: 8080
+  timeoutMs: 5000                    # each evaluate/settle decision, 1..30000
+  maxRequestBodyBytes: 8388608       # buffered request limit, 1024..67108864
+  streamIdleTimeoutSeconds: 1800     # 60..86400
+  # Service-account callers are refused unless this is true.
+  allowNonHumanWorkload: false
+  # Require a confirmed per-user USD token budget for BAIC generation.
+  requireBaicTokenBudget: false
+  # With mesh.enabled: namespaces whose workloads may call the bridge. Empty:
+  # any workload with a mesh identity.
+  clientNamespaces: []
+  terminationGracePeriodSeconds: 60
+  image:
+    repository: ""  # defaults to global.registry/aiplex-egress-extproc
+    tag: ""         # defaults to the chart appVersion
+    digest: ""      # sha256:<64 hex>; replaces the tag when set
+  resources:        # the bridge and the render-envoy init container
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  envoy:
+    # The Envoy release pkg/envoylite renders and validates against
+    # (envoylite.EnvoyImage), pinned by digest.
+    image:
+      repository: envoyproxy/envoy
+      tag: v1.40.2
+      digest: sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
+    # Envoy's overload ceiling: about 75-85% of resources.limits.memory.
+    maxHeapBytes: 402653184
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+
 # ─── AIPlex Console ───
 console:
   enabled: true

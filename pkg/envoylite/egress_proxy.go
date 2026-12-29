@@ -498,9 +498,11 @@ func exemptAuthVirtualHost(req Request, host string) *routev3.VirtualHost {
 		skip[filterJWTAuthn] = disabledJWT()
 	}
 	return &routev3.VirtualHost{
-		Name:                   "exempt_" + egressVHostSuffix(host),
-		Domains:                []string{host, host + ":*"},
-		RequestHeadersToRemove: egressHeaderStripList(""),
+		Name:    "exempt_" + egressVHostSuffix(host),
+		Domains: []string{host, host + ":*"},
+		// The identity header carries the caller's AIPlex token. A client that
+		// sends it on every request must not leak it to a token endpoint.
+		RequestHeadersToRemove: egressHeaderStripList(req.EgressProxy.IdentityHeader),
 		RetryPolicy:            safeRetryPolicy(),
 		Routes: []*routev3.Route{{
 			Match:                prefixMatch("/"),

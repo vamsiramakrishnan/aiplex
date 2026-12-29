@@ -21,7 +21,7 @@ def check_session_reconciliation(render, identity):
                          "--set-json", "sessionReconciliation=" + json.dumps(options), error=error)
         if error:
             return
-        assert sorted(i["kind"] for i in objects) == ["CronJob", "Deployment", "PodDisruptionBudget", "Service", "ServiceAccount"]
+        assert sorted(i["kind"] for i in objects) == sorted(["CronJob", *BASE_KINDS])
         spec, = [i["spec"] for i in objects if i["kind"] == "CronJob"]
         assert spec["concurrencyPolicy"] == "Forbid" and spec["timeZone"] == "Etc/UTC"
         assert spec["schedule"] == settings.get("schedule", "17 2 * * *")
@@ -57,6 +57,50 @@ def check_session_reconciliation(render, identity):
         check(apply=True, maxDestroy=limit, error="sessionReconciliation.maxDestroy")
 
 
+# The API, and the egress bridge that is on by default (templates/egress.yaml).
+BASE_KINDS = sorted(["ConfigMap", "Deployment", "Deployment", "PodDisruptionBudget", "PodDisruptionBudget",
+                     "Service", "Service", "ServiceAccount"])
+
+
+def api_pod(objects):
+    return next(i["spec"]["template"]["spec"] for i in objects
+                if i["kind"] == "Deployment" and i["metadata"]["name"] == "aiplex-api")
+
+
+def check_egress(render, identity, plain):
+    bridge, = [i for i in plain if i["kind"] == "Deployment" and i["metadata"]["name"] == "aiplex-egress"]
+    pod = bridge["spec"]["template"]["spec"]
+    assert pod["automountServiceAccountToken"] is False
+    assert [c["name"] for c in pod["containers"]] == ["envoy", "bridge"]
+    init, = pod["initContainers"]
+    assert init["image"].startswith("ghcr.io/vamsiramakrishnan/aiplex-egress-extproc:")
+    assert init["args"][0] == "render-envoy"
+    for c in [init, *pod["containers"]]:
+        assert c["securityContext"]["readOnlyRootFilesystem"] and c["securityContext"]["capabilities"]["drop"] == ["ALL"]
+        # No secret reaches the bridge: callers bring their own token.
+        assert "envFrom" not in c and all("valueFrom" not in e for e in c.get("env", []))
+    env = {e["name"]: e["value"] for e in pod["containers"][1]["env"]}
+    assert env["AIPLEX_EGRESS_AIPLEX_URL"] == "http://aiplex-api.aiplex-system.svc.cluster.local:8080"
+    assert env["AIPLEX_EGRESS_LISTEN_ADDR"] == "127.0.0.1:9443"
+    request = json.loads(next(i for i in plain if i["kind"] == "ConfigMap")["data"]["request.json"])
+    assert request["egress_proxy"]["ext_proc_upstream"] == "http://127.0.0.1:9443"
+    assert request["egress_proxy"]["identity_header"] == env["AIPLEX_EGRESS_IDENTITY_HEADER"]
+    assert ",".join(request["egress_proxy"]["exempt_auth_hosts"]) == env["AIPLEX_EGRESS_EXEMPT_AUTH_HOSTS"]
+    off = render("--set", identity, "--set", "egress.enabled=false")
+    assert sorted(i["kind"] for i in off) == ["Deployment", "PodDisruptionBudget", "Service", "ServiceAccount"]
+    assert render("--set", identity, "--set", "egress=null") == off
+    ap = render("--set", identity, "--set", "egress.accessPoint=engineering")
+    bridge, = [i for i in ap if i["kind"] == "Deployment" and i["metadata"]["name"] == "aiplex-egress"]
+    env = {e["name"]: e["value"] for e in bridge["spec"]["template"]["spec"]["containers"][1]["env"]}
+    assert env["AIPLEX_EGRESS_ACCESS_POINT"] == "engineering"
+    for setting, error in [("egress.identityHeader=", "egress.identityHeader"),
+                           ("egress.identityHeader=authorization", "egress.identityHeader"),
+                           ("egress.enabled=yes", "egress.enabled"),
+                           ("egress.timeoutMs=0", "egress.timeoutMs"),
+                           ("egress.governedHosts=null", "egress.governedHosts")]:
+        render("--set", identity, "--set-string" if "enabled" in setting else "--set", setting, error=error)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["bash", ROOT / "tools/render-chart.sh", "--package", tmp], check=True)
@@ -77,21 +121,22 @@ def main():
         render(error="JWT_ISSUER")
         identity = "api.env.JWT_ISSUER=https://id.example,api.env.JWT_AUDIENCE=api,api.env.JWT_JWKS_URL=https://id.example/keys"
         plain = render("--set", identity)
-        assert sorted(i["kind"] for i in plain) == ["Deployment", "PodDisruptionBudget", "Service", "ServiceAccount"]
+        assert sorted(i["kind"] for i in plain) == BASE_KINDS
+        check_egress(render, identity, plain)
         # Delete the new map at merge time to model an older chart's reused values.
         assert render("--set", identity, "--set", "sessionReconciliation=null") == plain
         check_session_reconciliation(render, identity)
         gke = render("--set", identity, "--set", "global.projectId=fleet,api.storage.backend=firestore",
                      "--set", "api.baicProcessVerifier.name=aiplex-baic-v1,api.baicProcessVerifier.key=verifier.json")
-        pod = next(i["spec"]["template"]["spec"] for i in gke if i["kind"] == "Deployment")
+        pod = api_pod(gke)
         env = {item["name"]: item for item in pod["containers"][0]["env"]}
         assert env["AIPLEX_STORAGE_BACKEND"]["value"] == "firestore" and "AIPLEX_DATABASE_URL" not in env
         assert env["AIPLEX_BAIC_PROCESS_VERIFIER_FILE"]["value"] == "/etc/aiplex/baic/verifier.json"
         objs = render(*example)
         kinds = [obj["kind"] for obj in objs]
-        assert kinds.count("Deployment") == kinds.count("HTTPRoute") == 1
+        assert kinds.count("Deployment") == 2 and kinds.count("HTTPRoute") == 1
         assert "HorizontalPodAutoscaler" in kinds and "PeerAuthentication" in kinds
-        pod = next(i["spec"]["template"]["spec"] for i in objs if i["kind"] == "Deployment")
+        pod = api_pod(objs)
         assert pod["automountServiceAccountToken"] is False
         api, = pod["containers"]
         assert api["image"].startswith("ghcr.io/vamsiramakrishnan/aiplex-api:")

@@ -732,3 +732,28 @@ func TestEgressProxyDownstreamMTLS(t *testing.T) {
 		t.Fatal("incomplete downstream TLS policy")
 	}
 }
+
+// The identity header carries the caller's AIPlex token. Token endpoints skip
+// ext_proc, so Envoy itself must remove the header before they see it.
+func TestEgressProxyStripsIdentityHeaderOnExemptHosts(t *testing.T) {
+	_, hcm, _ := decodeBootstrap(t, Request{
+		Name: "egress-strip",
+		EgressProxy: &EgressProxy{
+			ExtProcUpstream: "http://127.0.0.1:9443",
+			IdentityHeader:  "x-aiplex-caller-token",
+		},
+	})
+	exempt := 0
+	for _, vh := range hcm.GetRouteConfig().GetVirtualHosts() {
+		if !strings.HasPrefix(vh.GetName(), "exempt_") {
+			continue
+		}
+		exempt++
+		if !slices.Contains(vh.GetRequestHeadersToRemove(), "x-aiplex-caller-token") {
+			t.Fatalf("exempt vhost %s forwards the identity header: %v", vh.GetName(), vh.GetRequestHeadersToRemove())
+		}
+	}
+	if exempt != len(DefaultExemptAuthHosts()) {
+		t.Fatalf("exempt vhosts = %d, want %d", exempt, len(DefaultExemptAuthHosts()))
+	}
+}

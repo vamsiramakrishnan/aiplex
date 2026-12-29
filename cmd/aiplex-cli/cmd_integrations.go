@@ -328,6 +328,7 @@ type envoyliteRenderOpts struct {
 	egressProxyExemptAuthHosts []string
 	egressProxyGovernedHosts   []string
 	egressProxyIdentityHeader  string
+	egress                     bool
 }
 
 func envoyliteRenderCmd() *cobra.Command {
@@ -335,7 +336,18 @@ func envoyliteRenderCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "render",
 		Short: "Render EnvoyLite configuration artifacts",
-		Example: `  aiplex envoylite render --mode standalone --upstream http://aiplex-api:8081 --out-dir ./envoy
+		Long: `Render EnvoyLite configuration artifacts.
+
+Flags you leave out come from the CLI's own configuration: --upstream from the
+API the CLI targets (--url, AIPLEX_URL or the current context; not in
+docker-compose mode, which runs its own API container), and --access-point from
+the current context (aiplex config set-context --access-point) or a running
+aiplex dev. --egress renders the egress bridge with the bridge on loopback next
+to Envoy and callers' tokens in the x-aiplex-caller-token header. Explicit flags
+always win. There is no tenant setting: the API takes the tenant from each
+caller's verified token.`,
+		Example: `  aiplex envoylite render --egress --out-dir ./egress
+  aiplex envoylite render --mode standalone --upstream http://aiplex-api:8081 --out-dir ./envoy
   aiplex envoylite render --mode docker-compose --upstream http://aiplex-api:8081 --iap --iap-audience /projects/123/global/backendServices/456
   aiplex envoylite render --mode standalone --egress-proxy-ext-proc-upstream https://egress-extproc.internal:9443 --out-dir ./envoy-egress`,
 		Args: cobra.NoArgs,
@@ -352,14 +364,15 @@ func registerEnvoyLiteRenderFlags(cmd *cobra.Command, opts *envoyliteRenderOpts)
 	cmd.Flags().StringVar(&opts.mode, "mode", envoylite.ModeStandalone, "Output mode: standalone, docker-compose, or envoy-gateway")
 	cmd.Flags().IntVar(&opts.listenPort, "listen-port", 8080, "Envoy listener port")
 	cmd.Flags().IntVar(&opts.adminPort, "admin-port", 9901, "Envoy loopback admin port")
-	cmd.Flags().StringVar(&opts.upstream, "upstream", "", "Upstream aiplex-api origin (defaults to localhost:8080, or aiplex-api:8080 in Compose)")
+	cmd.Flags().StringVar(&opts.upstream, "upstream", "", "Upstream aiplex-api origin (default: the API the CLI targets, else localhost:8080; aiplex-api:8080 in Compose)")
 	cmd.Flags().StringVar(&opts.authzMode, "authz-mode", "aiplex-authz", "ext_authz target: aiplex-authz, aiplex-api, or none")
 	cmd.Flags().StringVar(&opts.authzUp, "authz-upstream", "", "Upstream ext_authz origin (defaults to API upstream for aiplex-api, localhost:9191 for Rust)")
 	cmd.Flags().BoolVar(&opts.enableIAP, "iap", false, "Enable Google Cloud IAP JWT verification filter")
 	cmd.Flags().StringVar(&opts.iapAudience, "iap-audience", "", "Required Google Cloud IAP audience when --iap is set")
 	cmd.Flags().BoolVar(&opts.enableOTLP, "otlp", false, "Enable Envoy OpenTelemetry tracing export")
 	cmd.Flags().StringVar(&opts.otlpUp, "otlp-endpoint", "http://otel-collector:4317", "OTLP gRPC collector address")
-	cmd.Flags().StringVar(&opts.accessPoint, "access-point", "", "Optional access point ID for route annotations")
+	cmd.Flags().StringVar(&opts.accessPoint, "access-point", "", "Access point ID (default: the current context's saved access point, or a running aiplex dev's)")
+	cmd.Flags().BoolVar(&opts.egress, "egress", false, "Render the egress bridge preset with defaults (standalone: bridge at "+defaultEgressExtProcUpstream+")")
 	cmd.Flags().StringVar(&opts.namespace, "namespace", "aiplex-system", "Kubernetes namespace (envoy-gateway mode)")
 	cmd.Flags().StringVar(&opts.outDir, "out-dir", "", "Write rendered artifacts under this directory")
 	cmd.Flags().BoolVar(&opts.requireAP, "require-access-point", false, "Expose only access-point paths and exact health probes; also requires API-side enforcement")
@@ -381,6 +394,10 @@ func registerEnvoyLiteRenderFlags(cmd *cobra.Command, opts *envoyliteRenderOpts)
 }
 
 func runEnvoyLiteRender(cmd *cobra.Command, opts envoyliteRenderOpts) error {
+	defaults, err := applyEnvoyLiteDefaults(cmd, &opts)
+	if err != nil {
+		return err
+	}
 	req, err := buildEnvoyLiteRequest(cmd, opts)
 	if err != nil {
 		return err
@@ -402,12 +419,19 @@ func runEnvoyLiteRender(cmd *cobra.Command, opts envoyliteRenderOpts) error {
 		return nil
 	}
 	fmt.Printf("Rendered %d EnvoyLite artifact(s) for mode %s (%s)\n", len(bundle.Artifacts), bundle.Mode, bundle.Name)
+	for _, d := range defaults {
+		fmt.Printf("  default %s %s (from %s)\n", d.Flag, d.Value, d.Source)
+	}
 	for _, a := range bundle.Artifacts {
 		if opts.outDir != "" {
 			fmt.Printf("  wrote %s (%s)\n", filepath.Join(opts.outDir, a.Path), a.Format)
 		} else {
 			fmt.Printf("  %s (%s) — %s\n", a.Path, a.Format, a.Description)
 		}
+	}
+	if req.EgressProxy != nil && req.Mode == envoylite.ModeStandalone {
+		fmt.Println("\nRun the bridge next to Envoy:")
+		fmt.Println("  " + egressBridgeCommand(opts))
 	}
 	if opts.outDir == "" {
 		fmt.Println("\nPass --out-dir ./envoylite to write files to disk, or -o json to inspect contents.")

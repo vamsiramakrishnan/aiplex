@@ -89,6 +89,10 @@ type Context struct {
 	Project string `json:"project,omitempty"` // GCP project ID
 	Region  string `json:"region,omitempty"`  // GCP region
 	Domain  string `json:"domain,omitempty"`  // Custom domain
+	// AccessPoint is the access point commands that need one default to,
+	// such as `aiplex envoylite render`. Never a tenant: the API takes the
+	// tenant from the caller's verified token.
+	AccessPoint string `json:"access_point,omitempty"`
 }
 
 // Credentials stores auth tokens separately from config.

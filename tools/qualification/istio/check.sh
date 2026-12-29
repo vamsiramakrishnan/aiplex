@@ -80,7 +80,7 @@ helm install aiplex "$dir"/aiplex-*.tgz --kube-context "kind-$name" \
   --set api.availability.enabled=false,api.replicas=1 \
   --set api.env.JWT_ISSUER=https://issuer.example.com,api.env.JWT_AUDIENCE=aiplex-api \
   --set api.env.JWT_JWKS_URL=https://issuer.example.com/keys,api.env.AIPLEX_TENANT_ID=payments \
-  --set mesh.enabled=true,mesh.strictMtls=true \
+  --set mesh.enabled=true,mesh.strictMtls=true,egress.enabled=false \
   --set gateway.existing.enabled=true,gateway.existing.name=edge,gateway.existing.namespace=ingress \
   --set gateway.existing.sectionName=https,gateway.existing.hostname=ai.example.test \
   --set "gateway.existing.serviceAccount=$sa"

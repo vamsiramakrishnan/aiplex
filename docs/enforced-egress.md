@@ -386,7 +386,34 @@ When an enterprise forward proxy, Google Cloud Secure Web Proxy (SWP), Envoy `ex
 
 `cmd/aiplex-egress-extproc` (`aiplex-egress-extproc`) and the `envoylite.EgressProxy` preset (`pkg/envoylite/egress_proxy.go`) bridge Envoy HTTP external processing directly to `/api/v1/egress/evaluate` and `/settle` so enterprises can keep native IDE/CLI OAuth tokens untouched while enforcing identical QuotaPlex custom windows and 1P/3P `AccessPolicy` rules across all 6 wires (`businessaicode`, `cloudcode-pa`, `genai`, `anthropic`, `openai`, `antigravity-web`).
 
-Render a standalone Envoy config or Docker Compose sidecar bundle with `aiplex envoylite render`:
+The [Helm chart](#the-egress-bridge-in-the-helm-chart) runs the bridge by
+default. Outside Kubernetes, render a standalone Envoy config with one flag:
+
+```bash
+aiplex envoylite render --egress --out-dir ./egress
+```
+
+`--egress` puts the bridge on loopback next to Envoy
+(`--egress-proxy-ext-proc-upstream http://127.0.0.1:9443`) and, when neither
+`--iap` nor `--egress-proxy-ext-authz-upstream` supplies identity, reads each
+caller's AIPlex token from the `x-aiplex-caller-token` header
+(`--egress-proxy-identity-header`). Flags you leave out come from the CLI's own
+configuration, and the command prints each one it filled in and where from:
+
+| Flag | Default source |
+| --- | --- |
+| `--upstream` | The API the CLI targets: `--url`, `AIPLEX_URL`, then the current context. Not in `--mode docker-compose`, which runs its own `aiplex-api` container. A URL with a base path is refused; pass the origin. |
+| `--access-point` | The current context's saved access point (`aiplex config set-context <name> --access-point <id>`) when the CLI targets that context's API, else the access point a running `aiplex dev` seeded when the CLI targets it. |
+
+Explicit flags always win. There is no tenant setting: the API takes the tenant
+from each caller's verified token. In standalone mode the command also prints
+the matching `aiplex-egress-extproc` command line (API URL, identity header,
+access point). Settings that are still missing are listed together in one
+error, for example `--egress-proxy-ext-proc-upstream` in Compose mode, where
+the bridge runs in its own container and needs an `https://` origin, and
+`--iap-audience` with `--iap`.
+
+A Docker Compose sidecar bundle with every option spelled out:
 
 ```bash
 aiplex envoylite render \
@@ -401,8 +428,14 @@ aiplex envoylite render \
   --out-dir ./egress-proxy
 ```
 
+* **Identity header:** the configured `identity_header` carries the caller's
+  own AIPlex token (`Bearer <token>` or the bare token). The bridge passes it
+  to `/api/v1/egress/evaluate`, where the API verifies it. Envoy removes it
+  before dispatch on governed hosts and, since this release, on exempt token
+  hosts too, so a client that sends it on every request does not disclose it
+  to `sts.googleapis.com` or the other exempt endpoints.
 * **Preset constraints and defaults:** `EgressProxy` is supported in `--mode standalone` (`envoy.yaml`) and `--mode docker-compose` (`envoy.yaml` plus `docker-compose.envoylite.yaml` containing the `aiplex-egress-extproc` service). It is rejected in `--mode envoy-gateway`, mutually exclusive with `--ext-proc-upstream`, and defaults `--authz-mode` to `none` (refusing HTTP `ext_authz` because identity is read from verified dynamic metadata such as `jwt_authn` IAP or gRPC `ext_authz`). `ext_proc_upstream` requires `https://` unless pointing at loopback (`127.0.0.1`, `localhost`, or `[::1]`).
-* **Exact `aiplex envoylite render` flags and `EgressProxy` fields:** [`--egress-proxy-downstream-mtls`](egress-identity.md#connect-a-managed-broker-directly) (`downstream_mtls`, standalone mode, default off), [`--egress-proxy-ext-authz-upstream`](egress-identity.md) (`ext_authz_upstream`, optional trusted gRPC service for explicitly selected BAIC hosts), `--egress-proxy-ext-proc-upstream` (`ext_proc_upstream`), `--egress-proxy-timeout-ms` (`timeout_ms`, `1..30000`, default `5000`), `--egress-proxy-max-request-body-bytes` (`max_request_body_bytes`, `1024..67108864`, default `8388608` / 8 MiB; the per-request `request_body_buffer_limit` on governed hosts, while listener and cluster connection buffers stay at 1 MiB), `--egress-proxy-stream-idle-timeout-seconds` (`stream_idle_timeout_seconds`, `60..86400`, default `1800`), `--egress-proxy-exempt-auth-hosts` (`exempt_auth_hosts`), `--egress-proxy-governed-hosts` (`governed_hosts`), and `--egress-proxy-identity-header` (`identity_header`). In JSON/YAML `envoylite.Request`, `egress_proxy` also supports `upstream_overrides` and `metadata_namespaces`.
+* **Exact `aiplex envoylite render` flags and `EgressProxy` fields:** `--egress` (the defaults above; any `--egress-proxy-*` flag overrides its default), [`--egress-proxy-downstream-mtls`](egress-identity.md#connect-a-managed-broker-directly) (`downstream_mtls`, standalone mode, default off), [`--egress-proxy-ext-authz-upstream`](egress-identity.md) (`ext_authz_upstream`, optional trusted gRPC service for explicitly selected BAIC hosts), `--egress-proxy-ext-proc-upstream` (`ext_proc_upstream`), `--egress-proxy-timeout-ms` (`timeout_ms`, `1..30000`, default `5000`), `--egress-proxy-max-request-body-bytes` (`max_request_body_bytes`, `1024..67108864`, default `8388608` / 8 MiB; the per-request `request_body_buffer_limit` on governed hosts, while listener and cluster connection buffers stay at 1 MiB), `--egress-proxy-stream-idle-timeout-seconds` (`stream_idle_timeout_seconds`, `60..86400`, default `1800`), `--egress-proxy-exempt-auth-hosts` (`exempt_auth_hosts`), `--egress-proxy-governed-hosts` (`governed_hosts`), and `--egress-proxy-identity-header` (`identity_header`). In JSON/YAML `envoylite.Request`, `egress_proxy` also supports `upstream_overrides` and `metadata_namespaces`.
 * **Auth host bypass & fail-closed host allowlist:** By default, token/OAuth hosts (`sts.googleapis.com`, `oauth2.googleapis.com`, `accounts.google.com`, `iamcredentials.googleapis.com`) bypass both `jwt_authn` and `ext_proc` so client token exchanges are never body-inspected. Default governed model hosts are `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, `aiplatform.googleapis.com`, `api.anthropic.com`, and `api.openai.com`. Overlap between `exempt_auth_hosts` and `governed_hosts` is rejected at render time, and any unlisted destination host hits a catch-all virtual host returning `403`.
 * **`aiplex-egress-extproc` flags, env vars, and health probes:**
 
@@ -438,6 +471,74 @@ aiplex envoylite render \
   * For SSE responses, `SSEUsageAccumulator` (`pkg/egresscallout/sse_usage.go`) parses chunks in bounded `O(1)` memory (`DefaultMaxSSELineBytes = 256 KiB`, `DefaultMaxSSEEventBytes = 512 KiB`) without buffering the full stream in RAM. Framing is the shared WHATWG decoder in `pkg/sse` (CR, LF and CRLF line endings, also split across chunks); an oversized line or event is skipped and makes the usage unknown.
   * When Envoy fails before reaching upstream (for example HTTP `503` without `x-envoy-upstream-service-time`, or a stream closed before `allow` was committed), `abortPreDispatch` releases the reservation (or settles `aborted: true, usage_unknown: true` when no abort hook applies). On any mid-stream client/upstream disconnect, truncated SSE stream, unsupported `content-encoding`, or decompressed unary overflow, `aiplex-egress-extproc` settles `aborted: true` with `usage_unknown: true`, retaining unknown quota exposure (`status: "unknown"`, `error_class: "egress_aborted"` or `"usage_unknown"`, `source: "egress_callout"`) instead of counting zero.
 * **Single-hop scope invariants & BAIC overage attribution:** `aiplex-egress-extproc` is strictly scoped to single-hop admission, policy enforcement, and bounded streaming telemetry (`egress_callout`). It never performs multi-backend failover (`:authority` / `:path` / host rewriting), never injects model-picker or Anthropic `cache_control` breakpoints, and never proxies, mints, or reads client `Authorization` OAuth credentials. When a matched `google-businessaicode` surface has `allow_overage: true`, `billing_mode: "mixed"`, or mixed 1P/3P model families, both managed gateway routes and `egress_callout` records stamp `billing_tier: "unknown"` and emit `BAIC_OVERAGE_BILLING_TIER_UNKNOWN` diagnostics (even with delegated OAuth or direct WIF STS) rather than attributing potential pay-as-you-go spillover to `included_pool`.
+
+### The egress bridge in the Helm chart
+
+The chart (`deploy/helm/aiplex`) runs the bridge by default
+(`egress.enabled: true`, `templates/egress.yaml`). Each pod of the
+`aiplex-egress` Deployment holds:
+
+* an init container, `aiplex-egress-extproc render-envoy`, that renders
+  `envoy.yaml` from the `aiplex-egress` ConfigMap with the same renderer as
+  `aiplex envoylite render` (`pkg/envoylite`). The ConfigMap is built from the
+  values: governed and exempt hosts, timeouts, body limit, identity header and
+  access point. An invalid request stops the pod from starting;
+* Envoy (`envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb`,
+  the release `pkg/envoylite` is validated against) listening on `egress.port` (8080);
+* `aiplex-egress-extproc` from the same release as the chart, listening for
+  Envoy on `127.0.0.1:9443` only, with `/healthz` and `/readyz` on 9444. It
+  calls the chart's own API Service,
+  `http://aiplex-api.aiplex-system.svc.cluster.local:8080`.
+
+The `aiplex-egress` Service exposes port 8080 inside the cluster. The chart
+publishes it on no Gateway. With `mesh.enabled`, the AuthorizationPolicy
+`allow-egress-clients` admits workloads from `egress.clientNamespaces`, or any
+workload with a mesh identity when the list is empty. Two replicas get a
+disruption budget, zone and host spread and surge-only rollouts;
+`egress.autoscaling` scales on the Envoy container's CPU. Both containers run
+as non-root with a read-only root filesystem and no capabilities, and neither
+mounts a service-account token.
+
+The chart holds no secret for the bridge. Callers send their own AIPlex token
+in `egress.identityHeader` (default `x-aiplex-caller-token`). Without IAP or an
+ext_authz identity service in front, that header is the only identity source,
+so the chart refuses an empty value or a provider credential header.
+
+Turn it off with `--set egress.enabled=false`. The image is
+`<global.registry>/aiplex-egress-extproc:<appVersion>` by default; mirror it
+next to `aiplex-api`, or set `egress.image.repository`/`digest`. The Cloud
+Build pipeline (`deploy/cloudbuild/cloudbuild.yaml`) builds, signs and deploys
+it by digest, and the Terraform Binary Authorization policy admits
+`docker.io/envoyproxy/*`.
+
+What the in-chart bridge does and does not do:
+
+* It enforces admission, access policy, hooks, QuotaPlex reservation and
+  settlement for requests that reach it on a governed host, and answers `403`
+  for any other host.
+* It listens on plain HTTP and routes by the request's `Host`/`:authority`. A
+  client must send the request with the provider's host as authority, for
+  example through a TLS-terminating forward proxy or an egress gateway that
+  forwards to the Service. A harness base URL pointing at
+  `http://aiplex-egress...:8080` alone does not work: the authority would be
+  the Service name, and Envoy refuses it.
+* It is not an HTTP CONNECT proxy and does not intercept TLS. `HTTPS_PROXY`
+  pointing at it does not work.
+* It does not block anything by existing. The workstation, sandbox or pod
+  network must still block direct paths to providers
+  ([above](#make-the-approved-network-path-mandatory)), for example with a
+  Kubernetes NetworkPolicy or mesh egress policy on the harness namespaces; the
+  chart installs none.
+* It is reachable only inside the cluster. Laptops and workstations need their
+  own path to it (an internal load balancer with downstream mTLS, or a
+  standalone render) and their own network controls.
+* The pod has not been run in a cluster. The chart's request is rendered and
+  turned into `envoy.yaml` by `tests/e2e/helm_egress_test.go`, the manifests are
+  checked by `tools/check-chart-overlays.py`, `check-mesh.py` and
+  `check-portable.py`, and the same request is the `egress-helm-chart-default`
+  variant that `.github/workflows/envoy-config.yml` validates with the Envoy
+  binary. The kind qualifications (`tools/qualification/`) install the chart
+  with `egress.enabled=false`, because they build only the API image.
 
 ## Managed Chrome and Edge MDM with the MV3 companion
 

@@ -69,6 +69,18 @@ def main():
     assert all(p["spec"]["mtls"]["mode"] == "STRICT" for p in peers)
     policies = {p["metadata"]["name"]: p["spec"] for p in objects(shared, "AuthorizationPolicy")
                 if p["metadata"]["namespace"] == "aiplex-system"}
+    # The egress bridge admits harnesses from other namespaces: any mesh
+    # identity by default, or the listed namespaces.
+    egress = {"matchLabels": {"app.kubernetes.io/name": "aiplex-egress"}}
+    assert policies.pop("allow-egress-clients") == {
+        "selector": egress, "action": "ALLOW",
+        "rules": [{"from": [{"source": {"principals": ["*"]}}], "to": [{"operation": {"ports": ["8080"]}}]}],
+    }
+    listed = render({**SHARED, "egress.clientNamespaces": "{harness-a,harness-b}"})
+    rule, = [p for p in objects(listed, "AuthorizationPolicy") if p["metadata"]["name"] == "allow-egress-clients"]
+    assert rule["spec"]["rules"][0]["from"] == [{"source": {"namespaces": ["harness-a", "harness-b"]}}]
+    off = render({**SHARED, "egress.enabled": "false"})
+    assert "allow-egress-clients" not in {p["metadata"]["name"] for p in objects(off, "AuthorizationPolicy")}
     for name, action, operation in [
         ("allow-gateway-access-points", "ALLOW", {"paths": ["/ap/*"], "ports": ["8080"]}),
         ("deny-gateway-other-api-paths", "DENY", {"notPaths": ["/ap/*"]}),
@@ -94,6 +106,7 @@ def main():
         peer, = objects(resources, "PeerAuthentication")
         assert peer["spec"]["mtls"]["mode"] == "STRICT"
         rules = objects(resources, "AuthorizationPolicy")
+        # systemOnly leaves the bridge outside the namespace-wide policies.
         assert {rule["metadata"]["name"] for rule in rules} == set(policies)
         for policy in [peer, *rules]:
             assert policy["spec"]["selector"] == {"matchLabels": {"app.kubernetes.io/name": "aiplex-api"}}

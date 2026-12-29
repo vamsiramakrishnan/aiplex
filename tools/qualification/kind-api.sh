@@ -72,8 +72,10 @@ phase=install
 helm install aiplex "$previous" "${options[@]}" "${values[@]}" --set "api.image.tag=$name-old,api.bootstrapAdminGroup=operators"
 check_api 1 "$previous" "$name-old" operators
 phase=upgrade
+# The egress bridge (on by default since 2.3.1) needs release images this run
+# does not build; the API path is what this check covers.
 helm upgrade aiplex "${current[0]}" "${options[@]}" "${values[@]}" --reset-values \
-  --set "api.image.tag=$name,api.bootstrapAdminGroup=platform"
+  --set "api.image.tag=$name,api.bootstrapAdminGroup=platform" --set egress.enabled=false
 check_api 2 "${current[0]}" "$name" platform
 phase=rollback
 helm rollback aiplex 1 "${options[@]}"

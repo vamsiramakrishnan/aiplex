@@ -1,0 +1,285 @@
+{{- /*
+The egress bridge (docs/enforced-egress.md#the-egress-bridge-in-the-helm-chart),
+on by default. One pod holds Envoy and aiplex-egress-extproc:
+
+  client --HTTP, provider Host--> Envoy :8080 --ext_proc, loopback--> bridge
+  bridge --> aiplex-api /api/v1/egress/evaluate and /settle
+  Envoy --TLS--> governed provider host (only after the bridge allows it)
+
+An init container renders the Envoy bootstrap with the same Go renderer as
+`aiplex envoylite render` (pkg/envoylite), from the request in the ConfigMap
+below, using the bridge image of this release. The chart holds no secrets:
+callers present their own AIPlex token in egress.identityHeader, and the API
+verifies it on every request.
+
+This is not a CONNECT proxy and does not intercept TLS. Clients must send
+plain HTTP with the provider's host as :authority, and the network must still
+block direct paths to providers.
+*/ -}}
+{{- $egress := .Values.egress | default dict }}
+{{- if not (kindIs "bool" (dig "enabled" false $egress)) }}{{ fail "egress.enabled must be a boolean" }}{{ end }}
+{{- if dig "enabled" false $egress }}
+{{- $ns := include "aiplex.namespace" . }}
+{{- $identityHeader := toString ($egress.identityHeader | default "") }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]{0,127}$" $identityHeader) }}
+{{- fail "egress.identityHeader must be a lowercase header name: callers send their AIPlex token in it, and without one the bridge refuses every request" }}
+{{- end }}
+{{- if has $identityHeader (list "authorization" "proxy-authorization" "x-api-key" "x-goog-api-key" "api-key" "cookie" "set-cookie" "host") }}
+{{- fail (printf "egress.identityHeader %q is a provider credential or transport header; choose a dedicated header such as x-aiplex-caller-token" $identityHeader) }}
+{{- end }}
+{{- if not $egress.governedHosts }}{{ fail "egress.governedHosts must list at least one provider host" }}{{ end }}
+{{- $port := int ($egress.port | default 8080) }}
+{{- $envoy := $egress.envoy | default dict }}
+{{- $request := dict
+  "name" "aiplex-egress"
+  "mode" "standalone"
+  "listen_port" $port
+  "admin_port" 9901
+  "aiplex_upstream" (printf "http://aiplex-api.%s.svc.cluster.local:8080" $ns)
+  "enable_iap" false
+  "enable_otlp" false
+  "access_point_id" (toString ($egress.accessPoint | default ""))
+  "limits" (dict "max_heap_bytes" (int64 ($envoy.maxHeapBytes | default 402653184)))
+  "egress_proxy" (dict
+    "ext_proc_upstream" "http://127.0.0.1:9443"
+    "timeout_ms" (int ($egress.timeoutMs | default 5000))
+    "max_request_body_bytes" (int ($egress.maxRequestBodyBytes | default 8388608))
+    "stream_idle_timeout_seconds" (int ($egress.streamIdleTimeoutSeconds | default 1800))
+    "governed_hosts" $egress.governedHosts
+    "exempt_auth_hosts" ($egress.exemptAuthHosts | default list)
+    "identity_header" $identityHeader) }}
+{{- if not $request.access_point_id }}{{ $_ := unset $request "access_point_id" }}{{ end }}
+{{- $plan := include "aiplex.componentReplicas" (dict "replicas" $egress.replicas "autoscaling" $egress.autoscaling "field" "egress") }}
+{{- $multi := or (eq $plan "autoscaled") (gt (int $plan) 1) }}
+{{- $requestJSON := toPrettyJson $request }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aiplex-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+    app.kubernetes.io/name: aiplex-egress
+    app.kubernetes.io/component: egress
+data:
+  # envoylite.Request; `aiplex-egress-extproc render-envoy` turns it into envoy.yaml.
+  request.json: |
+    {{- $requestJSON | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiplex-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+    app.kubernetes.io/name: aiplex-egress
+    app.kubernetes.io/component: egress
+spec:
+  {{- if ne $plan "autoscaled" }}
+  replicas: {{ $plan }}
+  {{- end }}
+  {{- if $multi }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Governed calls fail closed while no bridge pod is ready.
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiplex-egress
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: aiplex-egress
+      annotations:
+        checksum/request: {{ $requestJSON | sha256sum }}
+    spec:
+      # Neither container talks to the Kubernetes API.
+      automountServiceAccountToken: false
+      {{- if $multi }}
+      {{- include "aiplex.softSpread" (dict "name" "aiplex-egress") | nindent 6 }}
+      {{- end }}
+      # Model streams can last many minutes; give them time to finish.
+      terminationGracePeriodSeconds: {{ $egress.terminationGracePeriodSeconds | default 60 }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: render-envoy
+        image: {{ include "aiplex.imageRef" (dict "image" $egress.image "repository" (printf "%s/aiplex-egress-extproc" .Values.global.registry) "tag" .Chart.AppVersion "field" "egress.image") | quote }}
+        args: ["render-envoy", "--request", "/etc/aiplex-egress/request.json", "--out", "/etc/envoy/envoy.yaml"]
+        securityContext:
+          # distroless/static:nonroot (Dockerfile.release-egress-extproc).
+          runAsUser: 65532
+          runAsGroup: 65532
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          {{- toYaml $egress.resources | nindent 10 }}
+        volumeMounts:
+        - name: request
+          mountPath: /etc/aiplex-egress
+          readOnly: true
+        - name: envoy-config
+          mountPath: /etc/envoy
+      containers:
+      - name: envoy
+        image: {{ include "aiplex.imageRef" (dict "image" $envoy.image "repository" "envoyproxy/envoy" "tag" "v1.40.2" "field" "egress.envoy.image") | quote }}
+        command: ["/usr/local/bin/envoy"]
+        args: ["-c", "/etc/envoy/envoy.yaml", "--disable-hot-restart", "--log-level", "info"]
+        securityContext:
+          # The envoy user of the upstream image.
+          runAsUser: 101
+          runAsGroup: 101
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        ports:
+        - containerPort: {{ $port }}
+          name: http
+        resources:
+          {{- toYaml $envoy.resources | nindent 10 }}
+        # The admin interface listens on loopback only, so the probes check
+        # the listener socket; pod readiness also waits for the bridge.
+        readinessProbe:
+          tcpSocket:
+            port: http
+          periodSeconds: 5
+        livenessProbe:
+          tcpSocket:
+            port: http
+          periodSeconds: 10
+        volumeMounts:
+        - name: envoy-config
+          mountPath: /etc/envoy
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      - name: bridge
+        image: {{ include "aiplex.imageRef" (dict "image" $egress.image "repository" (printf "%s/aiplex-egress-extproc" .Values.global.registry) "tag" .Chart.AppVersion "field" "egress.image") | quote }}
+        securityContext:
+          runAsUser: 65532
+          runAsGroup: 65532
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        ports:
+        - containerPort: 9444
+          name: health
+        env:
+        - name: AIPLEX_EGRESS_AIPLEX_URL
+          value: {{ $request.aiplex_upstream | quote }}
+        # Only Envoy in this pod can reach the processor.
+        - name: AIPLEX_EGRESS_LISTEN_ADDR
+          value: "127.0.0.1:9443"
+        - name: AIPLEX_EGRESS_HEALTH_ADDR
+          value: "0.0.0.0:9444"
+        - name: AIPLEX_EGRESS_PROXY_ID
+          value: "aiplex-egress"
+        {{- with $request.access_point_id }}
+        - name: AIPLEX_EGRESS_ACCESS_POINT
+          value: {{ . | quote }}
+        {{- end }}
+        - name: AIPLEX_EGRESS_IDENTITY_HEADER
+          value: {{ $identityHeader | quote }}
+        - name: AIPLEX_EGRESS_METADATA_NAMESPACES
+          value: "envoy.filters.http.ext_authz,envoy.filters.http.jwt_authn"
+        - name: AIPLEX_EGRESS_EXEMPT_AUTH_HOSTS
+          value: {{ join "," ($egress.exemptAuthHosts | default list) | quote }}
+        - name: AIPLEX_EGRESS_MAX_REQUEST_BODY_BYTES
+          value: {{ $request.egress_proxy.max_request_body_bytes | quote }}
+        - name: AIPLEX_EGRESS_EVALUATE_TIMEOUT
+          value: {{ printf "%dms" $request.egress_proxy.timeout_ms | quote }}
+        - name: AIPLEX_EGRESS_SETTLE_TIMEOUT
+          value: {{ printf "%dms" $request.egress_proxy.timeout_ms | quote }}
+        - name: AIPLEX_EGRESS_ALLOW_NON_HUMAN_WORKLOAD
+          value: {{ dig "allowNonHumanWorkload" false $egress | toString | quote }}
+        - name: AIPLEX_EGRESS_REQUIRE_BAIC_TOKEN_BUDGET
+          value: {{ dig "requireBaicTokenBudget" false $egress | toString | quote }}
+        - name: AIPLEX_EGRESS_LOG_LEVEL
+          value: "info"
+        resources:
+          {{- toYaml $egress.resources | nindent 10 }}
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+      volumes:
+      - name: request
+        configMap:
+          name: aiplex-egress
+      - name: envoy-config
+        emptyDir:
+          sizeLimit: 8Mi
+      - name: tmp
+        emptyDir:
+          sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiplex-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+    app.kubernetes.io/name: aiplex-egress
+spec:
+  selector:
+    app.kubernetes.io/name: aiplex-egress
+  ports:
+  - name: http
+    port: {{ $port }}
+    targetPort: http
+    appProtocol: http
+{{- $clients := $egress.clientNamespaces | default list }}
+{{- $systemOnly := (.Values.namespaces | default dict).systemOnly }}
+{{- if and .Values.mesh.enabled (or $clients (not $systemOnly)) }}
+---
+# The namespace-wide policy admits only {{ $ns }}. Harnesses run elsewhere, so
+# admit them to the bridge listener: the listed namespaces, or else any
+# workload with a mesh identity. AIPlex still verifies each caller's token.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-egress-clients
+  namespace: {{ $ns }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiplex-egress
+  action: ALLOW
+  rules:
+  - from:
+    - source:
+        {{- if $clients }}
+        namespaces: {{ toJson $clients }}
+        {{- else }}
+        principals: ["*"]
+        {{- end }}
+    to:
+    - operation:
+        ports: [{{ $port | toString | quote }}]
+{{- end }}
+{{- if $multi }}
+---
+{{ include "aiplex.componentPDB" (dict "root" . "name" "aiplex-egress") }}
+{{- end }}
+{{- if eq $plan "autoscaled" }}
+---
+{{ include "aiplex.componentHPA" (dict "root" . "name" "aiplex-egress" "container" "envoy" "field" "egress.autoscaling" "autoscaling" $egress.autoscaling "resources" $envoy.resources) }}
+{{- end }}
+{{- end }}

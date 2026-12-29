@@ -67,6 +67,28 @@ def check_defaults():
     assert opa["readinessProbe"]["httpGet"]["path"] == "/health?plugins"
     assert "/data/data.json" in opa["args"]
     assert ("PodDisruptionBudget", "opa-ext-authz-pdb") in chart
+    check_egress_defaults(chart)
+
+
+def check_egress_defaults(chart):
+    """The egress bridge is on by default (docs/enforced-egress.md)."""
+    spec = chart[("Deployment", "aiplex-egress")]["spec"]
+    pod = spec["template"]["spec"]
+    envoy, bridge = pod["containers"]
+    assert envoy["image"].startswith("envoyproxy/envoy@sha256:")
+    assert envoy["readinessProbe"]["tcpSocket"]["port"] == "http"
+    assert bridge["readinessProbe"]["httpGet"]["path"] == "/readyz"
+    assert pod["initContainers"][0]["image"] == bridge["image"]
+    assert bridge["image"].endswith("/aiplex-egress-extproc:" + chart[("Deployment", "aiplex-api")]["spec"]["template"]["spec"]["containers"][0]["image"].rsplit(":", 1)[1])
+    assert spec["strategy"]["rollingUpdate"]["maxUnavailable"] == 0
+    assert ("PodDisruptionBudget", "aiplex-egress-pdb") in chart
+    assert chart[("Service", "aiplex-egress")]["spec"]["ports"][0]["port"] == 8080
+    off = render(settings={"egress.enabled": "false"})
+    assert not [key for key in off if "egress" in key[1]]
+    scaled = render(settings={"egress.autoscaling.enabled": "true"})
+    assert scaled[("HorizontalPodAutoscaler", "aiplex-egress-hpa")]["spec"]["metrics"][0]["containerResource"]["container"] == "envoy"
+    assert "replicas" not in scaled[("Deployment", "aiplex-egress")]["spec"]
+    render(settings={"egress.replicas": 0}, error="egress")
 
 
 def check_overlays():
@@ -389,6 +411,8 @@ def check_schema():
         ({"api.storage.pool.maxOpenConnections": 5}, "maxOpenConnections"),
         ({"sessionReconciliation.backofLimit": 1}, "backofLimit"),
         ({"gateway.envoy.client.idleTimout": "1s"}, "idleTimout"),
+        ({"egress.identityHeadr": "x"}, "identityHeadr"),
+        ({"egress.envoy.maxHeap": 1}, "maxHeap"),
     ]:
         render(settings=settings, error=f"Additional property {key} is not allowed")
     for settings, key in [({"api.replicas": "two"}, "api.replicas"), ({"otel.protocol": "http"}, "otel.protocol"),

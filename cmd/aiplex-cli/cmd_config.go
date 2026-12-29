@@ -116,6 +116,7 @@ func configSetContextCmd() *cobra.Command {
 		project string
 		region  string
 		domain  string
+		ap      string
 	)
 
 	cmd := &cobra.Command{
@@ -147,6 +148,12 @@ func configSetContextCmd() *cobra.Command {
 				if !cmd.Flags().Changed("domain") {
 					domain = existing.Domain
 				}
+				if !cmd.Flags().Changed("access-point") {
+					ap = existing.AccessPoint
+				}
+			}
+			if ap != "" && !anvilAccessPoint.MatchString(ap) {
+				return usageError("invalid --access-point", "Use the access point ID, for example: --access-point engineering")
 			}
 
 			if !validAPIBase(url) {
@@ -157,6 +164,7 @@ func configSetContextCmd() *cobra.Command {
 				return err
 			}
 			cfg.SetContext(name, url, project, region, domain)
+			cfg.Contexts[name].AccessPoint = ap
 			if err := cfg.Save(); err != nil {
 				return fmt.Errorf("save config: %w", err)
 			}
@@ -172,6 +180,9 @@ func configSetContextCmd() *cobra.Command {
 			if domain != "" {
 				fmt.Printf("  Domain:  %s\n", domain)
 			}
+			if ap != "" {
+				fmt.Printf("  Access point: %s\n", ap)
+			}
 			return nil
 		},
 	}
@@ -180,6 +191,7 @@ func configSetContextCmd() *cobra.Command {
 	cmd.Flags().StringVar(&project, "project", "", "GCP project ID")
 	cmd.Flags().StringVar(&region, "region", "", "GCP region")
 	cmd.Flags().StringVar(&domain, "domain", "", "Custom domain")
+	cmd.Flags().StringVar(&ap, "access-point", "", "Default access point ID for commands that need one (envoylite render); \"\" clears it")
 	return cmd
 }
 

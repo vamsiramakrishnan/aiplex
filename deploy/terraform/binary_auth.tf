@@ -93,6 +93,10 @@ resource "google_binary_authorization_policy" "aiplex" {
   admission_whitelist_patterns {
     name_pattern = "docker.io/openpolicyagent/*"
   }
+  # Allow Envoy (the chart's egress bridge pins it by digest)
+  admission_whitelist_patterns {
+    name_pattern = "docker.io/envoyproxy/*"
+  }
   # Allow OTel
   admission_whitelist_patterns {
     name_pattern = "docker.io/otel/*"
