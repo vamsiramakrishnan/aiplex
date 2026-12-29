@@ -4,6 +4,10 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+### Added
+
+- [Live acceptance](docs/production-qualification.md#live-acceptance) for a staging deployment: `tools/qualify_enterprise_agy.sh --live --phase` runs `identity`, `priced`, `snapshot`, `recheck`, `coverage` and `reconcile`. Each phase is bounded, stops at its first unexpected answer and reports reason codes, never tokens, prompts or response bodies. The priced phase sends three calls only when each caller has one request left, and at most two reach the provider. Coverage runs on an enrolled workstation and fails on any direct path to a governed model host.
+
 ## [2.3.0] - 2026-12-25
 
 ### Added

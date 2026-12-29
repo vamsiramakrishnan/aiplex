@@ -10,6 +10,8 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
+import live
+
 ROOT = Path(__file__).resolve().parents[2]
 SCALE = "TestQuotaPlexScale4kConcurrentPrincipalsSub5msP99"
 SQL = ("TestSQLiteResilience", "TestSQLiteResilienceCancelBehindWriter",
@@ -200,13 +202,33 @@ def main():
     modes.add_argument("--artifact", type=Path, help="run the loopback E2Es on an existing unified binary")
     modes.add_argument("--perf", action="store_true", help="run only the strict 4,000-principal performance check")
     modes.add_argument("--plan", action="store_true", help="show the local cases without running them")
-    modes.add_argument("--live", action="store_true", help="three HTTPS GETs, requires AIPLEX_URL, AIPLEX_ACCESS_POINT and AIPLEX_TOKEN or AIPLEX_TOKEN_FILE")
+    modes.add_argument("--live", action="store_true", help="three HTTPS GETs, or the --phase named; requires AIPLEX_URL, AIPLEX_ACCESS_POINT and AIPLEX_TOKEN or AIPLEX_TOKEN_FILE")
     parser.add_argument("--repeat", type=int, choices=range(1, 11), help="repeat the entire --artifact stack, fail on any error")
+    phase = parser.add_argument_group("live phases (docs/production-qualification.md)")
+    phase.add_argument("--phase", choices=live.PHASES, help="run one bounded live phase instead of the three GETs")
+    phase.add_argument("--evidence", type=Path, help="run file that the priced phase writes and later phases read")
+    phase.add_argument("--approve-model-calls", type=int, help=f"priced: must be {live.MODEL_CALLS}; at most two reach the provider")
+    phase.add_argument("--provider", type=Path, help="reconcile: normalized provider evidence, one JSON object per attempt")
+    phase.add_argument("--request-id", help="coverage: X-Aiplex-Request-Id of a turn sent by the managed client")
+    phase.add_argument("--host", action="append", help="coverage: governed host to try directly (repeatable)")
+    phase.add_argument("--blocked-status", type=int, action="append", help="coverage: HTTP status of the corporate proxy's block page (repeatable)")
     args = parser.parse_args()
     if args.repeat and not args.artifact:
         parser.error("--repeat requires --artifact")
+    phase_args = ("phase", "evidence", "approve_model_calls", "provider", "request_id", "host", "blocked_status")
+    if not args.live and any(getattr(args, name) for name in phase_args):
+        parser.error("live phase options require --live")
     if args.plan:
-        return {"evidence": "plan-only", "local": [SCALE, *SQL, *STACK], "live": "three read-only probes"}
+        return {"evidence": "plan-only", "local": [SCALE, *SQL, *STACK],
+                "live": ["three read-only probes", *live.PHASES]}
+    if args.live and args.phase:
+        try:
+            return live.run(args)
+        except live.Failure as failure:
+            sys.exit(f"Live {args.phase} failed: {failure}")
+        except Exception:
+            # Even malformed credentials, URLs and response diagnostics must stay private.
+            sys.exit(f"Live {args.phase} failed. Check HTTPS origin, access point, credentials and response schema.")
     if args.live or (not any(vars(args).values()) and os.getenv("AIPLEX_QUALIFY_LIVE") == "1"):
         try:
             path = os.getenv("AIPLEX_TOKEN_FILE")

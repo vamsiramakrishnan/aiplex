@@ -168,43 +168,75 @@ each displayed balance, request ID, token count and settled charge to the CLI
 and mock response. The caller can open their own record. Searching by the
 administrator's exact request ID yields no rows and direct lookup returns 404.
 
-### Live execution proposal
+### Live acceptance
 
-Obtain separate approval for each phase. Run only against an identified,
-isolated staging deployment. Never log tokens, raw prompts or response bodies.
+Run these phases in order against one identified, isolated staging deployment.
+Get separate approval for the phases that send paid traffic or restart the API.
+Each phase is bounded and stops at its first unexpected answer. Reports carry
+identifiers, counts and reason codes. They never carry a token, a prompt or a
+response body.
 
-1. **Read the deployment.** With `AIPLEX_URL` set to an HTTPS origin,
-   `AIPLEX_ACCESS_POINT` set to one access point and a short-lived caller
-   credential in `AIPLEX_TOKEN_FILE` or `AIPLEX_TOKEN`, run
-   `bash tools/qualify_enterprise_agy.sh --live`. The legacy
-   `AIPLEX_QUALIFY_LIVE=1` also selects this mode with no flags. It makes at
-   most three GETs. It checks readiness, the caller's budget response and model
-   discovery with at least one named model. It refuses redirects, limits each response to 1 MiB and sets a
-   ten-second socket timeout. A pass establishes only these reads.
-2. **Exercise a priced route.** First verify two independently signed users,
-   one source-qualified group, isolated usage, the route bindings, a known
-   tariff and empty one-request budgets for each surface. Require an independent
-   provider-side spend limit of USD 0.01 or a verified worst-case bound within
-   that amount. Stop if cost cannot be bounded. Propose at most three requests
-   across two minutes, one candidate, eight output tokens, fixed text
-   `Reply OK`, no tools, streaming or retries. Expect Alice on the included
-   pool, Bob on explicitly permitted fallback, then a 429 for Alice with zero
-   dispatches. Cap actual upstream calls at two. Stop on the first unexpected
-   status, charge, route, missing counter or unknown outcome. Never resubmit
-   on timeout. Read at most 40 control-plane responses during this phase.
-3. **Recheck after restart.** With specific approval for one staging API
-   restart, preserve the store and issuer. Use at most 40 reads in two
-   minutes and no generation. Compare both callers' balances, window IDs,
-   request IDs, settlements, holds and masked records to the pre-restart
-   snapshot. Confirm the provider journal did not grow.
-4. **Reconcile offline.** Use independently exported per-attempt provider
-   evidence and the comparator below with zero tolerance. Verify the original
-   provider references and match every tenant, attempt, model version, meter,
-   currency, scale and amount. An aggregated invoice, missing receipt or
-   unresolved hold leaves the result unverified.
+Prepare the deployment once:
 
-Only the three reads in phase 1 are automated against a deployment. The local
-suite cannot provision staging, generate paid traffic or restart a remote API.
+- Two callers from the deployment's identity provider, in one tenant, with
+  verified group membership. Keep their short-lived tokens in files.
+- One access point with one priced model surface.
+- A request budget of one call per caller whose members name both callers, by
+  user or by group. The priced phase reads `/api/v1/me/budgets` to bound spend,
+  and that list holds only budgets that match the caller's identity.
+- An independent spend limit at the provider for the staging project.
+
+```sh
+export AIPLEX_URL=https://aiplex.staging.example.com
+export AIPLEX_ACCESS_POINT=eng
+export AIPLEX_TOKEN_FILE=$PWD/caller.token AIPLEX_PEER_TOKEN_FILE=$PWD/peer.token
+export AIPLEX_LIVE_MODEL=gemini-2.5-flash
+q=tools/qualify_enterprise_agy.sh
+```
+
+| Phase | Command | What must hold | Traffic |
+| --- | --- | --- | --- |
+| Read | `bash $q --live` | Readiness, the caller's budget response and at least one named model. | 3 GETs |
+| Identity | `bash $q --live --phase identity` | Two distinct principals in one tenant, both with verified membership. Four forged identity headers change neither answer. A refusal with 400, 401 or 403 also passes. | 6 GETs |
+| Priced | `bash $q --live --phase priced --evidence run.json --approve-model-calls 3` | Before any call, each caller has exactly one request left and no spent budget. The caller and the peer each get one settled call. Its record names them, the access point and the model version, with input and output token counts and a settled cost. The caller's second call gets `429 QUOTA_BUDGET_EXHAUSTED` and its record shows no attempt. | 3 model calls, at most 2 reach the provider, at most 40 reads |
+| Snapshot | `bash $q --live --phase snapshot --evidence run.json` | Records both callers' balances and the run's records. | Reads only |
+| Recheck | After one API restart on the same store and issuer: `bash $q --live --phase recheck --evidence run.json` | The same records and balances. | Reads only |
+| Coverage | On an enrolled workstation, after one turn of the installed client: `bash $q --live --phase coverage --request-id <X-Aiplex-Request-Id>` | No direct IPv4 or IPv6 TLS connection to a governed model host succeeds. With `AIPLEX_LIVE_BACKEND_URL`, the API backend does not answer a caller token. The request is a successful exchange of that caller through the access point. | No model calls |
+| Reconcile | `bash $q --live --phase reconcile --evidence run.json --provider provider.jsonl` | The run's settlements, exported to `run.quota.jsonl`, match the normalized provider evidence exactly. See [compare billing evidence](#compare-billing-evidence). | Reads only |
+
+Each call sends the fixed text `Reply OK` with at most eight output tokens, no
+tools, no streaming and no retries. The priced phase writes `run.json` with mode
+`0600` even when it fails. A call whose answer was lost is stored with outcome
+`unknown` and is never resent: settle it from the provider journal before you
+run the phase again.
+
+An admission refusal is recorded as `denied` with error class
+`quota_budget_exhausted`, no attempt and no provider status. That record is the
+evidence of no dispatch: this path sends no `X-Aiplex-Attempts` header and does
+not mark `not_sent`.
+
+The coverage phase opens its own sockets and ignores proxy settings. `--host`
+replaces the default hosts (`aiplatform.googleapis.com`,
+`generativelanguage.googleapis.com`, `cloudcode-pa.googleapis.com`,
+`businessaicode.googleapis.com`, `api.anthropic.com` and `api.openai.com`).
+`--blocked-status 403` counts a corporate proxy's block page as closed. Any
+other answer over TLS with a trusted certificate is an open path. The result
+keeps `process_identity: unverified`: the ledger cannot name the program that
+sent the request.
+
+A failure prints `Live <phase> failed: <reason>`, for example
+`budget_not_one_request`, `forged_claim_changed_identity`, `refusal_dispatched`
+or `direct_path_open aiplatform.googleapis.com/ipv4`.
+
+Evidence: `tools/qualification/test_live.py` runs every phase against a
+deployment double. It covers lost answers, forged claims, unknown usage, a
+dispatched refusal, open paths and a one-unit billing difference. On 29 December
+2026 the read, identity, priced, snapshot, recheck and reconcile phases passed
+against `aiplex dev --quota-tariff --persist` behind a loopback TLS proxy. Recheck
+ran without a restart, because `aiplex dev` starts a new issuer each time and
+the callers' principal IDs change. Coverage reported open direct IPv4 paths from
+that unmanaged container, as it should. No phase has run against a staging
+deployment with a live identity provider, a live provider or a real invoice.
 
 ## Review a change
 
