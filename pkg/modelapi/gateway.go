@@ -434,6 +434,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	request.Header = requestHeaders
 	applyTrustedHeaders(request.Header, g.options.UpstreamHeaders)
+	applyConsumptionHeader(g.surface, request.Header)
 	request.Header.Set("Authorization", "Bearer "+token)
 	if e = g.beforeDispatch(r.Context(), run); e != nil {
 		writeExecutionError(w, e)

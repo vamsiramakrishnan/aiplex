@@ -68,6 +68,25 @@ func TestModelSurfaceSpecOmitsUnsetBlocks(t *testing.T) {
 	}
 }
 
+func TestModelSurfaceConsumptionRoundTrip(t *testing.T) {
+	const in = `{"id":"vx","protocol":"google-native","origin":"https://aiplatform.googleapis.com","consumption":"dedicated","project":"p","location":"global"}`
+	var surface aiplex.ModelSurface
+	if err := json.Unmarshal([]byte(in), &surface); err != nil {
+		t.Fatal(err)
+	}
+	if surface.Consumption != "dedicated" || len(surface.Extra) != 0 {
+		t.Fatalf("consumption not decoded as a known field: %+v", surface)
+	}
+	out, err := json.Marshal(surface)
+	if err != nil || !strings.Contains(string(out), `"consumption":"dedicated"`) {
+		t.Fatal(string(out), err)
+	}
+	surface.Consumption = ""
+	if out, _ = json.Marshal(surface); strings.Contains(string(out), "consumption") {
+		t.Fatalf("empty consumption serialized: %s", out)
+	}
+}
+
 func TestModelBusinessAICodeRoundTripAndExtraPreservation(t *testing.T) {
 	const raw = `{"surface":{"id":"agy-ge","protocol":"google-businessaicode","origin":"https://businessaicode.googleapis.com","api_version":"v1beta","project":"ent-proj","location":"global","models":["gemini-2.5-pro","claude-sonnet-4-5"],
 "operations":[{"id":"businessaicode.generateContent","method":"POST","path":"/{version}/projects/{project}/locations/{location}:generateContent","transport":"http","action":"invoke","source_url":"https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings"}],

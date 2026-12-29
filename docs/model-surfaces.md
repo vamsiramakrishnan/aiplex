@@ -38,6 +38,54 @@ origins. It is not mapped to a single region. The current Cloud reference uses
 profile. Gemini Developer API Files is not fabricated as a Cloud `/files` route.
 Cloud Storage media references and RAG media upload have distinct contracts.
 
+## Provisioned Throughput or pay-as-you-go (`consumption`)
+
+A Google Cloud Vertex AI surface (one with no `provider`, and not
+`google-businessaicode` or `google-cloudcode-pa`) can pin how Google bills its
+requests with the optional `consumption` field. Vertex AI reads the choice from
+the `X-Vertex-AI-LLM-Request-Type` request header
+([usage formats](reference/usage-formats/google.md)):
+
+| `consumption` | Header sent | What Google does |
+| --- | --- | --- |
+| absent (default) | none | Provisioned Throughput first; requests over the order spill over and are billed at pay-as-you-go rates. |
+| `"dedicated"` | `dedicated` | Provisioned Throughput only. Requests over the order are refused with HTTP 429 instead of being billed at pay-as-you-go rates. |
+| `"shared"` | `shared` | Pay-as-you-go only, even when the project has a Provisioned Throughput order. |
+
+```json
+{"surface": {"id": "vertex-pt", "protocol": "google-native", "origin": "https://aiplatform.googleapis.com",
+  "api_version": "v1", "project": "my-project", "location": "us-central1", "publisher": "google",
+  "models": ["model-a"], "consumption": "dedicated", "operations": [ ... ]}}
+```
+
+- **Validation.** Any other value is refused, and so is `consumption` on a
+  provider surface (the Gemini Developer API included), on `google-businessaicode`
+  and on `google-cloudcode-pa`: those services do not read the header.
+- **The operator picks the track, never the caller.** The gateway always removes a
+  caller-sent `X-Vertex-AI-LLM-Request-Type` and, when `consumption` is set, sends
+  the surface's value on every upstream request of the surface: native passthrough,
+  requests translated by a [bridge](#opt-in-cross-protocol-bridges-accesspointmodelbridge-and-backendsbridge)
+  (they reach Vertex through the same gateway) and the Live WebSocket upgrade.
+  With `consumption` unset no value is sent. The caller's header was already not
+  forwarded before this field existed (the gateway forwards an allowlist of
+  request headers), so surfaces without `consumption` behave as before.
+- **Quota.** The field is part of the stored surface, so changing it changes the
+  [QuotaPlex](quotaplex-core.md) configuration digest of the model connection, and
+  attempts pinned to the old configuration are not replayed.
+- **Billing labels.** According to Google's Provisioned Throughput documentation, request billing labels are not applied
+  to traffic served by Provisioned Throughput; use them for pay-as-you-go
+  attribution only.
+- **Not implemented.** The usage ledger does not record the consumption mode and does
+  not read Vertex's reported `trafficType`, so a record does not say whether
+  Provisioned Throughput or pay-as-you-go served it; `billing_tier` stays `1p_payg`
+  (or what [`model_labels`](usage-ledger.md#server-derived-attribution-billing_tier-workflow_loop-actor_origin)
+  say), and a price-based cost estimate for Provisioned Throughput traffic is the
+  pay-as-you-go price, not what the order costs. Provisioned Throughput capacity
+  (GSUs) is not converted into AIPlex rate limits or quota; configure limits
+  yourself. Nothing here has been validated against a live Provisioned Throughput
+  order; the header behaviour is covered by hermetic tests
+  (`pkg/modelapi/consumption_test.go`).
+
 ## Google Cloud Business AI Code surfaces
 
 `BusinessAICodeOperations` exposes the Google Cloud Business AI Code API
@@ -330,7 +378,7 @@ For client steering, mandatory access-point admission, IAP and inspection, see
 [enforced egress](enforced-egress.md). Native BAIC protocol support does not
 redirect an installed client's Google requests or preserve its original login.
 
-Google Cloud and `google-businessaicode` surface validation, `google-cloudcode-pa` (`v1internal`) code-assist & GenAI translation, FIM `/v1/completions`, all four symmetric cross-protocol bridges (`genai-to-anthropic`, `openai-chat-to-anthropic`, `anthropic-to-openai-chat`, `anthropic-to-genai`) plus per-backend `backends[].bridge` mixed-protocol routing, opt-in `prompt_cache_injection` (4-breakpoint cap preserving caller `cache_control` markers), `model_capabilities` / `AccessPointModel.capabilities` merge preserving unknown `nil` fields, live `AccessPolicy` discovery filtering on `/v1/models` and `/v1beta/models`, response-wrapped SSE unwrapping, seat-tier enforcement, and QuotaPlex lease settlement are validated against hermetic mock upstreams under `-race`. Live Google Cloud `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, Vertex AI, OpenAI `/v1/completions` / Chat Completions, and Anthropic endpoints were not called in CI.
+Google Cloud and `google-businessaicode` surface validation, `google-cloudcode-pa` (`v1internal`) code-assist & GenAI translation, FIM `/v1/completions`, all four symmetric cross-protocol bridges (`genai-to-anthropic`, `openai-chat-to-anthropic`, `anthropic-to-openai-chat`, `anthropic-to-genai`) plus per-backend `backends[].bridge` mixed-protocol routing, opt-in `prompt_cache_injection` (4-breakpoint cap preserving caller `cache_control` markers), Vertex AI `consumption` header pinning (no live Provisioned Throughput order was used), `model_capabilities` / `AccessPointModel.capabilities` merge preserving unknown `nil` fields, live `AccessPolicy` discovery filtering on `/v1/models` and `/v1beta/models`, response-wrapped SSE unwrapping, seat-tier enforcement, and QuotaPlex lease settlement are validated against hermetic mock upstreams under `-race`. Live Google Cloud `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, Vertex AI, OpenAI `/v1/completions` / Chat Completions, and Anthropic endpoints were not called in CI.
 
 ## Primary references
 

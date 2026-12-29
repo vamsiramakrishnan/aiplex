@@ -268,6 +268,7 @@ func (g *Gateway) liveUpstreamHeaders(r *http.Request) (http.Header, error) {
 		}
 		headers := forwardRequestHeaders(r.Header)
 		applyTrustedHeaders(headers, g.options.UpstreamHeaders)
+		applyConsumptionHeader(g.surface, headers)
 		headers.Set("Authorization", "Bearer "+token)
 		return headers, nil
 	}

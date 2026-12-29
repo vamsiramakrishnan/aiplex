@@ -208,6 +208,11 @@ type Surface struct {
 	// PromptCacheInjection selects opt-in Anthropic prompt-cache marker
 	// injection ("off" | "auto") when this surface is targeted via a bridge.
 	PromptCacheInjection string `json:"prompt_cache_injection,omitempty"`
+	// Consumption pins a Google Cloud Vertex AI surface to Provisioned
+	// Throughput ("dedicated") or pay-as-you-go ("shared"). Empty sends no
+	// choice, and Google uses Provisioned Throughput first, then
+	// pay-as-you-go for the overflow. See ConsumptionDedicated.
+	Consumption string `json:"consumption,omitempty"`
 	// Provider selects a non-Google native provider. Nil keeps the Google
 	// Cloud surface contract (project/location/version/publisher) unchanged.
 	Provider *Provider `json:"provider,omitempty"`
@@ -378,6 +383,9 @@ func (s Surface) Validate() error {
 		return e
 	}
 	if e := s.validatePromptCacheInjection(); e != nil {
+		return e
+	}
+	if e := s.validateConsumption(); e != nil {
 		return e
 	}
 	if s.IsCloudCodePA() && (s.IsBusinessAICode() || s.Provider != nil) {

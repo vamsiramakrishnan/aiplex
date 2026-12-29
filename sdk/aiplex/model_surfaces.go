@@ -141,7 +141,10 @@ type ModelSurface struct {
 	ModelLabels          map[string]map[string]string          `json:"model_labels,omitempty"`
 	ModelCapabilities    map[string]modelapi.ModelCapabilities `json:"model_capabilities,omitempty"`
 	PromptCacheInjection string                                `json:"prompt_cache_injection,omitempty"`
-	Operations           []ModelOperation                      `json:"operations,omitempty"`
+	// Consumption pins a Google Cloud Vertex AI surface to Provisioned
+	// Throughput ("dedicated") or pay-as-you-go ("shared"); empty for others.
+	Consumption string           `json:"consumption,omitempty"`
+	Operations  []ModelOperation `json:"operations,omitempty"`
 	// Provider selects a non-Google provider; nil is a Google Cloud surface.
 	Provider       *ModelProvider       `json:"provider,omitempty"`
 	WebSocket      *ModelWebSocket      `json:"websocket,omitempty"`
@@ -185,7 +188,7 @@ var (
 	modelLimitsKeys         = keySet("max_body_bytes", "max_sse_frame_bytes", "max_stream_seconds")
 	modelCapacityKeys       = keySet("cooldown_enabled", "max_cooldown_seconds", "headroom_fraction", "min_weight", "default_weight", "signal_max_age_seconds")
 	modelAuthKeys           = keySet("type", "in", "name", "prefix", "secret_ref")
-	modelSurfaceKeys        = keySet("id", "protocol", "origin", "models", "model_labels", "model_capabilities", "prompt_cache_injection", "operations", "provider", "websocket", "business_ai_code", "limits", "api_version", "project", "location", "publisher", "data_prefixes", "agents", "endpoint")
+	modelSurfaceKeys        = keySet("id", "protocol", "origin", "models", "model_labels", "model_capabilities", "prompt_cache_injection", "consumption", "operations", "provider", "websocket", "business_ai_code", "limits", "api_version", "project", "location", "publisher", "data_prefixes", "agents", "endpoint")
 	modelSurfaceSpecKey     = keySet("surface", "identity_ref", "network_profile_ref", "billing_project", "auth", "capacity_policy")
 )
 
