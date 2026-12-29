@@ -814,6 +814,10 @@ CONTRACTS = {
         ),
         "pkg/pricecatalog/gen": ("TestConflictingDuplicatesAreLeftOutAndOutputIsDeterministic",),
         "pkg/pricecatalog/genmodelsdev": ("TestExactNumberRefusesInexactLiterals",),
+        "pkg/pricesync": (
+            "TestSyncPlansExactContractPricesAndListsTheRest", "TestMoneyAndRationalConversionIsExact",
+        ),
+        "pkg/billingreconcile": ("TestCompare", "TestCompareNet"),
         "pkg/roster": ("TestSeatValidationAndActiveWindows",),
         "pkg/usageledger": (
             "TestSummaryKeepsUnknownDistinctAndSumsExactly",
