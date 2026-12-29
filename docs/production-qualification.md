@@ -182,8 +182,8 @@ Prepare the deployment once:
   verified group membership. Keep their short-lived tokens in files.
 - One access point with one priced model surface, and the model and surface
   grants for both callers. A role binding on their shared group gives both at
-  once; it must name the identity provider's issuer and pool, or it matches
-  nobody when more than one identity source is configured.
+  once. With identity federation on, or more than one identity source, a
+  binding that does not name the issuer and pool matches nobody.
 - A request budget of one call per caller whose members name both callers, by
   user or by group. The priced phase reads `/api/v1/me/budgets` to bound spend,
   and that list holds only budgets that match the caller's identity.
