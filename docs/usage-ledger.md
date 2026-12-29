@@ -821,8 +821,8 @@ query instead.
 
 #### From the Console
 
-Administrators open **Billing reconciliation** (Operations in the navigation, or **Reconcile with
-billing** on the Usage page). The page first reads `GET /api/v1/billing/config`. Reconciliation needs
+Administrators open **Billing reconciliation** with **Reconcile with billing** on the Usage page, or
+from the command palette (Ctrl K). The page first reads `GET /api/v1/billing/config`. Reconciliation needs
 only the export table (`AIPLEX_BILLING_EXPORT_TABLE`): if it is not set, the page names the missing
 settings and stops; a missing billing account is shown as needed only for price sync. Otherwise you
 pick a window (the last 24 hours, 3 days, 7 days or 30 days), a tolerance and

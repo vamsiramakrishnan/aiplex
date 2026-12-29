@@ -44,6 +44,8 @@ const navLinks = () => mainNav().queryAllByRole('link')
 const openableInNav = () => navLinks().filter((l) => l.getAttribute('aria-disabled') !== 'true').map((l) => l.firstChild!.textContent)
 const blockedInNav = () => navLinks().filter((l) => l.getAttribute('aria-disabled') === 'true').map((l) => l.firstChild!.textContent)
 
+const PALETTE_ONLY = ['Setup', 'Billing reconciliation']
+
 beforeEach(() => { modules = [llm] })
 
 describe('Command palette', () => {
@@ -52,7 +54,8 @@ describe('Command palette', () => {
     show()
     const nav = openableInNav()
     expect(nav.length).toBeGreaterThan(0)
-    const screens = paletteLabels().filter((l) => l?.startsWith('Go to '))
+    // Palette-only screens (Setup, Billing reconciliation) are the one difference.
+    const screens = paletteLabels().filter((l) => l?.startsWith('Go to ') && !PALETTE_ONLY.includes(l.slice('Go to '.length)))
     expect(screens).toEqual(nav.map((l) => `Go to ${l}`))
   })
 
@@ -77,10 +80,17 @@ describe('Command palette', () => {
   it('does not offer an admin-only screen to a deployer, where the navigation shows it as admin only', () => {
     access = accessFrom(['deployer'])
     show()
-    expect(blockedInNav().sort()).toEqual(['Admin new', 'Billing reconciliation', 'Dashboard', 'Permissions', 'Runs', 'Setup', 'Tenants'])
+    expect(blockedInNav().sort()).toEqual(['Admin new', 'Dashboard', 'Permissions', 'Runs', 'Tenants'])
     const labels = paletteLabels()
-    for (const blocked of blockedInNav()) expect(labels).not.toContain(`Go to ${blocked}`)
+    for (const blocked of [...blockedInNav(), ...PALETTE_ONLY]) expect(labels).not.toContain(`Go to ${blocked}`)
     expect(labels).toEqual(expect.arrayContaining(['Go to Hooks', 'Go to Ops new', 'Go to LLMPlex', 'Go to Agents', 'Go to Integrations', 'Go to Audit log', 'Deploy new instance']))
+  })
+
+  it('offers Setup and Billing reconciliation to an admin without listing them in the navigation', () => {
+    access = accessFrom(['admin'])
+    show()
+    expect(paletteLabels()).toEqual(expect.arrayContaining(['Go to Setup', 'Go to Billing reconciliation']))
+    for (const label of PALETTE_ONLY) expect(mainNav().queryByRole('link', { name: label })).toBeNull()
   })
 
   it('includes Runs only when the operator has a read scope', () => {

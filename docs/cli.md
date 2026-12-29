@@ -216,7 +216,7 @@ boot. Findings name ids, issuers, pool ids and counts; they never contain a secr
 | `BILLING_NOT_CONFIGURED` | info | `AIPLEX_BILLING_ACCOUNT` or `AIPLEX_BILLING_EXPORT_TABLE` is not set, so the `/api/v1/billing` routes (price sync and reconciliation from the API and the Console) answer 503 for what needs it. The CLI commands, which use your own Google credentials, are not affected. | Set the missing settings on every replica, run the API with a Google identity that can read them, and restart; see [price sync](price-sync.md#from-the-api-and-console) |
 | `SETUP_CHECK_UNAVAILABLE` | error | A check could not read what it needs, so its result is unknown. It is never reported as passing. | Check the store with `aiplex health`, then run `aiplex doctor --setup` again |
 
-The Console's **Setup** page (Operations, administrators only) shows the same findings, grouped
+The Console's **Setup** page (administrators only; **Setup checks** on the Platform page, or the command palette) shows the same findings, grouped
 by severity, with a Copy button for each `aiplex` command in a fix, and **Run checks again**.
 **Download quota file** reads `GET /api/v1/quota/deployment-plan` and shows its warnings, unpriced
 models and validation. If the plan validates, it downloads `quota.json`, in the shape

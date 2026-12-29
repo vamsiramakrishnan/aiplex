@@ -34,8 +34,10 @@ export function useNavigation() {
   if (!access.isOperator && access.adjustmentBudgetIds.length && enabled.some(m => m.name === 'quotaplex')) {
     shown.push({ to: '/quotaplex/budgets', label: 'Budget adjustments', group: 'Modules', purpose: 'QuotaPlex top-ups and limit overrides' })
   }
-  const groups = NAV_GROUPS.map((label) => ({ label, items: shown.filter((item) => item.group === label) }))
+  const byGroup = NAV_GROUPS.map((label) => ({ label, items: shown.filter((item) => item.group === label) }))
+  // The palette offers palette-only screens too; the side navigation leaves them out.
+  const openable = byGroup.flatMap((group) => group.items.filter((item) => openableBy(item, access)))
+  const groups = byGroup.map((group) => ({ ...group, items: group.items.filter((item) => !item.paletteOnly) }))
     .filter((group) => group.items.length > 0)
-  const openable = groups.flatMap((group) => group.items.filter((item) => openableBy(item, access)))
   return { groups, openable, hiddenForRole, access }
 }

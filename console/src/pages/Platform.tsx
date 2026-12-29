@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getPlatformPosture, type SubsystemProbe } from '../api/integrations'
 import { ErrorNotice, isForbidden } from '../components/Forbidden'
+import { useAccess } from '../hooks/useAccess'
 import { CodeBlock, EmptyState, LinkButton, LoadError, Loading, Page, PageHeader, Section, StatusBadge, Table, Td, Th, Code, ReloadButton } from '../components/ui'
 import type { Tone } from '../components/ui'
 
@@ -66,13 +67,18 @@ export default function Platform() {
   const data = query.data
   const activeBackend = data?.posture.storage_backend ?? 'unknown'
   const probes = data?.probes ?? []
+  const access = useAccess()
+  const setupOpen = access.isAdmin && access.isDeploymentScoped !== false
 
   return (
     <Page>
       <PageHeader
         title="Platform"
         description="Subsystem readiness, the active storage backend and the CLI commands that export this deployment's configuration."
-        actions={<ReloadButton onClick={() => void query.refetch()} fetching={query.isFetching} />}
+        actions={<>
+          {setupOpen && <LinkButton to="/setup">Setup checks</LinkButton>}
+          <ReloadButton onClick={() => void query.refetch()} fetching={query.isFetching} />
+        </>}
       />
 
       {query.isError && (isForbidden(query.error)
