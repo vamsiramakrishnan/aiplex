@@ -92,6 +92,24 @@ type SKUPrice struct {
 	Tiers        []Tier
 }
 
+// ErrUnreachable marks a request that got no answer from Google.
+var ErrUnreachable = errors.New("Google did not answer")
+
+// ErrNoToken marks a request for which the credentials gave no access token.
+var ErrNoToken = errors.New("no access token from the Google credentials")
+
+// APIError is a non-2xx answer of the Cloud Billing API. Message is Google's
+// error status and text, bounded; it never holds a credential.
+type APIError struct {
+	StatusCode int
+	Path       string
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("GET %s: HTTP %d: %s", e.Path, e.StatusCode, e.Message)
+}
+
 // Client reads SKUs and prices of a billing account.
 type Client struct {
 	HTTP     *http.Client
@@ -142,7 +160,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 	}
 	tok, err := c.Tokens.Token()
 	if err != nil {
-		return errors.New("cannot obtain an access token from Application Default Credentials")
+		return fmt.Errorf("cannot obtain an access token from Application Default Credentials: %w", ErrNoToken)
 	}
 	tok.SetAuthHeader(req)
 	hc := c.HTTP
@@ -151,7 +169,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("GET %s: request failed", c.base()+path)
+		return fmt.Errorf("GET %s: request failed: %w", c.base()+path, ErrUnreachable)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
@@ -159,7 +177,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 		return fmt.Errorf("GET %s: read answer: %v", c.base()+path, err)
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("GET %s: HTTP %d: %s", c.base()+path, resp.StatusCode, googleMessage(data))
+		return &APIError{StatusCode: resp.StatusCode, Path: c.base() + path, Message: googleMessage(data)}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("GET %s: the answer is not the expected JSON", c.base()+path)

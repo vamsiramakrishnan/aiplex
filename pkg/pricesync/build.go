@@ -102,7 +102,7 @@ type Unpriced struct {
 	SKU         string `json:"sku_id,omitempty"`
 	Description string `json:"description,omitempty"`
 	Model       string `json:"model,omitempty"`
-	Status      string `json:"status"` // unmapped, proposed, ignored, invalid, incomplete, conflict
+	Status      string `json:"status"` // unmapped, proposed, ignored, rejected, invalid, incomplete, conflict
 	Reason      string `json:"reason"`
 }
 
@@ -145,7 +145,7 @@ func Build(in Input) Plan {
 			plan.Unpriced = append(plan.Unpriced, Unpriced{SKU: sku.ID, Description: sku.Description, Status: status, Reason: reason})
 		}
 		if dupes[sku.ID] {
-			un("invalid", "the mapping file names this SKU more than once")
+			un("invalid", "the mapping names this SKU more than once")
 			continue
 		}
 		e, ok := entries[sku.ID]
@@ -157,7 +157,10 @@ func Build(in Input) Plan {
 			un("proposed", "proposed mapping, not accepted ("+e.Model+" "+e.Meter+")")
 			continue
 		case e.Status == StatusIgnored:
-			un("ignored", "ignored in the mapping file")
+			un("ignored", "ignored in the mapping")
+			continue
+		case e.Status == StatusRejected:
+			un("rejected", "rejected in the mapping")
 			continue
 		}
 		mr, err := convertEntry(e, sku, in)

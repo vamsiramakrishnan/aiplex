@@ -100,6 +100,11 @@ How to mount these in a cluster, and the agent and user federation variables, ar
 | `AIPLEX_BIGQUERY_ENDPOINT` | empty | Replaces Google's API endpoint. HTTPS, except on loopback. |
 | `AIPLEX_BIGQUERY_QUEUE_SIZE`, `AIPLEX_BIGQUERY_BATCH_SIZE` | `4096`, `100` | Rows waiting in memory before new ones are dropped, and rows per request |
 | `AIPLEX_BIGQUERY_FLUSH_INTERVAL`, `AIPLEX_BIGQUERY_REQUEST_TIMEOUT` | `1s`, `5s` | Longest wait before a partial batch is sent, and the timeout of each request |
+| `AIPLEX_BILLING_ACCOUNT` | empty | Google Cloud billing account (`XXXXXX-XXXXXX-XXXXXX`) whose prices the [billing routes](../library/price-sync.md#from-the-api-and-console) sync. Read with the API's own Google identity. |
+| `AIPLEX_BILLING_EXPORT_TABLE` | empty | Cloud Billing export table (`project.dataset.table`) the [billing routes](../library/usage-ledger.md#from-the-api-and-console) reconcile against |
+| `AIPLEX_BILLING_SERVICE` | `C7E2-9256-1C43` | Google billing service id whose SKUs are synced (Vertex AI) |
+| `AIPLEX_BILLING_JOB_PROJECT` | empty | Project that runs the reconciliation query. Empty uses the export table's project. |
+| `AIPLEX_BILLING_PRICING_ENDPOINT`, `AIPLEX_BILLING_BIGQUERY_ENDPOINT` | empty | Replace the Cloud Billing and BigQuery endpoints (for tests). HTTPS, except on loopback in development mode. |
 
 ## Audit log and attestations
 

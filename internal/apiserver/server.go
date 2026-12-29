@@ -171,6 +171,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	h.connectedH.Setup = &api.SetupEnvironment{
 		Identity:     func() api.SetupIdentity { return api.SetupIdentityFrom(infra.wifValidator) },
 		RoleBindings: st.store.ListRoleBindings,
+		Billing:      new(billingSettings(cfg)),
 	}
 	logSetupChecks(ctx, h.connectedH, h.homeTenant)
 
@@ -186,6 +187,9 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		return nil, err
 	}
 
+	if h.billingH != nil {
+		h.billingH.Gateway = r
+	}
 	s.handler = r
 	return s, nil
 }

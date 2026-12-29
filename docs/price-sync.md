@@ -58,6 +58,95 @@ The calls made are:
 - `GET https://cloudbilling.googleapis.com/v1beta/billingAccounts/{id}/skus/-/prices`, paginated, for
   every price of the account. Only prices of SKUs of the chosen service are used.
 
+## From the API and Console
+
+The same sync runs on the API server for administrators, so it can be driven from the Console,
+the Go SDK or any HTTP client without Google credentials on the admin's machine. The server reads
+Google with **its own Google identity**: Application Default Credentials, which on Google Cloud
+is workload identity or the attached service account. No key is configured in AIPlex.
+
+Settings, on every replica (the API reads them at startup):
+
+| Setting | Meaning |
+| --- | --- |
+| `AIPLEX_BILLING_ACCOUNT` | Required for the price routes. The billing account id; a `billingAccounts/` prefix and lower case are accepted and normalized. An invalid value stops the server at startup. |
+| `AIPLEX_BILLING_SERVICE` | The billing service id whose SKUs are read. Default `C7E2-9256-1C43` (Vertex AI). |
+| `AIPLEX_BILLING_EXPORT_TABLE`, `AIPLEX_BILLING_JOB_PROJECT` | For [reconciliation](usage-ledger.md#from-the-api-and-console). |
+
+The server's identity needs read access to the billing account's SKUs and prices (for example
+the Billing Account Viewer role, which includes `billing.billingAccounts.get`).
+
+Routes (all under `/api/v1`, JSON, admin role only). They are deployment-wide: an identity bound to
+another tenant is refused. The mapping and the prices they write belong to the caller's tenant, which
+comes from the verified identity only.
+
+| Route | What it does |
+| --- | --- |
+| `GET /billing/config` | `configured`, `billing_account`, `export_table`, `service`, `identity` (`workload`: credentials from the metadata server; `adc`: a credentials file; `unavailable`: none found) and `missing` (the settings that are not set). It looks for credentials but does not request a token, so `workload` or `adc` does not prove that Google will accept them. |
+| `GET /billing/price-mapping` | `{"mapping": {...}, "revision": n, "digest": "sha256:..."}`. The mapping is the same document as the mapping file, as JSON. None saved is an empty mapping at revision 0. |
+| `PUT /billing/price-mapping` | Body `{"mapping": {...}, "expected_digest": "sha256:..."}`. `expected_digest` is the digest the edit started from (`""` or the empty mapping's digest when none is saved); any other digest is refused with 409 `PRICE_MAPPING_CONFLICT`, so two admins cannot overwrite each other. Answers like `GET`. |
+| `POST /billing/price-mapping/draft` | Body `{"access_point": "<id>", "model": "<model>"}`. Drafts entries for the SKUs the stored mapping does not name and answers `{"proposed": [entries with status proposed], "warnings": [...]}`. **Nothing is stored**: the Console shows the drafts, and the admin saves the ones they accept with `PUT` (as `accepted`, or `rejected` to remember the decision). |
+| `POST /billing/prices/plan` | Body `{}` or `{"replace": true}`. Reads the account's SKUs and prices, applies the accepted entries with every check above, and answers the plan. **Writes nothing.** |
+| `POST /billing/prices/apply` | Body `{"plan_digest": "sha256:...", "models": ["<model>", ...], "replace": false}`. Builds the plan again; if its digest is not the one reviewed it is refused with 409 `PRICE_PLAN_STALE`. Otherwise it writes the listed models' prices only. |
+
+The plan lists `prices`, each with `model`, `surface` (always `""`: synced prices are not
+surface-scoped), `price_id`, `status`, `current` (the saved price, or `null`), `proposed` (the
+model-price that would be written), `skus` and, when a price is kept, `detail`:
+
+| `status` | Meaning |
+| --- | --- |
+| `new` | No price has this id, and none covers the model. Apply creates it. |
+| `changed` | A price this sync wrote before has other rates, or `replace` is set. Apply replaces it at the revision the plan saw. |
+| `unchanged` | The saved price is identical. Apply writes nothing and lists the model under `unchanged`. |
+| `kept_manual` | A price with this id did not come from a sync (or was edited after it), or another price already covers the same provider, model and batch selector. Apply refuses it. Plan with `replace` to overwrite a price with the same id; a price under another id must be deleted first. |
+
+`unpriced` lists models the plan cannot price (`status` `incomplete`, `conflict` or `invalid`, with
+the reason) and `skipped` the SKUs it does not use (`unmapped`, `proposed`, `ignored`, `rejected`,
+`invalid`). `plan_digest` is the SHA-256 of the planned prices (without the time they were read),
+their statuses, the revisions of the saved prices they replace, and `replace`. A changed account
+price, mapping, or saved price therefore makes a reviewed plan stale. Apply answers
+`{"applied": [{"model", "price_id", "revision"}], "unchanged": [...], "refused": [{"model", "price_id", "reason"}]}`.
+A model that is not in the plan, a `kept_manual` price, and a price that changed while it was being
+written are refused, each with its reason; the others are still written.
+
+Stored mapping. The mapping is a tenant resource of kind `price-mapping` with id `default`, stored
+in sorted order. A `PUT` is checked more strictly than a file: besides the file's checks, a SKU may
+appear once, `sku_description` is at most 300 and `note` at most 400 characters without control
+characters, a `model`, `provider` or `meter` that is set must be usable, and an `accepted` entry
+must have all three. Unknown fields are refused, and an omitted `version` means `1`. The stored
+document is at most 1 MiB. A saved mapping that no longer validates answers 503
+`PRICE_MAPPING_UNAVAILABLE`; it is never treated as empty, and a `PUT` replaces it.
+
+Drafting from the API. The server sends the drafting request to the access point's
+`/v1/chat/completions` route **in process**, through the same router that serves every call, with
+the admin's own credential headers (`Authorization`, an IAP assertion) from the billing request.
+The access point therefore admits the admin or refuses them, and its policies, limits and the usage
+ledger apply as to any call; the credential never leaves the server. As on the CLI, only SKU ids,
+their text, their unit and the service id are sent, 40 per model call and at most 200 per drafting
+request (the first 200 unmapped SKUs by id; `warnings` says how many were left for the next
+request, which sees the entries saved since). A batch the access point refuses is reported in
+`warnings`. A caller identified only by a TLS client certificate is forwarded with the same
+connection state, which has not been tested.
+
+Errors:
+
+| Status and code | When |
+| --- | --- |
+| 503 `BILLING_NOT_CONFIGURED` | The setting a route needs is not set (the message names every missing setting; `GET /billing/config` always answers), or the server has no Google identity. The setup check `BILLING_NOT_CONFIGURED` (info) reports the missing settings. |
+| 403 `BILLING_PERMISSION_DENIED` | Google refused the server's identity; the message names the permission. |
+| 502 `UPSTREAM_UNAVAILABLE` | Google did not answer, or answered with another error. |
+| 409 `PRICE_MAPPING_CONFLICT`, `PRICE_PLAN_STALE` | See above. |
+| 400 `INVALID_PRICE_MAPPING`, `BAD_REQUEST` | The body is not valid. |
+| 403 `FORBIDDEN` | The caller is not an admin. |
+
+The Go SDK has `GetBillingConfig`, `GetPriceMapping`, `PutPriceMapping`, `DraftPriceMapping`,
+`PlanBillingPrices`, `ApplyBillingPrices` and `ReconcileBilling`.
+
+Limits of the API path, besides those below: plan and apply each read the Pricing API again (apply
+must, to check the digest), so a large account takes two full reads. A mapping file kept for the
+CLI and the stored mapping are separate; to move one to the other, send the file's entries as JSON
+with `PUT`. The routes are tested against loopback fakes of the Pricing API and BigQuery only.
+
 ## The mapping file
 
 ```yaml
@@ -91,7 +180,7 @@ entries:
 | `provider` | The provider id usage records carry, one of the providers the [price catalogue](usage-ledger.md#price-catalogue) maps to (`google` for Gemini on Vertex AI). |
 | `meter` | One of `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `input_audio_tokens`, `input_image_tokens`, `input_video_tokens`, `output_audio_tokens`, `output_image_tokens`. `reasoning_tokens` and `requests` are not accepted. |
 | `batch` | `true` for a SKU that prices batch requests only. Its entries make a separate price that matches batch exchanges only. |
-| `status` | `accepted` (applied), `proposed` (drafted, never applied) or `ignored` (reviewed, deliberately not priced). |
+| `status` | `accepted` (applied), `proposed` (drafted, never applied), `ignored` (reviewed, deliberately not priced) or `rejected` (a drafted entry the reviewer turned down; treated like `ignored`). |
 | `note` | Free text. |
 
 Unknown fields and other statuses are refused when the file is read, so a typo does not

@@ -319,6 +319,16 @@ var routeRules = func() []api.RouteRule {
 		globalRule(post, "/api/v1/iam/validate-principal", api.RouteAdmin),
 		// Setup checks list deployment-wide role bindings and identity sources.
 		globalRule(get, "/api/v1/setup/checks", api.RouteAdmin),
+		// Billing reads the deployment's billing account and Cloud Billing
+		// export with the server's Google identity, so it is refused to
+		// identities bound to another tenant. Price routes write the caller's
+		// tenant's mapping and model prices.
+		globalRule(get, "/api/v1/billing/config", api.RouteAdmin),
+		globalRule([]string{http.MethodGet, http.MethodPut}, "/api/v1/billing/price-mapping", api.RouteAdmin),
+		globalRule(post, "/api/v1/billing/price-mapping/draft", api.RouteAdmin),
+		globalRule(post, "/api/v1/billing/prices/plan", api.RouteAdmin),
+		globalRule(post, "/api/v1/billing/prices/apply", api.RouteAdmin),
+		globalRule(post, "/api/v1/billing/reconcile", api.RouteAdmin),
 		{Pattern: "/api/v1/dashboard/", Prefix: true, Access: api.RouteAdmin},
 		{Pattern: "/api/v1/llm/usage", Prefix: true, Access: api.RouteAdmin},
 		{Pattern: "/api/v1/identity/user-providers/{id}", Methods: []string{http.MethodPut, http.MethodDelete}, Access: api.RouteAdmin},

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -21,16 +22,7 @@ var (
 )
 
 // usageReconcileReport is what -o json prints.
-type usageReconcileReport struct {
-	Table      string `json:"table"`
-	JobProject string `json:"job_project"`
-	Service    string `json:"service"`
-	Provider   string `json:"provider"`
-	Since      string `json:"since"`
-	Until      string `json:"until"`
-	*billingreconcile.Report
-	LedgerRecordsScanned int64 `json:"ledger_records_scanned"`
-}
+type usageReconcileReport = billingreconcile.RunReport
 
 func usageReconcileCmd() *cobra.Command {
 	var table, jobProject, since, until, tolerance, compare, service, provider, endpoint string
@@ -94,34 +86,24 @@ CI. It also fails when the ledger summary was truncated or reports lost writes.`
 			if maxBytes > 0 {
 				bq.MaximumBytesBilled = maxBytes
 			}
-			billed, err := bq.Run(cmd.Context(), jobProject, billingreconcile.BuildQuery(tbl, billingreconcile.Window{Since: from, Until: to}, service))
-			if err != nil {
-				return fmt.Errorf("usage reconcile: %w", err)
+			summarize := func(ctx context.Context, provider string, since, until time.Time) (*usageledger.Summary, error) {
+				return newClient().SummarizeUsage(ctx, aiplex.UsageSummaryQuery{
+					UsageFilter: aiplex.UsageFilter{Plane: usageledger.PlaneLLM, Source: usageledger.SourceManaged, Provider: provider, Since: since, Until: until},
+					GroupBy:     []string{"access_point_id", "resource_id"},
+					Bucket:      usageledger.BucketDay,
+				})
 			}
-			summary, err := newClient().SummarizeUsage(cmd.Context(), aiplex.UsageSummaryQuery{
-				UsageFilter: aiplex.UsageFilter{Plane: usageledger.PlaneLLM, Source: usageledger.SourceManaged, Provider: provider, Since: from, Until: to},
-				GroupBy:     []string{"access_point_id", "resource_id"},
-				Bucket:      usageledger.BucketDay,
+			out, err := billingreconcile.Run(cmd.Context(), bq, summarize, billingreconcile.Request{
+				Table: tbl, JobProject: jobProject, Service: service, Provider: provider,
+				Since: from, Until: to, Tolerance: tol, Compare: compare, Now: now,
 			})
-			if err != nil {
-				return fmt.Errorf("usage reconcile: usage summary: %w", err)
-			}
-			if summary.Truncated {
+			if errors.Is(err, billingreconcile.ErrSummaryTruncated) {
 				return fmt.Errorf("usage reconcile: the usage summary was truncated, so AIPlex totals would be low; narrow the window with --since/--until")
 			}
-			rep, err := billingreconcile.Compare(billed, summary.Groups, billingreconcile.Options{Tolerance: tol, Compare: compare, Now: now})
 			if err != nil {
 				return fmt.Errorf("usage reconcile: %w", err)
 			}
-			if c := summary.Completeness; c != nil && c.KnownWriteFailures > 0 {
-				rep.Failures++
-				rep.OK = false
-				rep.Notes = append(rep.Notes, fmt.Sprintf("The usage ledger reports %d known write failures; AIPlex totals may be low.", c.KnownWriteFailures))
-			}
-			out := usageReconcileReport{
-				Table: tbl.Project + "." + tbl.Dataset + "." + tbl.Name, JobProject: jobProject, Service: service, Provider: provider,
-				Since: from.Format(time.RFC3339), Until: to.Format(time.RFC3339), Report: rep, LedgerRecordsScanned: summary.RecordsScanned,
-			}
+			rep := out.Report
 			if usageMachineOutput() {
 				usagePrint(out)
 			} else {

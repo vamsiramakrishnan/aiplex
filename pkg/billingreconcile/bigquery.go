@@ -148,6 +148,23 @@ type BilledRow struct {
 	LineItems    int64
 }
 
+// ErrUnreachable marks a request that got no answer from BigQuery.
+var ErrUnreachable = errors.New("BigQuery did not answer")
+
+// ErrNoToken marks a request for which the credentials gave no access token.
+var ErrNoToken = errors.New("no access token from the Google credentials")
+
+// APIError is a non-2xx answer of BigQuery. Message is Google's error text,
+// bounded; it never holds a credential.
+type APIError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("BigQuery answered HTTP %d: %s", e.StatusCode, e.Message)
+}
+
 // Client runs queries through BigQuery REST v2. It holds no token itself;
 // tokens are never logged, printed or placed in errors.
 type Client struct {
@@ -405,7 +422,7 @@ func (c *Client) call(ctx context.Context, method, u string, body, out any) erro
 	}
 	tok, err := c.Tokens.Token()
 	if err != nil {
-		return errors.New("cannot obtain an access token from Application Default Credentials")
+		return fmt.Errorf("cannot obtain an access token from Application Default Credentials: %w", ErrNoToken)
 	}
 	tok.SetAuthHeader(req)
 	hc := c.HTTP
@@ -418,7 +435,7 @@ func (c *Client) call(ctx context.Context, method, u string, body, out any) erro
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return fmt.Errorf("BigQuery %s %s: %v", method, redact(u), err)
+		return fmt.Errorf("BigQuery %s %s: %v: %w", method, redact(u), err, ErrUnreachable)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -435,7 +452,7 @@ func (c *Client) call(ctx context.Context, method, u string, body, out any) erro
 		if json.Unmarshal(data, &ge) == nil && ge.Error.Message != "" {
 			msg = ge.Error.Message
 		}
-		return fmt.Errorf("BigQuery answered HTTP %d: %s", resp.StatusCode, truncate(msg, 300))
+		return &APIError{StatusCode: resp.StatusCode, Message: truncate(msg, 300)}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("BigQuery answer is not the expected JSON: %v", err)

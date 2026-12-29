@@ -69,6 +69,7 @@ type serverHandlers struct {
 	a2aGatewayH     *api.A2AGatewayHandler
 	marketplaceH    *api.MarketplaceHandler
 	priceCatalogH   *api.PriceCatalogHandler
+	billingH        *api.BillingHandler
 	integrationsH   *api.IntegrationsHandler
 	sseH            *api.SSEHandler
 	runsH           *api.RunsHandler
@@ -412,6 +413,7 @@ func buildHandlerBundle(in handlerBundleInput) serverHandlers {
 		a2aGatewayH:   api.NewA2AGatewayHandler(in.connectedH),
 		marketplaceH:  api.NewMarketplaceHandler(in.connectedH, in.usageH.Ledger),
 		priceCatalogH: &api.PriceCatalogHandler{Store: in.st.resources, Tenant: in.connectedH.Tenant},
+		billingH:      newBillingHandler(in.cfg, in.st, in.usageH, in.connectedH),
 		integrationsH: &api.IntegrationsHandler{
 			PublicURL: in.cfg.PublicURL, Development: in.cfg.DevelopmentMode, WIF: in.infra.wifValidator,
 			Store: in.st.resources, Tenant: in.connectedH.Tenant, TenantGate: in.connectedH.TenantGate, TenancyMode: tenantsH.TenancyMode,

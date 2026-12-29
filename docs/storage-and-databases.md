@@ -148,6 +148,7 @@ Everything else stays where it is. `aiplex export` writes this list to `skipped_
 | `skills_agents_memory` | Published skills, shared agents, memory, attestations and quarantines. Publish, attest and quarantine again |
 | `licensed_rosters` | Rosters synced from a seat source. Sync them again |
 | `organization_allocations`, `sandbox_policy`, `fleet` | Read them with `aiplex quota organization get <tenant>`, `aiplex sandboxes policy get` and `aiplex fleet` |
+| `price_mapping` | The reviewed SKU mapping of [price sync](price-sync.md#from-the-api-and-console). Read it with `GET /api/v1/billing/price-mapping` and save it with `PUT` in the new deployment |
 | `deployments` | Instances, plans, approvals and delegations describe what runs now |
 | `records` | Usage, audit events, quota counters, runs and batches. Copy the database |
 

@@ -473,7 +473,8 @@ Records written before a price existed have an unknown cost. `aiplex usage price
 billing account pays, contract prices included. Which SKU is which model and meter comes from a
 mapping file you review; a model may draft entries, but only accepted entries are applied, after
 deterministic checks (token units, one tier, exact conversion, one SKU per meter, input and output
-both priced). See [price sync](price-sync.md).
+both priced). See [price sync](price-sync.md). Administrators can run the same sync from the API and
+the Console with the server's own Google identity; see [From the API and Console](#from-the-api-and-console).
 
 ### Price catalogue
 
@@ -770,6 +771,45 @@ billing export. Labels are on Vertex AI pay-as-you-go requests only, so Provisio
 other committed capacity appear as unattributed. Records on other providers or planes are not
 compared. Currency conversion is not done. AIPlex days follow a record's start time and the
 export's follow `usage_start_time`, so a call that crosses midnight can land on different days.
+
+### From the API and Console
+
+Administrators can run price sync and the daily reconciliation on the API server, so the Console
+(or any HTTP client, or the Go SDK) drives them without Google credentials on their own machine. The
+server reads Google with its own identity: Application Default Credentials, which on Google Cloud is
+workload identity or the attached service account. No key is configured in AIPlex. The routes are
+under `/api/v1/billing`, admin role only, and deployment-wide (an identity bound to another tenant
+is refused); the tenant is the caller's verified one.
+
+- **Settings.** `AIPLEX_BILLING_ACCOUNT` (and optionally `AIPLEX_BILLING_SERVICE`) for price sync;
+  `AIPLEX_BILLING_EXPORT_TABLE` (`project.dataset.table`, checked like `--bigquery-table`) and
+  optionally `AIPLEX_BILLING_JOB_PROJECT` for reconciliation. An invalid value stops the server at
+  startup. `GET /api/v1/billing/config` reports them, which are `missing`, and what kind of Google
+  identity the server found (`workload`, `adc` or `unavailable`). A route whose setting is missing
+  answers 503 `BILLING_NOT_CONFIGURED` naming every missing setting, and the setup check
+  `BILLING_NOT_CONFIGURED` (info) reports them.
+- **Prices.** `GET`/`PUT /api/v1/billing/price-mapping` (the reviewed SKU mapping, stored per tenant
+  and guarded by its digest), `POST /api/v1/billing/price-mapping/draft` (a model proposes entries;
+  nothing is stored), `POST /api/v1/billing/prices/plan` (writes nothing) and
+  `POST /api/v1/billing/prices/apply` (refused with 409 `PRICE_PLAN_STALE` when the plan changed).
+  Details are in [price sync](price-sync.md#from-the-api-and-console).
+- **Reconciliation.** `POST /api/v1/billing/reconcile` with `{"since": "72h", "tolerance": "2%",
+  "compare": "gross"}` (every field optional; `until` is accepted too) runs the query above against
+  the configured export table with the server's identity, and the usage summary against the
+  tenant's own ledger in the server (no HTTP round trip). It answers the JSON
+  `aiplex usage reconcile -o json` prints, with `ok: false` when a complete row does not reconcile;
+  that is a 200, not an error. The provider compared is `google` and the unattributed service is
+  `Vertex AI`. The window is at most 93 days and must not end in the future. The server's identity
+  needs `bigquery.jobs.create` in the job project and `bigquery.tables.getData` on the export table.
+  A truncated usage summary answers 422 `USAGE_SUMMARY_TRUNCATED`; without a usage ledger the route
+  answers 503 `USAGE_LEDGER_UNAVAILABLE`.
+- **Google errors.** A refusal of the server's identity is 403 `BILLING_PERMISSION_DENIED` with the
+  permission needed; no answer, or another error, is 502 `UPSTREAM_UNAVAILABLE`. Messages carry
+  Google's error text and resource names, never a token.
+
+Limits: tested against loopback fakes of the Pricing API and BigQuery only, not a live billing
+account or export. `--maximum-bytes-billed` has no API equivalent yet; the 93-day window bounds the
+query instead.
 
 ## Error classes
 

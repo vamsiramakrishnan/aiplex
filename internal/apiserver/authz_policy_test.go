@@ -499,7 +499,16 @@ var intendedRoutePolicy = map[string]string{
 	"PUT /api/v1/iam/role-bindings/{id}":    "admin/g",
 	"DELETE /api/v1/iam/role-bindings/{id}": "admin/g",
 	"GET /api/v1/setup/checks":              "admin/g",
-	"POST /api/v1/iam/validate-principal":   "admin/g",
+
+	// Billing: the deployment's billing account and export (deployment-wide).
+	"GET /api/v1/billing/config":               "admin/g",
+	"GET /api/v1/billing/price-mapping":        "admin/g",
+	"PUT /api/v1/billing/price-mapping":        "admin/g",
+	"POST /api/v1/billing/price-mapping/draft": "admin/g",
+	"POST /api/v1/billing/prices/plan":         "admin/g",
+	"POST /api/v1/billing/prices/apply":        "admin/g",
+	"POST /api/v1/billing/reconcile":           "admin/g",
+	"POST /api/v1/iam/validate-principal":      "admin/g",
 
 	// Agents registry and identity federation (tenant-scoped).
 	"GET /api/v1/agents":                                              "op/t",

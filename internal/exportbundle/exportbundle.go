@@ -41,6 +41,7 @@ var Omissions = []Omission{
 	{"fleet", "rings, rollouts and enrolled devices. Read them: aiplex fleet"},
 	{"licensed_rosters", "rosters synced from a seat source. Sync them again"},
 	{"llm_routes", "model providers and routes apply to every tenant. Read them: aiplex llm routes"},
+	{"price_mapping", "the reviewed SKU mapping of price sync. Read it with GET /api/v1/billing/price-mapping and save it with PUT in the new deployment"},
 	{"organization_allocations", "one tenant's share of the organization's quota. Read it: aiplex quota organization get <tenant>"},
 	{"records", "usage, audit events, quota counters, runs and batches. Copy them with the database: aiplex db migrate"},
 	{"sandbox_policy", "sandbox limits of the tenant. Read it: aiplex sandboxes policy get"},

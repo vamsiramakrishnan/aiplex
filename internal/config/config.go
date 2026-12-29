@@ -17,19 +17,21 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/sethvargo/go-envconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/billingreconcile"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pricesync"
 )
 
 const (
-	DefaultMaxControlBodyBytes int64         = 1 << 20
-	MaxAllowedControlBodyBytes int64         = 64 << 20
-	DefaultMaxModelBodyBytes   int64         = 8 << 20
-	MaxAllowedModelBodyBytes   int64         = modelapi.MaxMaxBodyBytes
-	DefaultMaxOTLPBodyBytes    int64         = 8 << 20
-	MaxAllowedOTLPBodyBytes    int64         = 64 << 20
-	DefaultMaxAgentBodyBytes   int64         = 8 << 20
-	MaxAllowedAgentBodyBytes   int64         = 256 << 20
+	DefaultMaxControlBodyBytes   int64         = 1 << 20
+	MaxAllowedControlBodyBytes   int64         = 64 << 20
+	DefaultMaxModelBodyBytes     int64         = 8 << 20
+	MaxAllowedModelBodyBytes     int64         = modelapi.MaxMaxBodyBytes
+	DefaultMaxOTLPBodyBytes      int64         = 8 << 20
+	MaxAllowedOTLPBodyBytes      int64         = 64 << 20
+	DefaultMaxAgentBodyBytes     int64         = 8 << 20
+	MaxAllowedAgentBodyBytes     int64         = 256 << 20
 	DefaultProdRateLimitRPM      int           = 200
 	DefaultProdAdminRateLimitRPM int           = 600
 	DefaultDevRateLimitRPM       int           = 1200
@@ -173,10 +175,10 @@ type Config struct {
 	QuotaClientDisconnectSettleAfter time.Duration `env:"AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER,default=0"`
 	QuotaUnknownAutoExpireAfter      time.Duration `env:"AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER,default=0"`
 	TenantID                         string        `env:"AIPLEX_TENANT_ID,default="`
-	PublicURL       string `env:"AIPLEX_PUBLIC_URL,default="`
-	TLSCertFile     string `env:"TLS_CERT_FILE,default="`
-	TLSKeyFile      string `env:"TLS_KEY_FILE,default="`
-	ClientCAFile    string `env:"CLIENT_CA_FILE,default="`
+	PublicURL                        string        `env:"AIPLEX_PUBLIC_URL,default="`
+	TLSCertFile                      string        `env:"TLS_CERT_FILE,default="`
+	TLSKeyFile                       string        `env:"TLS_KEY_FILE,default="`
+	ClientCAFile                     string        `env:"CLIENT_CA_FILE,default="`
 
 	// Identity
 	TrustDomain     string `env:"TRUST_DOMAIN,default=aiplex-prod.global"`
@@ -214,6 +216,18 @@ type Config struct {
 	BigQueryBatchSize        int           `env:"AIPLEX_BIGQUERY_BATCH_SIZE,default=100"`
 	BigQueryFlushInterval    time.Duration `env:"AIPLEX_BIGQUERY_FLUSH_INTERVAL,default=1s"`
 	BigQueryRequestTimeout   time.Duration `env:"AIPLEX_BIGQUERY_REQUEST_TIMEOUT,default=5s"`
+
+	// Billing: the deployment's Google Cloud billing account (price sync) and
+	// its Cloud Billing export table (reconciliation), read by the
+	// /api/v1/billing routes with the server's own Google identity
+	// (Application Default Credentials or workload identity). They name
+	// resources; no credential is configured here.
+	BillingAccount          string `env:"AIPLEX_BILLING_ACCOUNT,default="`
+	BillingExportTable      string `env:"AIPLEX_BILLING_EXPORT_TABLE,default="`
+	BillingService          string `env:"AIPLEX_BILLING_SERVICE,default=C7E2-9256-1C43"`
+	BillingJobProject       string `env:"AIPLEX_BILLING_JOB_PROJECT,default="`
+	BillingPricingEndpoint  string `env:"AIPLEX_BILLING_PRICING_ENDPOINT,default="`
+	BillingBigQueryEndpoint string `env:"AIPLEX_BILLING_BIGQUERY_ENDPOINT,default="`
 }
 
 // EffectiveMaxControlBodyBytes returns the control-plane body limit, falling back to DefaultMaxControlBodyBytes.
@@ -649,7 +663,52 @@ func Load(ctx context.Context) (*Config, error) {
 	if err := validateEnterpriseFinOpsConfig(&cfg); err != nil {
 		return nil, err
 	}
+	if err := validateBillingConfig(&cfg); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
+}
+
+var billingJobProjectRE = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+
+// validateBillingConfig refuses a billing setting that is set but not
+// usable, so a typo fails at startup instead of when an admin syncs.
+// Settings are normalized in place.
+func validateBillingConfig(cfg *Config) error {
+	if v := strings.TrimSpace(cfg.BillingAccount); v != "" {
+		id, err := pricesync.NormalizeBillingAccount(v)
+		if err != nil {
+			return fmt.Errorf("AIPLEX_BILLING_ACCOUNT: %v", err)
+		}
+		cfg.BillingAccount = id
+	}
+	if v := strings.TrimSpace(cfg.BillingExportTable); v != "" {
+		if _, err := billingreconcile.ParseTable(v); err != nil {
+			return fmt.Errorf("AIPLEX_BILLING_EXPORT_TABLE must be project.dataset.table (see docs/usage-ledger.md)")
+		}
+		cfg.BillingExportTable = v
+	}
+	service := strings.TrimSpace(cfg.BillingService)
+	if service == "" {
+		service = "C7E2-9256-1C43"
+	}
+	id, err := pricesync.NormalizeService(service)
+	if err != nil {
+		return fmt.Errorf("AIPLEX_BILLING_SERVICE: %v", err)
+	}
+	cfg.BillingService = id
+	if v := strings.TrimSpace(cfg.BillingJobProject); v != "" && !billingJobProjectRE.MatchString(v) {
+		return fmt.Errorf("AIPLEX_BILLING_JOB_PROJECT must be a project ID of 6 to 30 lowercase letters, digits and hyphens")
+	}
+	for name, v := range map[string]string{"AIPLEX_BILLING_PRICING_ENDPOINT": cfg.BillingPricingEndpoint, "AIPLEX_BILLING_BIGQUERY_ENDPOINT": cfg.BillingBigQueryEndpoint} {
+		if v == "" {
+			continue
+		}
+		if err := validateConfigEndpointURL(name, v, cfg.DevelopmentMode, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateEnterpriseFinOpsConfig(cfg *Config) error {

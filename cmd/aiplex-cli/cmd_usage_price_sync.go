@@ -4,14 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/pricesync"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
@@ -112,18 +109,13 @@ func runPriceSync(cmd *cobra.Command, f priceSyncFlags) error {
 	if err != nil {
 		return newCLIError(exitError, err.Error())
 	}
-	fetchedAt := time.Now().UTC()
-	skus, err := gc.ListSKUs(ctx, account, service)
+	snap, err := pricesync.Fetch(ctx, gc, account, service, time.Now())
 	if err != nil {
-		return fmt.Errorf("list SKUs of billing account %s: %w", account, err)
-	}
-	prices, priceErrs, err := gc.ListPrices(ctx, account)
-	if err != nil {
-		return fmt.Errorf("list prices of billing account %s: %w", account, err)
+		return err
 	}
 	var draftNote []string
 	if apID != "" {
-		n, notes := draftMissing(ctx, &mapping, skus, prices, apID, draftModel)
+		n, notes := draftMissing(ctx, &mapping, snap, apID, draftModel)
 		draftNote = notes
 		changed = changed || n > 0
 	}
@@ -132,14 +124,7 @@ func runPriceSync(cmd *cobra.Command, f priceSyncFlags) error {
 			return fmt.Errorf("write mapping file: %w", err)
 		}
 	}
-	in := pricesync.Input{BillingAccount: account, FetchedAt: fetchedAt, SKUs: skus, Prices: prices, PriceErrors: priceErrs, Mapping: mapping}
-	if c, err := pricecatalog.EmbeddedSource(pricecatalog.SourceLiteLLM); err == nil {
-		in.Catalog = c
-	}
-	plan := pricesync.Build(in)
-	if in.Catalog == nil {
-		plan.Warnings = append(plan.Warnings, "the bundled catalogue could not be loaded, so no rate was cross-checked")
-	}
+	plan := pricesync.BuildChecked(account, snap, mapping)
 	if !f.apply {
 		if usageMachineOutput() {
 			usagePrint(map[string]any{"dry_run": true, "plan": plan, "drafting": draftNote, "mapping_written": changed})
@@ -167,39 +152,18 @@ func parseDraftWith(v string) (string, string, error) {
 	return ap, model, nil
 }
 
-// draftMissing asks the model for entries for SKUs the mapping does not name.
-func draftMissing(ctx context.Context, m *pricesync.Mapping, skus []pricesync.SKU, prices map[string]pricesync.SKUPrice, apID, model string) (int, []string) {
-	byID := map[string]pricesync.SKU{}
-	var ask []pricesync.DraftSKU
-	for _, s := range skus {
-		if m.Has(s.ID) {
-			continue
-		}
-		if _, dup := byID[s.ID]; dup {
-			continue
-		}
-		byID[s.ID] = s
-		ask = append(ask, pricesync.DraftSKU{SKUID: s.ID, Description: s.Description, Unit: prices[s.ID].Unit, Service: s.Service})
-	}
-	if len(ask) == 0 {
-		return 0, []string{"every SKU already has a mapping entry; nothing to draft"}
-	}
+// draftMissing asks the model for entries for SKUs the mapping does not name
+// and adds them to the mapping as proposed.
+func draftMissing(ctx context.Context, m *pricesync.Mapping, snap pricesync.Snapshot, apID, model string) (int, []string) {
 	t := resolveTarget()
 	hc := http.DefaultClient
 	if c := clientForTarget(t); c.HTTPClient != nil {
 		hc = c.HTTPClient
 	}
 	d := pricesync.Drafter{HTTP: hc, BaseURL: t.URL, Token: t.Token, AccessPoint: apID, Model: model}
-	res := d.Draft(ctx, ask)
-	n := m.AddProposals(res.Proposals, byID, apID+"/"+model)
-	notes := []string{fmt.Sprintf("asked %s/%s about %d unmapped SKU(s): %d proposed, %d dropped", apID, model, len(ask), n, len(res.Dropped))}
-	for _, id := range slices.Sorted(maps.Keys(res.Dropped)) {
-		notes = append(notes, fmt.Sprintf("dropped %s: %s", id, res.Dropped[id]))
-	}
-	for _, fail := range res.Failed {
-		notes = append(notes, "drafting failed for "+fail)
-	}
-	return n, notes
+	added, notes := pricesync.DraftMissing(ctx, d, *m, snap)
+	m.Entries = append(m.Entries, added...)
+	return len(added), notes
 }
 
 func printSyncPlan(w io.Writer, plan pricesync.Plan, draftNote []string, mappingWritten bool, mappingPath string) {
@@ -246,37 +210,21 @@ type syncResult struct {
 	Detail   string `json:"detail,omitempty"`
 }
 
-// classifySync decides per planned price whether it is written. A price this
-// sync wrote before is replaced; any other price with the same id only with
-// --replace; a price that already covers the same provider, model and batch
-// selector is never added beside it (the tie would make cost unknown).
+// classifySync decides per planned price whether it is written (see
+// pricesync.Classify).
 func classifySync(p usageledger.Price, existing []aiplex.ModelPriceResource, replace bool) (string, uint64, string) {
+	saved := make([]pricesync.Existing, 0, len(existing))
 	for _, ex := range existing {
-		if ex.ID != p.ID {
-			continue
-		}
-		q := ex.Price
-		if q.Currency == p.Currency && q.Scale == p.Scale && maps.Equal(q.Meters, p.Meters) && q.ModelID == p.ModelID && q.Provider == p.Provider && sameBatch(q.Batch, p.Batch) && len(q.Tiers) == 0 && len(q.Discounts) == 0 {
-			return "unchanged", 0, ""
-		}
-		if replace {
-			return "replace", ex.Revision, ""
-		}
-		if q.Source != nil && q.Source.Catalog == pricesync.SourceCatalog {
-			if len(q.Discounts) > 0 || len(q.Tiers) > 0 || q.EffectiveFrom != nil || q.EffectiveUntil != nil {
-				return "exists", 0, fmt.Sprintf("price %s was edited after it was synced (discounts, tiers or an effective window); use --replace", p.ID)
-			}
-			return "replace", ex.Revision, ""
-		}
-		return "exists", 0, fmt.Sprintf("price %s exists and did not come from this sync; use --replace", p.ID)
+		saved = append(saved, pricesync.Existing{ID: ex.ID, Revision: ex.Revision, Price: ex.Price})
 	}
-	for _, ex := range existing {
-		q := ex.Price
-		if q.ModelID == p.ModelID && q.Provider == p.Provider && sameBatch(q.Batch, p.Batch) && q.ServiceTier == p.ServiceTier && q.ImageSize == "" && q.ImageQuality == "" {
-			return "conflict", 0, fmt.Sprintf("price %q already covers %s/%s; delete it first", ex.ID, p.Provider, p.ModelID)
-		}
+	class, rev, detail := pricesync.Classify(p, saved, replace)
+	switch class {
+	case pricesync.ClassExists:
+		detail += "; use --replace"
+	case pricesync.ClassUnchanged, pricesync.ClassConflict:
+		rev = 0
 	}
-	return "new", 0, ""
+	return class, rev, detail
 }
 
 func applySyncPlan(cmd *cobra.Command, plan pricesync.Plan, f priceSyncFlags) error {

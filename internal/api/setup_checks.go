@@ -37,6 +37,7 @@ const (
 	SetupModelUnpriced            = "MODEL_UNPRICED"
 	SetupIdentitySourceMissing    = "IDENTITY_SOURCE_MISSING"
 	SetupCheckUnavailable         = "SETUP_CHECK_UNAVAILABLE"
+	SetupBillingNotConfigured     = "BILLING_NOT_CONFIGURED"
 )
 
 // SetupCheck is one setup mistake and the command that fixes it. It never
@@ -78,6 +79,8 @@ type SetupIdentity struct {
 type SetupEnvironment struct {
 	Identity     func() SetupIdentity
 	RoleBindings func(context.Context) ([]models.RoleBinding, error)
+	// Billing is the deployment's billing settings; nil skips the check.
+	Billing *BillingSettings
 }
 
 // SetupIdentityFrom reads the identity configuration from the validator.
@@ -114,6 +117,9 @@ func (h *ConnectedHandler) RunSetupChecks(ctx context.Context, tenant string) Se
 			Fix:     "Check that the API reaches its store (aiplex health), then run: aiplex doctor --setup"})
 	}
 	var identity SetupIdentity
+	if h.Setup != nil {
+		checks = append(checks, billingChecks(h.Setup.Billing)...)
+	}
 	if h.Setup != nil && h.Setup.Identity != nil {
 		identity = h.Setup.Identity()
 		checks = append(checks, identitySourceChecks(h.Development, identity)...)
@@ -247,6 +253,21 @@ func roleBindingChecks(identity SetupIdentity, bindings []models.RoleBinding) []
 		}
 	}
 	return out
+}
+
+// billingChecks says which billing settings are absent: without them the
+// /api/v1/billing routes (price sync, reconciliation) answer 503.
+func billingChecks(settings *BillingSettings) []SetupCheck {
+	if settings == nil {
+		return nil
+	}
+	missing := settings.Missing()
+	if len(missing) == 0 {
+		return nil
+	}
+	return []SetupCheck{{Code: SetupBillingNotConfigured, Severity: SetupSeverityInfo, Subject: strings.Join(missing, ","),
+		Message: fmt.Sprintf("billing is not configured (%s not set): price sync from the billing account and reconciliation with the Cloud Billing export are not available from the API or the Console", strings.Join(missing, ", ")),
+		Fix:     "Set AIPLEX_BILLING_ACCOUNT (price sync) and AIPLEX_BILLING_EXPORT_TABLE (reconciliation) on every replica, run the API with a Google identity that can read them, and restart; see docs/price-sync.md"}}
 }
 
 // identitySourceChecks reports a production deployment where people cannot

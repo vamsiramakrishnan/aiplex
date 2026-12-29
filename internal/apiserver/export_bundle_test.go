@@ -52,6 +52,7 @@ var storedRoutes = map[string]string{
 	"/api/v1/llm/routes/{modelId}":                                                  "llm_routes",
 	"/api/v1/quota/organization/allocations/{tenant}":                               "organization_allocations",
 	"/api/v1/sandboxes/policy":                                                      "sandbox_policy",
+	"/api/v1/billing/price-mapping":                                                 "price_mapping",
 	"/api/v1/a2a/connections/{id}/shares":                                           "sharing",
 	"/api/v1/a2a/shared/{id}/shares":                                                "sharing",
 	"/api/v1/memory/namespaces/{id}/shares":                                         "sharing",

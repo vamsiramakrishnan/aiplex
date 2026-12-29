@@ -2,21 +2,29 @@ package pricesync
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
-// Mapping entry statuses. Only accepted entries are ever converted.
+// Mapping entry statuses. Only accepted entries are ever converted. Ignored
+// and rejected both mean reviewed and deliberately not priced: ignored is what
+// a person writes for a SKU that is not a token price, rejected what the
+// Console records for a drafted entry the reviewer turned down.
 const (
 	StatusAccepted = "accepted"
 	StatusProposed = "proposed"
 	StatusIgnored  = "ignored"
+	StatusRejected = "rejected"
 )
 
 // MappingVersion is the only mapping file version this build reads.
@@ -82,20 +90,98 @@ func ParseMapping(raw []byte) (Mapping, error) {
 	if err := dec.Decode(&m); err != nil {
 		return Mapping{}, fmt.Errorf("mapping file: %v", err)
 	}
+	if err := m.Validate(); err != nil {
+		return Mapping{}, fmt.Errorf("mapping file %s", strings.TrimPrefix(err.Error(), "mapping "))
+	}
+	return m, nil
+}
+
+// Validate checks the version, every status and every SKU id: what reading a
+// mapping file checks.
+func (m Mapping) Validate() error {
 	if m.Version != MappingVersion {
-		return Mapping{}, fmt.Errorf("mapping file version %d is not supported (want %d)", m.Version, MappingVersion)
+		return fmt.Errorf("mapping version %d is not supported (want %d)", m.Version, MappingVersion)
 	}
 	for i, e := range m.Entries {
 		switch e.Status {
-		case StatusAccepted, StatusProposed, StatusIgnored:
+		case StatusAccepted, StatusProposed, StatusIgnored, StatusRejected:
 		default:
-			return Mapping{}, fmt.Errorf("mapping entry %d (sku %q): status must be accepted, proposed or ignored", i+1, e.SKUID)
+			return fmt.Errorf("mapping entry %d (sku %q): status must be accepted, proposed, ignored or rejected", i+1, e.SKUID)
 		}
 		if !skuIDRE.MatchString(e.SKUID) {
-			return Mapping{}, fmt.Errorf("mapping entry %d: sku_id %q is not a SKU id", i+1, e.SKUID)
+			return fmt.Errorf("mapping entry %d: sku_id %q is not a SKU id", i+1, e.SKUID)
 		}
 	}
-	return m, nil
+	return nil
+}
+
+// Text limits of a stored mapping entry.
+const (
+	maxDescription = 300
+	maxNote        = 400
+)
+
+// ValidateEntries checks what Validate checks and also refuses a SKU named
+// twice, text that is too long or holds control characters, a model,
+// provider or meter that is set but not usable, and an accepted entry that
+// lacks any of them. The API stores only mappings that pass it; a mapping
+// file is read with Validate, and Build reports such entries as invalid.
+func (m Mapping) ValidateEntries() error {
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for i, e := range m.Entries {
+		at := fmt.Sprintf("mapping entry %d (sku %s)", i+1, e.SKUID)
+		if seen[e.SKUID] {
+			return fmt.Errorf("%s: the SKU is named more than once", at)
+		}
+		seen[e.SKUID] = true
+		if len(e.SKUDescription) > maxDescription || clean(e.SKUDescription, maxDescription) != strings.TrimSpace(e.SKUDescription) {
+			return fmt.Errorf("%s: sku_description must be at most %d characters without control characters", at, maxDescription)
+		}
+		if len(e.Note) > maxNote || clean(e.Note, maxNote) != strings.TrimSpace(e.Note) {
+			return fmt.Errorf("%s: note must be at most %d characters without control characters", at, maxNote)
+		}
+		if err := checkTarget(e); err != nil {
+			return fmt.Errorf("%s: %v", at, err)
+		}
+	}
+	return nil
+}
+
+func checkTarget(e Entry) error {
+	accepted := e.Status == StatusAccepted
+	switch {
+	case e.Model != "" && !modelIDRE.MatchString(e.Model):
+		return fmt.Errorf("model %q is not a model id", e.Model)
+	case e.Provider != "" && !allowedProvider(e.Provider):
+		return fmt.Errorf("provider %q is not one of %s", e.Provider, strings.Join(AllowedProviders(), ", "))
+	case e.Meter != "" && !allowedMeter(e.Meter):
+		return fmt.Errorf("meter %q is not one of %s", e.Meter, strings.Join(AllowedMeters, ", "))
+	case accepted && (e.Model == "" || e.Provider == "" || e.Meter == ""):
+		return fmt.Errorf("an accepted entry needs model, provider and meter")
+	}
+	return nil
+}
+
+// Canonical returns the mapping with its entries sorted by SKU id (never
+// nil), the form that is stored and digested.
+func (m Mapping) Canonical() Mapping {
+	out := Mapping{Version: m.Version, Entries: append([]Entry{}, m.Entries...)}
+	sort.SliceStable(out.Entries, func(i, j int) bool { return out.Entries[i].SKUID < out.Entries[j].SKUID })
+	return out
+}
+
+// Digest is "sha256:" and the hex SHA-256 of the canonical mapping's JSON. Two
+// mappings with the same entries have the same digest whatever their order.
+func (m Mapping) Digest() (string, error) {
+	raw, err := json.Marshal(m.Canonical())
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // Marshal renders the mapping with a header, entries sorted by SKU id.

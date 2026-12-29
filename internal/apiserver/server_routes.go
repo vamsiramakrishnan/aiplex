@@ -174,6 +174,9 @@ func mountAPIv1Routes(r chi.Router, cfg *config.Config, h serverHandlers, mods s
 		// Mounted with QuotaPlex off too: the first policy is rendered before it can boot.
 		r.Get("/quota/deployment-plan", h.connectedH.QuotaDeploymentPlan)
 		r.Get("/setup/checks", h.connectedH.SetupChecks)
+		if h.billingH != nil {
+			h.billingH.Mount(r)
+		}
 		h.connectedH.MountBudgets(r)
 		h.connectedH.MountFleet(r)
 		h.connectedH.MountSandboxes(r)
