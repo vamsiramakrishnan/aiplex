@@ -66,6 +66,10 @@ are refused in api.env.
   value: "info"
 - name: LOG_FORMAT
   value: "json"
+{{- with (.Values.api.rollout | default dict).policyHandover }}
+- name: AIPLEX_QUOTA_POLICY_HANDOVER
+  value: {{ . | quote }}
+{{- end }}
 {{- with .Values.api.storage }}
 {{- if .backend }}
 - name: AIPLEX_STORAGE_BACKEND

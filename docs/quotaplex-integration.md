@@ -152,7 +152,33 @@ Reusing the exact active document is safe on restart. A changed binding, maximum
 membership age or provider-bound authority requires a new policy revision and
 the previous active policy digest. The durable host-configuration head prevents
 old replicas from silently dispatching under replaced bindings. Deploy the same
-revision across replicas; stale replicas fail readiness/dispatch checks.
+revision across replicas; stale replicas fail readiness/dispatch checks, at once or
+after a [handover](#roll-out-a-changed-policy).
+
+### Roll out a changed policy
+
+The new revision is active as soon as the first new replica has started. What the replicas
+do that still run the previous one depends on `AIPLEX_QUOTA_POLICY_HANDOVER` of the new
+replicas (`api.rollout.policyHandover` in the chart):
+
+- **`0`** (default). They refuse every metered call with `503 QUOTA_CONFIGURATION_INACTIVE`
+  until they are replaced. `maxUnavailable: 0` does not prevent that.
+- **A duration of up to `1h`** (`10m` in `values-ha.yaml`). They keep serving for that long,
+  or until the rollout replaces them. Choose more than a rollout takes.
+
+During a handover both policies take from the same budgets, rates and limits on open calls,
+each with its own limits, prices and bindings. A lower limit or a new rule therefore covers all
+calls only when the last old replica has stopped. To make a change apply at once, set the
+duration to `0` for that rollout. That also ends handovers that are still running.
+
+A handover needs the version that introduced it on both sides, so upgrade first and change the
+policy afterwards. Tenants with [`scheduling`](#membership-configuration-and-administration-mechanisms)
+have none: calls to a scheduled pool are refused on old replicas as before. Loans and organization
+allocations change only through replicas with the active policy.
+
+`helm rollback` does not bring an earlier policy back. New replicas do not start with a
+revision below the active one, while the running ones keep serving. To undo a change,
+publish the earlier content with a higher revision.
 
 For Antigravity, [choose what happens when included credits run out](business-ai-code-spend.md). The optional `host.tenants[].business_ai_code` setting is part of the host configuration digest.
 

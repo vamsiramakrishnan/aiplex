@@ -78,6 +78,9 @@ api:
     maxSurge: 1
     minReadySeconds: 0
     revisionHistoryLimit: 10
+    # How long replicas with the previous quota policy keep serving after a new one is
+    # active (AIPLEX_QUOTA_POLICY_HANDOVER), at most 1h. "0" stops them at once.
+    policyHandover: "0"
   # Scheduling
   priorityClassName: ""
   nodeSelector: {}

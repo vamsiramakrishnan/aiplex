@@ -51,6 +51,7 @@ The API reads its configuration from environment variables when it starts (`inte
 | `AIPLEX_DISABLE_DEFAULT_CATALOG_SEED` | `false` | `true` leaves out the built-in model and skill templates. |
 | `AIPLEX_MCP_REGISTRY_URL` | empty | MCP registry whose servers the catalog also lists. Importing one is described in [MCP registry import](../library/mcp-registry-import.md). |
 | `AIPLEX_QUOTA_FILE` | empty | Operator quota configuration |
+| `AIPLEX_QUOTA_POLICY_HANDOVER` | `0` (disabled) | At most `1h`. How long replicas with the previous quota policy keep serving after this process has activated a new revision. See [roll out a changed policy](/docs/library/quotaplex-integration#roll-out-a-changed-policy). |
 | `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` | `0` (disabled) | `1m` to `720h`. Calls whose client disconnected before the final usage report are settled after this time, with what the provider reported or an estimate. The settlement is final, so use more than the longest call takes. See [calls without a final usage report](/docs/library/quotaplex-integration#calls-without-a-final-usage-report). |
 | `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` | `0` (disabled) | `1m` to `720h`. The same for every call whose outcome is unknown, also after a client disconnected if this time is the shorter one. Batches that wait for results and calls answered by another model than the admitted one are not settled by age. |
 

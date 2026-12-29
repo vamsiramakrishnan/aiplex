@@ -71,6 +71,8 @@ api:
   rollout:
     maxSurge: 25%
     minReadySeconds: 10
+    # Longer than a rollout takes, so that a changed quota policy interrupts no call.
+    policyHandover: 10m
   resources:
     requests:
       cpu: "1"

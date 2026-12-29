@@ -211,9 +211,11 @@ CONTRACTS = {
         "internal/apiserver": ("TestProviderOverrunFallbackRequiresIndependentEvidence",),
     },
     "spend.renew": {
+        "pkg/quotaplex": ("TestHandoverKeepsTheReplacedPolicyInForce", "TestHandoverEnds"),
         "internal/api": (
             "TestQuotaHostProviderRenewalFencesOnlyChangedTenant",
             "TestSimulationBAICRequiresExplicitAliasAndBothActiveVersionPins",
+            "TestReplicaServesDuringAHandover",
         ),
         "internal/apiserver": (
             "TestExpiredAttestationIsBindingLocalAtRestart",

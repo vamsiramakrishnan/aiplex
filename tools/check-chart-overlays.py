@@ -111,6 +111,7 @@ def check_ha():
     assert deployment["strategy"]["rollingUpdate"] == {"maxUnavailable": 0, "maxSurge": "25%"}
     assert deployment["minReadySeconds"] == 10
     spec, api = container(chart, "aiplex-api")
+    assert env(api)["AIPLEX_QUOTA_POLICY_HANDOVER"] == "10m"
     zone, = [t for t in spec["topologySpreadConstraints"] if t["topologyKey"] == "topology.kubernetes.io/zone"]
     assert zone["whenUnsatisfiable"] == "DoNotSchedule" and zone["minDomains"] == 3
     assert zone["matchLabelKeys"] == ["pod-template-hash"]

@@ -49,6 +49,8 @@ type Engine struct {
 	tenant  string
 	replica string
 	crossed func(ThresholdCrossing)
+	// handover is how long the policy that this one replaces stays in force.
+	handover time.Duration
 }
 
 func NewEngine(policy *CompiledPolicy, store Store, clock func() time.Time) (*Engine, error) {
@@ -313,6 +315,9 @@ func (e *Engine) activateTx(tx Tx, expectedDigest string, policy Policy, referen
 	if err := activateLineagesAndBooks(tx, lineages, policy.PriceBooks); err != nil {
 		return err
 	}
+	if err := e.startHandover(tx, head, e.clock().UTC()); err != nil {
+		return err
+	}
 	return activatePolicySnapshot(tx, policy, reference)
 }
 
@@ -405,17 +410,15 @@ func (e *Engine) ReadyKey() Key {
 	return Key{Kind: policyHeadKind, ID: "active"}
 }
 
-// CheckReadyTx validates policy effectiveness and active head inside an
-// existing read transaction.
+// CheckReadyTx validates policy effectiveness and that the policy is active, or being
+// handed over, inside an existing read transaction.
 func (e *Engine) CheckReadyTx(tx Tx) error {
 	if err := policyUsableAt(e.policy.policy, e.clock().UTC()); err != nil {
 		return err
 	}
-	var head PolicyRef
-	if err := tx.Get(policyHeadKind, "active", &head); err != nil {
+	if ok, err := e.inForce(tx); err != nil {
 		return err
-	}
-	if head != e.policy.Reference() {
+	} else if !ok {
 		return fmt.Errorf("compiled policy is not active: %w", ErrConflict)
 	}
 	return nil
@@ -492,7 +495,7 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 func (e *Engine) admissionFootprint(ctx context.Context, demand Demand, now time.Time, plan Plan, planned bool) (Footprint, error) {
 	footprint := attemptFootprint(demand.AttemptID, "admit")
 	footprint.Own = append(footprint.Own, openAttemptKey(demand.Principal.ID, demand.AttemptID))
-	footprint.Reference = []Key{e.ReadyKey()}
+	footprint.Reference = []Key{e.ReadyKey(), e.HandoverKey()}
 	if _, keyed := e.store.(KeyedStore); !keyed {
 		return footprint, nil
 	}
@@ -562,12 +565,9 @@ func (e *Engine) admitTx(tx Tx, demand Demand, fingerprint string, resolveNow ti
 		*result = decision
 		return tx.Create(attemptKind, demand.AttemptID, attemptRecord{Fingerprint: fingerprint, Demand: demand, Decision: decision})
 	}
-	var head PolicyRef
-	if err := tx.Get(policyHeadKind, "active", &head); errors.Is(err, ErrNotFound) {
-		return persistDenial(admissionDenial{reason: ReasonPolicyInactive})
-	} else if err != nil {
+	if ok, err := e.inForce(tx); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
-	} else if head != e.policy.Reference() {
+	} else if !ok {
 		return persistDenial(admissionDenial{reason: ReasonPolicyInactive})
 	}
 	now := e.clock().UTC()

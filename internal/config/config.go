@@ -181,6 +181,7 @@ type Config struct {
 	QuotaFile                        string        `env:"AIPLEX_QUOTA_FILE,default="`
 	QuotaClientDisconnectSettleAfter time.Duration `env:"AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER,default=0"`
 	QuotaUnknownAutoExpireAfter      time.Duration `env:"AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER,default=0"`
+	QuotaPolicyHandover              time.Duration `env:"AIPLEX_QUOTA_POLICY_HANDOVER,default=0"`
 	TenantID                         string        `env:"AIPLEX_TENANT_ID,default="`
 	PublicURL                        string        `env:"AIPLEX_PUBLIC_URL,default="`
 	TLSCertFile                      string        `env:"TLS_CERT_FILE,default="`
@@ -686,6 +687,9 @@ func Load(ctx context.Context) (*Config, error) {
 	}
 	if cfg.QuotaUnknownAutoExpireAfter != 0 && (cfg.QuotaUnknownAutoExpireAfter < time.Minute || cfg.QuotaUnknownAutoExpireAfter > 720*time.Hour) {
 		return nil, fmt.Errorf("AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER must be 0 or between 1m and 720h")
+	}
+	if cfg.QuotaPolicyHandover < 0 || cfg.QuotaPolicyHandover > time.Hour {
+		return nil, fmt.Errorf("AIPLEX_QUOTA_POLICY_HANDOVER must be between 0 and 1h")
 	}
 	if err := validateEnterpriseFinOpsConfig(&cfg); err != nil {
 		return nil, err

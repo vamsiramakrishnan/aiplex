@@ -210,14 +210,22 @@ func (h *QuotaHost) assertActive(ctx context.Context, tenant string) error {
 	if err := value.engine.Ready(ctx); err != nil {
 		return err
 	}
-	return h.store.View(ctx, tenant, func(tx quotaplex.Tx) error {
-		var head quotaHostConfiguration
-		if err := tx.Get(quotaHostConfigurationKind, "active", &head); err != nil {
-			return err
-		}
-		if head.Policy != value.policy.Reference() || head.ConfigurationDigest != h.configurationDigests[tenant] {
-			return fmt.Errorf("quota host binding revision changed: %w", quotaplex.ErrConflict)
-		}
+	return h.store.View(ctx, tenant, func(tx quotaplex.Tx) error { return h.checkGeneration(tx, tenant, value) })
+}
+
+// checkGeneration checks that the bindings of this replica are the active ones, or that
+// their policy is being handed over. A policy revision has only one set of bindings, so
+// the handover of the policy covers them.
+func (h *QuotaHost) checkGeneration(tx quotaplex.Tx, tenant string, value quotaTenant) error {
+	var head quotaHostConfiguration
+	if err := tx.Get(quotaHostConfigurationKind, "active", &head); err != nil {
+		return err
+	}
+	if head.Policy == value.policy.Reference() && head.ConfigurationDigest == h.configurationDigests[tenant] {
 		return nil
-	})
+	}
+	if ok, err := value.engine.HandingOver(tx); err != nil || ok {
+		return err
+	}
+	return fmt.Errorf("quota host binding revision changed: %w", quotaplex.ErrConflict)
 }

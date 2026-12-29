@@ -361,6 +361,7 @@ func TestDocumentedLimits(t *testing.T) {
 // setting they become.
 var chartSettings = map[string]string{
 	"api.drainTimeout":                 "AIPLEX_DRAIN_TIMEOUT",
+	"api.rollout.policyHandover":       "AIPLEX_QUOTA_POLICY_HANDOVER",
 	"api.concurrency.maxInFlight":      "AIPLEX_MAX_IN_FLIGHT",
 	"api.concurrency.maxQueued":        "AIPLEX_MAX_QUEUED",
 	"api.concurrency.adminMaxInFlight": "AIPLEX_ADMIN_MAX_IN_FLIGHT",
@@ -384,6 +385,7 @@ func TestChartValuesMatchProductDefaults(t *testing.T) {
 	defaults := productDefaults(t)
 	deliberate := map[string]string{
 		"values-ha.yaml api.drainTimeout":             "55s, so that a rollout waits longer for streams",
+		"values-ha.yaml api.rollout.policyHandover":   "10m, so that a changed quota policy interrupts no call",
 		"values-portable.yaml api.storage.backend":    "the portable package runs on PostgreSQL",
 		"values-portable.yaml api.requireAccessPoint": "the portable package closes the direct routes",
 	}

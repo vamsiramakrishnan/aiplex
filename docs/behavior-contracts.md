@@ -303,7 +303,10 @@ Simulation uses the same resolved billing account, region, model and version
 as dispatch. Alert on approaching expiry and material changes in outstanding
 holds. Repeated identical warnings can be throttled without releasing holds.
 
-Renewing one tenant fences its stale replicas. Preserve the other tenant's
+Renewing one tenant fences its stale replicas, at once or after the handover that
+the operator allows. During a handover old and new replicas share every counter,
+and each call is priced by the policy that admitted it. No replica dispatches
+under a policy whose handover is over. Preserve the other tenant's
 policy generation and quarantine. For a legacy shared configuration, first
 restart with the unchanged manifest as described in
 [QuotaPlex integration](quotaplex-integration.md).

@@ -474,7 +474,7 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 	if err != nil {
 		return nil, err
 	}
-	options = append(options, api.WithQuotaReplica(replica.ID()))
+	options = append(options, api.WithQuotaReplica(replica.ID()), api.WithQuotaPolicyHandover(cfg.QuotaPolicyHandover))
 	changed := make(chan string, 16)
 	options = append(options, api.WithQuotaConditionChange(func(tenant string) {
 		select {

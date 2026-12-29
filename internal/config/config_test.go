@@ -191,6 +191,8 @@ func TestRateLimitLoadShedAndRecoveryConfigValidation(t *testing.T) {
 		{"oauth_cache_ttl_high", map[string]string{"AIPLEX_OAUTH_SESSION_CACHE_TTL": "10m"}},
 		{"disconnect_settle_low", map[string]string{"AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER": "10s"}},
 		{"unknown_auto_expire_high", map[string]string{"AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER": "1000h"}},
+		{"policy_handover_high", map[string]string{"AIPLEX_QUOTA_POLICY_HANDOVER": "2h"}},
+		{"policy_handover_negative", map[string]string{"AIPLEX_QUOTA_POLICY_HANDOVER": "-1s"}},
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {

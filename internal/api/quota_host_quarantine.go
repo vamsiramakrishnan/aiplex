@@ -142,7 +142,7 @@ func (h *QuotaHost) bindingFallback(ctx context.Context, tenant, bindingID strin
 		fallback = false
 		key := h.quarantineKey(tenant, bindingID)
 		if err := tx.Prefetch([]quotaplex.Key{
-			value.engine.ReadyKey(),
+			value.engine.ReadyKey(), value.engine.HandoverKey(),
 			{Kind: quotaHostConfigurationKind, ID: "active"},
 			{Kind: quotaBindingQuarantineKind, ID: key},
 		}); err != nil {
@@ -151,12 +151,8 @@ func (h *QuotaHost) bindingFallback(ctx context.Context, tenant, bindingID strin
 		if err := value.engine.CheckReadyTx(tx); err != nil {
 			return err
 		}
-		var head quotaHostConfiguration
-		if err := tx.Get(quotaHostConfigurationKind, "active", &head); err != nil {
+		if err := h.checkGeneration(tx, tenant, value); err != nil {
 			return err
-		}
-		if head.Policy != value.policy.Reference() || head.ConfigurationDigest != h.configurationDigests[tenant] {
-			return quotaplex.ErrConflict
 		}
 		var quarantine quotaBindingQuarantine
 		if err := tx.Get(quotaBindingQuarantineKind, key, &quarantine); errors.Is(err, quotaplex.ErrNotFound) {
@@ -164,7 +160,7 @@ func (h *QuotaHost) bindingFallback(ctx context.Context, tenant, bindingID strin
 		} else if err != nil {
 			return err
 		}
-		if quarantine.Reason == accounting.RequireFallback && quarantine.BindingID == bindingID && quarantine.ConfigurationDigest == head.ConfigurationDigest && quarantine.PolicyDigest == head.Policy.Digest {
+		if quarantine.Reason == accounting.RequireFallback && quarantine.BindingID == bindingID && quarantine.ConfigurationDigest == h.configurationDigests[tenant] && quarantine.PolicyDigest == value.policy.Reference().Digest {
 			fallback = true
 			return nil
 		}

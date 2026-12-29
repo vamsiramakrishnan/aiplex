@@ -129,6 +129,7 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 			return nil, err
 		}
 		engine.SetReplica(h.replica)
+		engine.SetHandover(h.handover)
 		engine.OnThresholdCrossed(h.budgetThresholdCrossed)
 		var baic BAICSpendPolicy
 		if tenant.BusinessAICode != nil {

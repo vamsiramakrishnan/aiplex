@@ -144,6 +144,9 @@
             },
             "revisionHistoryLimit": {
               "type": "integer"
+            },
+            "policyHandover": {
+              "type": "string"
             }
           },
           "additionalProperties": false

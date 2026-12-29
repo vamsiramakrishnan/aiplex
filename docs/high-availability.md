@@ -63,6 +63,7 @@ The chart fails at render time instead of deploying something that breaks under 
 | `goMemLimit: 3686MiB` with a 4Gi limit | A soft Go heap limit, about 90% of the container limit. Under memory pressure the garbage collector works harder instead of the kernel OOM-killing in-flight streams. See [memory and long prompts](#memory-and-long-prompts). |
 | `drainTimeout: 55s`, `preStopSeconds: 10`, `terminationGracePeriodSeconds: 75` | Long model streams get time to finish during rollouts. The 10 seconds that remain are for [booking the calls that are cut off](production-qualification.md#graceful-shutdown-and-drain). |
 | `podAnnotations`: `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` | The cluster autoscaler leaves nodes alone that run an API pod. See [node scale-down and eviction](#node-scale-down-and-eviction). |
+| `rollout.policyHandover: 10m` | Pods with the previous [quota policy](quotaplex-integration.md#roll-out-a-changed-policy) keep serving until the rollout replaces them. |
 
 Probes apply in every profile. A startup probe on `/healthz` allows up to 120s, which covers migrations, the first store ping and the five seconds for [the first calls](#first-calls-of-a-new-replica). Liveness (`/healthz`) checks only the process. Readiness (`/readyz`) flips to 503 when draining starts. Override any of them under `api.probes`.
 
