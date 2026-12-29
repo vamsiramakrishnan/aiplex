@@ -15,6 +15,34 @@ A patch may correct behaviour that allowed an unauthorised request, accepted inv
 
 The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
 
+## Upgrade from 2.3.0
+
+Replicas of 2.3.0 and of this release can use one database at the same time, so a rolling
+upgrade needs no downtime, and you can go back. There is no schema migration.
+This section also applies when you upgrade from 2.3.1 or 2.3.2.
+
+**Before the upgrade**
+
+1. With a Go memory limit (`GOMEMLIMIT`), which `values-prod.yaml` and `values-ha.yaml` set, a
+   replica now limits the [request bodies that are open together](high-availability.md#load-shedding)
+   to an eighth of it. Callers get `503 SERVER_OVERLOADED` or `429 RATE_LIMITED` above that and
+   have to try again. If yours send long prompts together, give the pods more memory or set
+   `AIPLEX_MAX_IN_FLIGHT_BODY_BYTES`.
+2. With `values-ha.yaml` each API pod asks for 4 GiB instead of 1 GiB. Check that your nodes
+   have room for `maxReplicas` pods, or set `api.resources` and `api.goMemLimit` yourself.
+3. `values-ha.yaml` now ends
+   [calls without a usage report](quotaplex-integration.md#calls-without-a-final-usage-report) by
+   age. If you reconcile them by hand, set `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` and
+   `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` to `"0"` in `api.env`. An upgrade from 2.2.0 needs
+   that too, until its last pod has stopped.
+
+**While both versions run**, do not change the quota policy. A
+[handover](quotaplex-integration.md#roll-out-a-changed-policy) needs this release on both sides, so
+replicas of 2.3.0 refuse every metered call as soon as a new policy is active.
+
+**Rollback.** 2.3.0 works with the records of this release, with one exception: it does not know
+`consumption` and `billing_labels` of a model surface. Take them out before you go back to it.
+
 ## Upgrade from 2.2.0
 
 Replicas of 2.2.0 and of this release can use one database at the same time, so a rolling
