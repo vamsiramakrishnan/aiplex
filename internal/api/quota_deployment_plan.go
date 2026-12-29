@@ -101,59 +101,8 @@ func renderQuotaDeployment(tenant string, base *quotaplex.Policy, current []Quot
 	}
 	policy.Meters = meters
 
-	generated := map[quotaBindingCoordinate]QuotaBinding{}
-	add := func(b QuotaBinding) {
-		b.TenantID, b.Profile = tenant, quotaProfileRequests
-		key := quotaBindingKey(tenant, b.Plane, b.ResourceID, b.OperationID, b.Model)
-		if _, seen := generated[key]; !seen {
-			generated[key] = b
-		}
-	}
-	present := map[string]bool{}
-	for _, c := range saved.Surfaces {
-		s := c.Surface
-		present["llmplex\x00"+s.ID] = true
-		models := []string{""}
-		for _, native := range s.Models {
-			if id, err := s.ModelID(native); err == nil {
-				models = append(models, id)
-			}
-		}
-		for _, op := range s.Operations {
-			for _, model := range models {
-				add(QuotaBinding{ID: quotaPlanID("llm", s.ID, op.ID, model), Plane: "llmplex", ResourceID: s.ID, OperationID: op.ID,
-					Model: model, Provider: s.ProviderID(), Meters: map[string]string{"requests": requests}})
-			}
-		}
-		if len(s.Models) == 0 {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("surface %s lists no models: only calls that name no model are covered", s.ID))
-		}
-	}
-	for _, c := range saved.Tools {
-		present["mcplex\x00"+c.ID] = true
-		for _, name := range c.Execution.AllowedTools {
-			add(QuotaBinding{ID: quotaPlanID("tool", c.ID, name), Plane: "mcplex", ResourceID: c.ID, OperationID: "tools/call:" + name,
-				Provider: "mcp", Meters: map[string]string{"requests": requests, "tool_calls": calls}})
-		}
-	}
-	agentIDs := make([]string, 0, len(saved.Agents))
-	for id := range saved.Agents {
-		agentIDs = append(agentIDs, id)
-	}
-	sort.Strings(agentIDs)
-	for _, id := range agentIDs {
-		c := saved.Agents[id]
-		present["a2aplex\x00"+id] = true
-		ops := agentConnectionOperations(c)
-		if len(ops) == 0 {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("agent connection %s has a provider with no known operations: it is not covered", id))
-		}
-		target := quotaAgentTarget(c)
-		for _, op := range ops {
-			add(QuotaBinding{ID: quotaPlanID("agent", id, op), Plane: "a2aplex", ResourceID: id, OperationID: op,
-				Provider: target.Provider, Meters: map[string]string{"requests": requests}})
-		}
-	}
+	generated, present, warnings := quotaPlanBindings(tenant, saved, requests, calls)
+	plan.Warnings = append(plan.Warnings, warnings...)
 
 	out := map[quotaBindingCoordinate]QuotaBinding{}
 	usedIDs := map[string]bool{}
@@ -191,6 +140,67 @@ func renderQuotaDeployment(tenant string, base *quotaplex.Policy, current []Quot
 	}
 	plan.Policy = policy
 	return plan, nil
+}
+
+// quotaPlanBindings derives a request-count binding for every operation of the
+// saved resources, and the set of resources that are still saved.
+func quotaPlanBindings(tenant string, saved quotaPlanResources, requests, calls string) (map[quotaBindingCoordinate]QuotaBinding, map[string]bool, []string) {
+	var warnings []string
+	generated := map[quotaBindingCoordinate]QuotaBinding{}
+	add := func(b QuotaBinding) {
+		b.TenantID, b.Profile = tenant, quotaProfileRequests
+		key := quotaBindingKey(tenant, b.Plane, b.ResourceID, b.OperationID, b.Model)
+		if _, seen := generated[key]; !seen {
+			generated[key] = b
+		}
+	}
+	present := map[string]bool{}
+	for _, c := range saved.Surfaces {
+		s := c.Surface
+		present["llmplex\x00"+s.ID] = true
+		models := []string{""}
+		for _, native := range s.Models {
+			if id, err := s.ModelID(native); err == nil {
+				models = append(models, id)
+			}
+		}
+		for _, op := range s.Operations {
+			for _, model := range models {
+				add(QuotaBinding{ID: quotaPlanID("llm", s.ID, op.ID, model), Plane: "llmplex", ResourceID: s.ID, OperationID: op.ID,
+					Model: model, Provider: s.ProviderID(), Meters: map[string]string{"requests": requests}})
+			}
+		}
+		if len(s.Models) == 0 {
+			warnings = append(warnings, fmt.Sprintf("surface %s lists no models: only calls that name no model are covered", s.ID))
+		}
+	}
+	for _, c := range saved.Tools {
+		present["mcplex\x00"+c.ID] = true
+		for _, name := range c.Execution.AllowedTools {
+			add(QuotaBinding{ID: quotaPlanID("tool", c.ID, name), Plane: "mcplex", ResourceID: c.ID, OperationID: "tools/call:" + name,
+				Provider: "mcp", Meters: map[string]string{"requests": requests, "tool_calls": calls}})
+		}
+	}
+	agentIDs := make([]string, 0, len(saved.Agents))
+	for id := range saved.Agents {
+		agentIDs = append(agentIDs, id)
+	}
+	sort.Strings(agentIDs)
+	for _, id := range agentIDs {
+		c := saved.Agents[id]
+		present["a2aplex\x00"+id] = true
+		ops := agentConnectionOperations(c)
+		if len(ops) == 0 {
+			warnings = append(warnings, fmt.Sprintf("agent connection %s has a provider with no known operations: it is not covered", id))
+		}
+		target := quotaAgentTarget(c)
+		for _, op := range ops {
+			add(QuotaBinding{ID: quotaPlanID("agent", id, op), Plane: "a2aplex", ResourceID: id, OperationID: op,
+				Provider: target.Provider, Meters: map[string]string{"requests": requests}})
+		}
+	}
+
+	return generated, present, warnings
 }
 
 // savedQuotaResources reads every saved resource a deployment plan covers. A

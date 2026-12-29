@@ -36,7 +36,7 @@ kept and only this tenant's policy and bindings are replaced.`,
 			}
 			report := cmd.ErrOrStderr()
 			for _, w := range plan.Warnings {
-				fmt.Fprintln(report, "Warning: "+w)
+				_, _ = fmt.Fprintln(report, "Warning: "+w)
 			}
 			if !plan.Validation.Valid {
 				return fmt.Errorf("the planned quota deployment does not validate (%s): %s; nothing written", plan.Validation.Validator, plan.Validation.Error)
@@ -60,12 +60,12 @@ kept and only this tenant's policy and bindings are replaced.`,
 				return err
 			}
 			ref := plan.Validation.Reference
-			fmt.Fprintf(report, "Policy %s revision %d (%s). Bindings: %d generated, %d kept", ref.ID, ref.Revision, ref.Digest, plan.Generated, plan.Kept)
+			_, _ = fmt.Fprintf(report, "Policy %s revision %d (%s). Bindings: %d generated, %d kept", ref.ID, ref.Revision, ref.Digest, plan.Generated, plan.Kept)
 			if len(plan.Dropped) > 0 {
-				fmt.Fprintf(report, ", %d dropped for removed resources (%s)", len(plan.Dropped), strings.Join(plan.Dropped, ", "))
+				_, _ = fmt.Fprintf(report, ", %d dropped for removed resources (%s)", len(plan.Dropped), strings.Join(plan.Dropped, ", "))
 			}
-			fmt.Fprintln(report, ".")
-			fmt.Fprintln(report, "Next: mount the file as AIPLEX_QUOTA_FILE on every replica, with quotaplex in AIPLEX_MODULES, and restart them.")
+			_, _ = fmt.Fprintln(report, ".")
+			_, _ = fmt.Fprintln(report, "Next: mount the file as AIPLEX_QUOTA_FILE on every replica, with quotaplex in AIPLEX_MODULES, and restart them.")
 			return nil
 		},
 	}
@@ -80,7 +80,7 @@ func readQuotaFileBytes(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
 	if err != nil || len(raw) > 4<<20 {
 		return nil, fmt.Errorf("quota file exceeds its 4MiB bound")
