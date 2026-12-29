@@ -171,6 +171,7 @@ CONTRACTS = {
             "TestAccessPoint429TopUpURLInNativeBodyAndMCPHeaders",
             "TestUnmarkedProvider429KeepsOriginalBody",
             "TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks",
+            "TestReplacedPolicyAsksForARetry",
         ),
         "pkg/egresscallout/extproc": (
             "TestRateLimitIsNotBudgetExhaustion",

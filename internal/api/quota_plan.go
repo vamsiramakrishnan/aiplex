@@ -110,6 +110,14 @@ func (h *QuotaHost) planTenant(ctx context.Context, r *http.Request, p *quotaPla
 	return nil
 }
 
+// errQuotaPolicyReplaced refuses a call on a replica whose policy is no longer the
+// active one. A rollout replaces such a replica, so a later try reaches another.
+var errQuotaPolicyReplaced = &execution.StatusError{
+	Status: 503, Code: "QUOTA_CONFIGURATION_INACTIVE",
+	Message:    "a newer quota policy is active and this replica is being replaced; the call was not sent and can be tried again",
+	RetryAfter: 5 * time.Second,
+}
+
 func (h *QuotaHost) planBinding(ctx context.Context, _ *http.Request, p *quotaPlan) error {
 	in := p.invocation
 	var ok bool
@@ -117,6 +125,9 @@ func (h *QuotaHost) planBinding(ctx context.Context, _ *http.Request, p *quotaPl
 		return quotaStatus(503, "QUOTA_COVERAGE_UNAVAILABLE", "operation has no protected quota binding")
 	}
 	if p.fallback, p.unusable = h.bindingFallback(ctx, in.Context.TenantID, p.binding.ID); p.unusable != nil {
+		if errors.Is(p.unusable, quotaplex.ErrConflict) {
+			return errQuotaPolicyReplaced
+		}
 		return quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota binding is inactive or quarantined")
 	}
 	if in.Reauthorize == nil || in.Context.ResourceID != in.ResourceID {
@@ -364,6 +375,9 @@ func (h *QuotaHost) recheckPlan(ctx context.Context, r *http.Request, p *quotaPl
 	fallback, err := h.bindingFallback(ctx, tenant, p.binding.ID)
 	if err != nil {
 		reportUnusableBinding(ctx, p, err, "quota binding inactive or unavailable before dispatch")
+	}
+	if errors.Is(err, quotaplex.ErrConflict) {
+		return errQuotaPolicyReplaced
 	}
 	if err != nil || fallback != p.fallback {
 		return quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota host configuration changed")

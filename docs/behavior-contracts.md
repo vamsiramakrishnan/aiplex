@@ -252,6 +252,10 @@ automatically retry a final refusal. Preserve the local reason across native
 protocols and SDKs. A provider's own 429 retains its meaning. A successful
 fallback carries no failed-route refusal metadata.
 
+A replica that refuses because a newer policy has replaced its own says that the
+call was not sent and when to try again: a rollout replaces it, too. A
+quarantined binding stays closed until an operator acts, so it asks for no retry.
+
 ### `spend.reserve` Bound every feasible usage split
 
 Check all applicable budgets together. Only combine mutually exclusive token

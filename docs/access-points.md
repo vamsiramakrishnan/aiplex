@@ -312,7 +312,7 @@ Other model errors:
 | `404 UNSUPPORTED_OPERATION` | A GenAI operation that the surface does not implement. |
 | `503 SURFACE_UNAVAILABLE` | The surface cannot be resolved right now. |
 | `503 QUOTA_COVERAGE_UNAVAILABLE` | No quota binding names this surface, model and operation, so nothing would meter the call. Add a binding for it to the [quota configuration](quotaplex-integration.md). |
-| `503 QUOTA_CONFIGURATION_INACTIVE` | The binding exists but its policy is not active, or the binding is quarantined after an [overrun](quotaplex-integration.md#respond-to-an-overrun). |
+| `503 QUOTA_CONFIGURATION_INACTIVE` | The binding exists but its policy is not active, or the binding is quarantined after an [overrun](quotaplex-integration.md#respond-to-an-overrun). With a `Retry-After`, a newer policy has replaced the one of this replica: the call was not sent, and a later try reaches a new replica. |
 | `503 QUOTA_BOUNDS_UNAVAILABLE` | The binding's `provider_limits` are missing or expired, or they do not fit the request. AIPlex does not send a call whose largest cost it cannot state. |
 | `503 QUOTA_TARGET_UNAVAILABLE` | The binding names another provider, billing project or region than the surface. |
 | `503 QUOTA_ACCESS_POINT_UNCOVERED` | The access point has a `qos` block, but no quota control matches it. |
