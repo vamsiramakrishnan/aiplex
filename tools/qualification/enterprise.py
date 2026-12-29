@@ -10,8 +10,6 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-import live
-
 ROOT = Path(__file__).resolve().parents[2]
 SCALE = "TestQuotaPlexScale4kConcurrentPrincipalsSub5msP99"
 SQL = ("TestSQLiteResilience", "TestSQLiteResilienceCancelBehindWriter",
@@ -196,6 +194,8 @@ def probe(url, access_point, token):
 
 
 def main():
+    # Imported here: version-skew.sh imports this module as a package, without this directory on sys.path.
+    import live
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--hermetic", action="store_true", help="run all local checks using cached Go modules")
