@@ -674,6 +674,71 @@ When `AIPLEX_BIGQUERY_PROJECT`, `AIPLEX_BIGQUERY_DATASET`, and `AIPLEX_BIGQUERY_
 | `AIPLEX_BIGQUERY_FLUSH_INTERVAL` | `1s` | Maximum wait before flushing a partial batch. |
 | `AIPLEX_BIGQUERY_REQUEST_TIMEOUT` | `5s` | HTTP timeout for each `insertAll` call. |
 
+### Daily reconciliation with the Cloud Billing export
+
+`aiplex usage reconcile` compares AIPlex's cost with Google Cloud Billing per UTC day,
+access point and surface. The billing side is the Cloud Billing export (standard or
+detailed usage cost) in BigQuery. AIPlex stamps the Cloud Billing labels `aiplex_access_point`
+and `aiplex_surface` on Vertex AI pay-as-you-go requests, and the command groups the export by
+them. The AIPlex side is `GET /api/v1/usage/summary` for managed model records (`plane=llmplex`,
+`source=managed`, `provider` from `--provider`, default `google`), grouped by `access_point_id`
+and `resource_id` (the surface) in `day` buckets. No new route is involved.
+
+```sh
+aiplex usage reconcile \
+  --bigquery-table my-billing-project.billing_export.gcp_billing_export_v1_0123AB_4567CD_89EF01 \
+  --since 72h --tolerance 2%
+aiplex usage reconcile --bigquery-table my-billing-project.billing_export.gcp_billing_export_v1_0123AB_4567CD_89EF01 \
+  --since 7d --compare net -o json
+```
+
+How the export is read:
+
+- BigQuery REST v2 `jobs.query` (`POST /bigquery/v2/projects/{project}/queries`) with
+  `useLegacySql: false` and named query parameters. The window, the label keys and `--service`
+  are parameters; nothing a person types is written into the SQL text. The table name cannot be a
+  parameter, so it must be `project.dataset.table` with a project ID of 6 to 30 lowercase letters,
+  digits and hyphens (starting with a letter, not ending with a hyphen), a dataset of letters,
+  digits and underscores, and a table of letters, digits, underscores and hyphens. Anything else
+  (domain-scoped projects, decorators, quotes, spaces) is refused before any request is sent.
+- The job runs in the table's project, or in `--job-project`. Credentials are Application Default
+  Credentials (`gcloud auth application-default login` or `GOOGLE_APPLICATION_CREDENTIALS`), with
+  the ADC quota project sent as `x-goog-user-project`. The caller needs `bigquery.jobs.create` in
+  the job project and read access to the export dataset. `--maximum-bytes-billed` caps the bytes
+  the query may bill.
+- An unfinished job is read again with `jobs.getQueryResults`, which waits on the server; at most
+  30 polls and 100 result pages. Past either bound the command fails instead of reporting partial
+  totals. `--bigquery-endpoint` replaces the endpoint (HTTPS, or HTTP on a loopback host for tests).
+- Export rows are grouped by `DATE(usage_start_time)` in UTC, the two labels and `currency`. The
+  billed amount is `SUM(cost)` (`--compare gross`, the default) or `SUM(cost)` plus the sum of
+  `credits.amount` (`--compare net`). Rows of `--service` (default `Vertex AI`, matched on
+  `service.description`) that carry neither label are the unattributed bucket: Provisioned
+  Throughput, for example, or calls that did not go through AIPlex. It is reported, not compared.
+
+Each row has the billed amount, the export's gross cost and credits, AIPlex's `settled` plus
+`estimated` cost in the same currency (both are also shown separately), the number of AIPlex
+records whose cost is unknown, the difference (AIPlex minus billed) and a status:
+
+| Status | Meaning |
+| --- | --- |
+| `ok` | The difference is within `--tolerance`: a percentage of the billed amount (`2%`, the default) or an amount in the row's currency (`0.50`). A zero bill with a relative tolerance allows only zero. |
+| `outside_tolerance` | The difference is larger. This includes labelled export rows with no AIPlex records, and AIPlex records with no labelled export rows. |
+| `unverified` | AIPlex has records with unknown cost for this day, access point and surface. They are counted, never added as zero, so AIPlex's amount is a lower bound and the row cannot be confirmed. Price the model and [back-estimate](#back-estimation). |
+| `currency_mismatch` | One side is in another currency. Amounts are never converted. |
+| `incomplete` | The day is today or yesterday (UTC). The export lags 24 to 48 hours, so these rows never fail the run. |
+
+Totals are per currency and say when they include unknown costs or incomplete days. The command
+exits `1` when any complete row is not `ok`, when the usage summary reports known write failures,
+and fails outright when the summary was truncated. It can run from cron or CI. Label values are
+compared in Cloud Billing's form: lowercase letters, digits, `_` and `-`, at most 63 characters;
+other characters of an AIPlex identifier are compared as `_`.
+
+Limits: this has been tested against loopback fakes of the BigQuery API only, not against a live
+billing export. Labels are on Vertex AI pay-as-you-go requests only, so Provisioned Throughput and
+other committed capacity appear as unattributed. Records on other providers or planes are not
+compared. Currency conversion is not done. AIPlex days follow a record's start time and the
+export's follow `usage_start_time`, so a call that crosses midnight can land on different days.
+
 ## Error classes
 
 `error_class` is set when `status` is not `ok`. Provider and gateway failures use the
@@ -1045,6 +1110,9 @@ tests against a stub API and was run against `aiplex dev`; it has not been run a
 - A price is not applied retroactively. Correcting a price does not correct stored
   records. [Back-estimation](#back-estimation) fills in only costs that were `unknown`; it never
   rewrites an `estimated` or `settled` cost.
+- `aiplex usage reconcile` compares only labelled Vertex AI pay-as-you-go cost, does not convert
+  currencies, and has not been run against a live Cloud Billing export (see
+  [daily reconciliation](#daily-reconciliation-with-the-cloud-billing-export)).
 - Summaries and `/api/v1/usage/export` group only on the fields listed above, and `group_by` is not
   a free-text search. `GET /api/v1/usage/export` streams bounded CSV/JSONL snapshots (`MaxSummaryRecords` /
   `MaxSummaryPages`) and signals `X-Aiplex-Export-Status: complete|truncated` when truncated.

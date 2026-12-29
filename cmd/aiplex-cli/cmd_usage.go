@@ -179,7 +179,7 @@ basis "reported". Reported records can describe the same request as a managed or
 egress_callout record, so a summary keeps sources apart and never adds reported
 totals silently.`,
 	}
-	cmd.AddCommand(usageRecordsCmd(), usageGetCmd(), usageSummaryCmd(), usageExportCmd(), usageFeedbackCmd(), usagePricesCmd(), usageDiscountsCmd(), usageLicensedSeatsCmd(), usageConfigCmd())
+	cmd.AddCommand(usageRecordsCmd(), usageGetCmd(), usageSummaryCmd(), usageExportCmd(), usageFeedbackCmd(), usagePricesCmd(), usageDiscountsCmd(), usageLicensedSeatsCmd(), usageConfigCmd(), usageReconcileCmd())
 	return cmd
 }
 

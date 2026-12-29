@@ -415,6 +415,12 @@ billing records, inspect prices, verify an `evidence_ref`, or establish source
 authenticity. Retain the original export, normalization revision, contract/price
 reference, collection interval and file hashes with the comparison report.
 
+For a daily check of the ledger against Google Cloud Billing, rather than per-attempt
+evidence, `aiplex usage reconcile` reads the Cloud Billing export in BigQuery grouped by the
+`aiplex_access_point` and `aiplex_surface` labels and exits `1` when a complete day is outside
+tolerance. See [daily reconciliation](usage-ledger.md#daily-reconciliation-with-the-cloud-billing-export).
+It has not been run against a live billing export.
+
 ## Deployment and recovery drill
 
 1. **Fix the tested generation.** Record application/image revision, active quota

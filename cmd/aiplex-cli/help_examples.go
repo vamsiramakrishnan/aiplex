@@ -65,8 +65,9 @@ aiplex mdm bundle --access-point eng --base-url https://ai.example.com -o json`,
 	"identity user-providers plan":    "aiplex identity user-providers plan okta",
 	"identity user-providers verify":  "aiplex identity user-providers verify --provider okta --token-file token.jwt",
 
-	"usage":        "aiplex usage records --since 24h\naiplex usage summary --by model,user --since 7d\naiplex usage prices set gpt-4o-mini --input-per-mtok 0.15 --output-per-mtok 0.60",
-	"usage prices": "aiplex usage prices list\naiplex usage prices set gpt-4o-mini --input-per-mtok 0.15 --output-per-mtok 0.60",
+	"usage":           "aiplex usage records --since 24h\naiplex usage summary --by model,user --since 7d\naiplex usage prices set gpt-4o-mini --input-per-mtok 0.15 --output-per-mtok 0.60",
+	"usage reconcile": "aiplex usage reconcile --bigquery-table my-billing-project.billing_export.gcp_billing_export_v1_0123AB_4567CD_89EF01 --since 72h\naiplex usage reconcile --bigquery-table my-billing-project.billing_export.gcp_billing_export_v1_0123AB_4567CD_89EF01 --since 7d --tolerance 2% --compare net -o json",
+	"usage prices":    "aiplex usage prices list\naiplex usage prices set gpt-4o-mini --input-per-mtok 0.15 --output-per-mtok 0.60",
 
 	"quota":                 "aiplex quota policy\naiplex quota attempt qa_0123",
 	"quota attempt":         "aiplex quota attempt qa_0123",
