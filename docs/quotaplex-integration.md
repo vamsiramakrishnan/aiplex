@@ -180,6 +180,47 @@ allocations change only through replicas with the active policy.
 revision below the active one, while the running ones keep serving. To undo a change,
 publish the earlier content with a higher revision.
 
+### Planned: replicas that follow the active policy
+
+Not implemented. This records the design that would replace the handover, so that a policy
+change needs no rollout at all.
+
+**Why.** Each replica enforces the policy of its own quota file, so every change is a
+rollout, and during the rollout two policies are in force (with a handover) or the old
+replicas refuse (without one). The store already holds every activated policy in full
+(`policy` records, keyed by id and revision) and each replica reads the active head on
+every check. What it does not hold is the rest of a tenant's host configuration: the
+bindings, funding accounts, membership settings and bound authority are known to the store
+only by their digest.
+
+**Design.**
+
+1. Activation stores the whole tenant host configuration next to the policy, keyed by its
+   digest, in the same transaction that moves the head.
+2. A replica whose check finds a newer head loads that configuration from the store,
+   validates it with the same code that validates a file at start, and builds a new tenant
+   (engine, bindings, coverage) beside the one in use.
+3. New calls take the new tenant once it is built. Calls already admitted keep the tenant
+   that admitted them until they settle, as they do during a handover today.
+4. `helm rollback`, and undoing a change in general, becomes the activation of an earlier
+   stored revision under a new revision number. The quota file becomes the way to propose
+   a revision, not the copy that each replica enforces.
+
+**Fails closed.** A replica that cannot read, validate or build the stored configuration,
+for example because it is older than the version that wrote it, refuses metered calls with
+`503 QUOTA_CONFIGURATION_INACTIVE`, as an old replica does today. Prices, bindings and
+secrets references come only from activated, digest-checked records. A stored configuration
+names identities and secret references, never secret values.
+
+**What it would remove.** `AIPLEX_QUOTA_POLICY_HANDOVER` and the window in which two
+policies are in force; the refusals of old replicas when the handover is `0`; the need to
+roll pods for a policy change.
+
+**Tests it needs.** A change under steady calls on several replicas with no refused call
+and no call priced by the replaced policy after it is built; a replica that cannot build
+the new configuration refusing; an undo to an earlier revision; a crash between storing and
+moving the head; a rollback of the binary to a version that only knows the handover.
+
 For Antigravity, [choose what happens when included credits run out](business-ai-code-spend.md). The optional `host.tenants[].business_ai_code` setting is part of the host configuration digest.
 
 ## Exact coverage
