@@ -24,6 +24,7 @@ class Staging:
         self.output_tokens, self.refusal_code, self.peer = 2, "QUOTA_BUDGET_EXHAUSTED", "bob"
         self.refusal_attempts, self.refused_upstream, self.refuse_forged = "", 0, 0
         self.listed, self.ready = {"alice": ["model"], "bob": ["model"]}, 200
+        self.groups = {"alice": ["eng", "sre"], "bob": ["eng"]}
         self.scopes = {"alice": ["llm:model:model", "llm:surface:s:*"], "bob": ["llm:model:model", "llm:surface:s:*"]}
 
     def __call__(self, host, port, method, path, headers, body=None, timeout=10):
@@ -41,7 +42,9 @@ class Staging:
                 return self.refuse_forged, {}, b"{}"
             tenant = headers.get("X-Tenant-Id", "acme") if self.honour_forged else "acme"
             return self.ok({"tenant_id": tenant, "roles": [], "scopes": self.scopes[who],
-                            "identity": {"principal_id": who + "@example.com", "groups_known": self.groups_known}})
+                            "identity": {"principal_id": who + "@example.com", "groups_known": self.groups_known,
+                                         "groups": self.groups[who], "provider": "https://idp.example.test",
+                                         "pool_id": "workforce"}})
         if url.path == "/api/v1/me/budgets":
             spent = 1 - self.left[who]
             return self.ok({"budgets": [{"id": "seat", "unit": "requests", "counters": "available",
@@ -254,9 +257,16 @@ class LiveTests(unittest.TestCase):
                                                     "peer_membership", "peer_model_listed",
                                                     "peer_surface_grant"])
         fixes = {c["check"]: c["fix"] for c in result["checks"] if not c["ok"]}
+        # Unverified membership: no group to bind, so the fix is per user.
         self.assertIn("user-scopes set bob@example.com --scopes llm:model:model,", fixes["peer_model_listed"])
         self.assertIn("next window", fixes["caller_budget"])
         self.staging.left["alice"], self.staging.groups_known = 2, True
+        checks = {c["check"]: c for c in self.phase("preflight")["checks"]}
+        # Verified membership in a shared group: one binding and one budget for both.
+        self.assertIn("--group eng", checks["caller_budget"]["fix"])
+        self.assertIn("group: eng, role: viewer, provider: https://idp.example.test, pool_id: workforce",
+                      checks["peer_model_listed"]["fix"])
+        self.staging.groups["bob"] = ["ops"]
         fix = {c["check"]: c for c in self.phase("preflight")["checks"]}["caller_budget"]["fix"]
         self.assertIn("--user alice@example.com --user bob@example.com", fix)
         for secret in ("alice-token", "bob-token"):

@@ -180,7 +180,10 @@ Prepare the deployment once:
 
 - Two callers from the deployment's identity provider, in one tenant, with
   verified group membership. Keep their short-lived tokens in files.
-- One access point with one priced model surface.
+- One access point with one priced model surface, and the model and surface
+  grants for both callers. A role binding on their shared group gives both at
+  once; it must name the identity provider's issuer and pool, or it matches
+  nobody when more than one identity source is configured.
 - A request budget of one call per caller whose members name both callers, by
   user or by group. The priced phase reads `/api/v1/me/budgets` to bound spend,
   and that list holds only budgets that match the caller's identity.
@@ -196,7 +199,7 @@ q=tools/qualify_enterprise_agy.sh
 
 | Phase | Command | What must hold | Traffic |
 | --- | --- | --- | --- |
-| Preflight | `bash $q --live --phase preflight` | Every prerequisite above at once: settings, both token files, readiness, two distinct signed-in callers in one tenant with verified membership, the model listed for both, a surface grant held by both, and exactly one request left for each. The model list checks only the model grant, so preflight also reads each caller's grants; it sees that a surface grant is held, not that it covers the surface serving the model. Each failed check names the command that fixes it, with the callers' principal IDs filled in. | 9 GETs, no model calls |
+| Preflight | `bash $q --live --phase preflight` | Every prerequisite above at once: settings, both token files, readiness, two distinct signed-in callers in one tenant with verified membership, the model listed for both, a surface grant held by both, and exactly one request left for each. The model list checks only the model grant, so preflight also reads each caller's grants; it sees that a surface grant is held, not that it covers the surface serving the model. Each failed check names the command that fixes it. When both callers hold a verified group from one issuer and pool, the fix is one role binding and one budget for that group; otherwise it names each caller's principal ID. | 7 GETs, no model calls |
 | Read | `bash $q --live` | Readiness, the caller's budget response and at least one named model. | 3 GETs |
 | Identity | `bash $q --live --phase identity` | Two distinct principals in one tenant, both with verified membership. Four forged identity headers change neither answer. A refusal with 400, 401 or 403 also passes. | 6 GETs |
 | Priced | `bash $q --live --phase priced --evidence run.json --approve-model-calls 3` | Before any call, each caller has exactly one request left and no spent budget. The caller and the peer each get one settled call. Its record names them, the access point and the model version, with input and output token counts and a settled cost. The caller's second call gets `429 QUOTA_BUDGET_EXHAUSTED` and its record shows no attempt. | 3 model calls, at most 2 reach the provider, at most 40 reads |
@@ -245,7 +248,10 @@ that unmanaged container, as it should. Preflight, against `aiplex dev
 --quota-tariff`, first reported the missing model grants and budget for both
 callers. With only the model grant set, the model list passed and the
 surface grant check still failed. After the commands it printed, with the
-surface name filled in, preflight passed and so did the priced phase. No phase has run against a staging
+surface name filled in, preflight passed and so did the priced phase. With
+both callers in one group, the printed group role binding (role `viewer`, the
+issuer and pool pinned) and group budget were the whole setup: preflight and
+the priced phase passed with no per-user grant. No phase has run against a staging
 deployment with a live identity provider, a live provider or a real invoice.
 
 ## Review a change

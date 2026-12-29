@@ -170,6 +170,20 @@ def budget_spent(budgets):
     return False
 
 
+def shared_group(access):
+    """A verified group both callers hold, from one issuer and pool, to bind once for both."""
+    idents = [a.get("identity") or {} for a in access.values()]
+    if not all(i.get("groups_known") is True and text(i.get("provider")) and text(i.get("pool_id"))
+               for i in idents):
+        return None
+    if len({(i["provider"], i["pool_id"]) for i in idents}) != 1:
+        return None
+    common = set.intersection(*(set(g for g in i.get("groups") or [] if text(g)) for i in idents))
+    if not common:
+        return None
+    return {"group": sorted(common)[0], "provider": idents[0]["provider"], "pool_id": idents[0]["pool_id"]}
+
+
 def preflight(url, access_point, model, send=https):
     """Every prerequisite of the later phases at once, each failure with its fix. No model calls."""
     checks = []
@@ -209,10 +223,15 @@ def preflight(url, access_point, model, send=https):
         return done(dep)
     check("ready", status == 200, f"readyz_status_{status}",
           "Wait for the API rollout to finish; a 503 names the dependency that is not ready")
-    who = {}
+    who, access = {}, {}
     for name, token in tokens.items():
         try:
-            who[name] = dep.whoami(token)
+            # One read gives the identity and the grants: the model list checks only the model grant.
+            access[name] = dep.get("/api/v1/iam/whoami", token)
+            ident = access[name].get("identity") or {}
+            require(text(ident.get("principal_id")) and text(access[name].get("tenant_id")), "identity_incomplete")
+            who[name] = {"principal_id": ident["principal_id"], "tenant_id": access[name]["tenant_id"],
+                         "groups_known": ident.get("groups_known") is True}
             check(name + "_signed_in", True)
         except Failure as failure:
             check(name + "_signed_in", False, str(failure),
@@ -226,31 +245,33 @@ def preflight(url, access_point, model, send=https):
     for name in who:
         check(name + "_membership", who[name]["groups_known"], "membership_unverified",
               "Put the user in a source-qualified group that the identity provider asserts in the token")
+    # One group binding and one group budget cover every member; per-user grants are the fallback.
+    group = shared_group(access) if len(who) == 2 else None
+    surface = f"llm:surface:<surface>:* (the surface is in: aiplex access-points get {dep.access_point})"
     for name, me in who.items():
         pid = me["principal_id"]
+        if group:
+            grant = (f"As the operator, bind the group once: aiplex iam role-bindings apply -f with id: live-acceptance,"
+                     f" group: {group['group']}, role: viewer, provider: {group['provider']},"
+                     f" pool_id: {group['pool_id']}, scopes: llm:model:{model} and {surface}")
+        else:
+            grant = f"As the operator: aiplex agents user-scopes set {pid} --scopes llm:model:{model},{surface}"
         try:
             listed = [m.get("id") for m in dep.get(f"/ap/{dep.access_point}/v1/models", tokens[name]).get("data") or []
                       if isinstance(m, dict)]
-            check(name + "_model_listed", model in listed, "model_not_listed",
-                  f"As the operator: aiplex agents user-scopes set {pid} --scopes llm:model:{model},llm:surface:<surface>:*"
-                  f" (the surface is in: aiplex access-points get {dep.access_point})")
+            check(name + "_model_listed", model in listed, "model_not_listed", grant)
         except Failure as failure:
             check(name + "_model_listed", False, str(failure),
                   f"Check the access point with: aiplex access-points get {dep.access_point}")
-        # The model list checks only the model grant. A call also needs the grant of the
-        # surface that serves it; this sees that one is held, not that it is that surface.
-        try:
-            access = dep.get("/api/v1/iam/whoami", tokens[name])
-            roles, scopes = access.get("roles") or [], access.get("scopes") or []
-            check(name + "_surface_grant", "admin" in roles or "deployer" in roles
-                  or any(isinstance(g, str) and g.startswith("llm:surface:") for g in scopes),
-                  "surface_grant_missing",
-                  f"As the operator: aiplex agents user-scopes set {pid} --scopes llm:model:{model},llm:surface:<surface>:*"
-                  f" (the surface is in: aiplex access-points get {dep.access_point})")
-        except Failure as failure:
-            check(name + "_surface_grant", False, str(failure), "Check the user can read their own identity")
+        # A call also needs the grant of the surface that serves the model; this sees that
+        # one is held, not that it is that surface.
+        roles, scopes = access[name].get("roles") or [], access[name].get("scopes") or []
+        check(name + "_surface_grant", "admin" in roles or "deployer" in roles
+              or any(isinstance(g, str) and g.startswith("llm:surface:") for g in scopes),
+              "surface_grant_missing", grant)
     if len(who) == 2:
-        pids = " ".join("--user " + who[n]["principal_id"] for n in ("caller", "peer"))
+        members = (f"--group {group['group']}" if group else
+                   " ".join("--user " + who[n]["principal_id"] for n in ("caller", "peer")))
         for name, me in who.items():
             try:
                 budgets = dep.budgets(tokens[name])
@@ -263,7 +284,7 @@ def preflight(url, access_point, model, send=https):
             else:
                 check(name + "_budget", one_request_left(budgets), "budget_not_one_request",
                       "As the operator: aiplex budgets create live-acceptance --unit requests --amount 1"
-                      f" --window day --partition per_principal {pids}")
+                      f" --window day --partition per_principal {members}")
     return done(dep)
 
 
