@@ -74,13 +74,14 @@ api:
   resources:
     requests:
       cpu: "1"
-      memory: 1Gi
+      memory: 4Gi
     limits:
       # Go 1.25 sizes GOMAXPROCS from the CPU limit; keep one to avoid
       # oversubscribing the runtime on large nodes.
       cpu: "2"
-      memory: 1Gi
-  goMemLimit: 920MiB
+      # Long prompts decide this: docs/high-availability.md#memory-and-long-prompts
+      memory: 4Gi
+  goMemLimit: 3686MiB
   # A cluster autoscaler that removes an underused node evicts the pods on it.
   # This keeps it off nodes that run an API pod, so a scale-down does not cut
   # streams. The cost: such a node is not consolidated. Set "true" to allow it.

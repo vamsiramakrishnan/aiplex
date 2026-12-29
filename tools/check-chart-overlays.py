@@ -120,7 +120,7 @@ def check_ha():
     # The cluster autoscaler does not remove a node with an API pod on it.
     annotations = deployment["template"]["metadata"]["annotations"]
     assert annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"] == "false"
-    assert env(api)["GOMEMLIMIT"] == "920MiB"
+    assert env(api)["GOMEMLIMIT"] == "3686MiB" and api["resources"]["limits"]["memory"] == "4Gi"
     assert env(api)["AIPLEX_DB_MAX_OPEN_CONNS"] == "25"
     opa = chart[("Deployment", "opa-ext-authz")]["spec"]
     # The HPA owns the replica count; one pod per zone at least.

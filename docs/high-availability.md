@@ -60,7 +60,7 @@ The chart fails at render time instead of deploying something that breaks under 
 | `availability.matchLabelKeys: [pod-template-hash]` | Spreads each ReplicaSet on its own, so old pods do not skew a rollout. |
 | `availability.unhealthyPodEvictionPolicy: AlwaysAllow` | A node drain can evict a crash-looping pod instead of blocking on the disruption budget. |
 | `rollout.maxSurge: 25%`, `minReadySeconds: 10` | Surge-only rollouts (`maxUnavailable: 0`) that move faster than one pod at a time. A new pod must stay ready for 10s before the rollout continues. |
-| `goMemLimit: 920MiB` with a 1Gi limit | A soft Go heap limit, about 90% of the container limit. Under memory pressure the garbage collector works harder instead of the kernel OOM-killing in-flight streams. |
+| `goMemLimit: 3686MiB` with a 4Gi limit | A soft Go heap limit, about 90% of the container limit. Under memory pressure the garbage collector works harder instead of the kernel OOM-killing in-flight streams. See [memory and long prompts](#memory-and-long-prompts). |
 | `drainTimeout: 55s`, `preStopSeconds: 10`, `terminationGracePeriodSeconds: 75` | Long model streams get time to finish during rollouts. The 10 seconds that remain are for [booking the calls that are cut off](production-qualification.md#graceful-shutdown-and-drain). |
 | `podAnnotations`: `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` | The cluster autoscaler leaves nodes alone that run an API pod. See [node scale-down and eviction](#node-scale-down-and-eviction). |
 
@@ -125,6 +125,12 @@ Limits:
 - It does not prepare tokens that belong to a caller, the first read of a user's OAuth session, the credential in the [`auth` block of a tool connection](tool-connection-auth.md), `aws-default` credentials, or anything for a `projected-token` identity.
 - Development mode prepares nothing.
 - The time that this saves has not been measured.
+
+### Memory and long prompts
+
+A model call keeps its prompt in memory [until the provider has answered](#load-shedding), and needs several times its size for a moment while it is checked. Long prompts that arrive together add up. A pod that exceeds its memory limit is killed, and every call it serves ends with it. Before that the pod gets slow, because its CPUs have to check every prompt.
+
+If your callers send long prompts together, give each pod more memory (`api.resources` together with `api.goMemLimit`), run more pods, or lower `api.concurrency.maxInFlight`.
 
 ### Size the database pool
 
