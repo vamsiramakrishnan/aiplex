@@ -29,12 +29,12 @@ func executeDoctorSetup(cmd *cobra.Command) error {
 
 func writeSetupChecks(cmd *cobra.Command, report *aiplex.SetupReport) {
 	out := cmd.OutOrStdout()
-	fmt.Fprintln(out, "AIPlex Doctor · setup checks")
-	fmt.Fprintln(out, "════════════════════════════════════════")
+	_, _ = fmt.Fprintln(out, "AIPlex Doctor · setup checks")
+	_, _ = fmt.Fprintln(out, "════════════════════════════════════════")
 	if report.TenantID != "" {
-		fmt.Fprintf(out, "Tenant %s\n", report.TenantID)
+		_, _ = fmt.Fprintf(out, "Tenant %s\n", report.TenantID)
 	}
-	fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out)
 	for _, c := range report.Checks {
 		label := "[INFO]"
 		switch c.Severity {
@@ -43,22 +43,22 @@ func writeSetupChecks(cmd *cobra.Command, report *aiplex.SetupReport) {
 		case "warning":
 			label = "[WARN]"
 		}
-		fmt.Fprintf(out, "  %s %s: %s\n", label, c.Code, c.Message)
+		_, _ = fmt.Fprintf(out, "  %s %s: %s\n", label, c.Code, c.Message)
 		if c.Fix != "" {
-			fmt.Fprintf(out, "    Fix: %s\n", c.Fix)
+			_, _ = fmt.Fprintf(out, "    Fix: %s\n", c.Fix)
 		}
 	}
 	if len(report.Checks) > 0 {
-		fmt.Fprintln(out)
+		_, _ = fmt.Fprintln(out)
 	}
-	fmt.Fprintln(out, "════════════════════════════════════════")
+	_, _ = fmt.Fprintln(out, "════════════════════════════════════════")
 	switch {
 	case report.Errors == 0 && report.Warnings == 0:
-		fmt.Fprintln(out, "No setup problems found.")
+		_, _ = fmt.Fprintln(out, "No setup problems found.")
 	case report.Errors == 0:
-		fmt.Fprintf(out, "%d warning(s), no errors.\n", report.Warnings)
+		_, _ = fmt.Fprintf(out, "%d warning(s), no errors.\n", report.Warnings)
 	default:
-		fmt.Fprintf(out, "%d error(s), %d warning(s) found.\n", report.Errors, report.Warnings)
+		_, _ = fmt.Fprintf(out, "%d error(s), %d warning(s) found.\n", report.Errors, report.Warnings)
 	}
 }
 

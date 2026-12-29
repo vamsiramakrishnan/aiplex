@@ -83,18 +83,9 @@ CI. It also fails when the ledger summary was truncated or reports lost writes.`
 				return usageError("--service and --provider must not be empty")
 			}
 			now := reconcileNow().UTC()
-			from, err := parseUsageTime(since, now)
-			if err != nil || from.IsZero() {
-				return usageError("--since must be a duration like 72h or an RFC3339 time")
-			}
-			to := now
-			if until != "" {
-				if to, err = parseUsageTime(until, now); err != nil {
-					return usageError("--until: " + err.Error())
-				}
-			}
-			if !from.Before(to) {
-				return usageError("--since must be before --until")
+			from, to, err := reconcileWindow(since, until, now)
+			if err != nil {
+				return err
 			}
 			bq, err := reconcileBigQuery(cmd.Context(), endpoint)
 			if err != nil {
@@ -154,6 +145,24 @@ CI. It also fails when the ledger summary was truncated or reports lost writes.`
 	fl.Int64Var(&maxBytes, "maximum-bytes-billed", 0, "Refuse the query if it would bill more bytes than this (0: no limit)")
 	fl.StringVar(&endpoint, "bigquery-endpoint", "", "Replace the BigQuery REST endpoint (https, or http on a loopback host for tests)")
 	return cmd
+}
+
+// reconcileWindow reads --since and --until against now.
+func reconcileWindow(since, until string, now time.Time) (from, to time.Time, err error) {
+	from, err = parseUsageTime(since, now)
+	if err != nil || from.IsZero() {
+		return time.Time{}, time.Time{}, usageError("--since must be a duration like 72h or an RFC3339 time")
+	}
+	to = now
+	if until != "" {
+		if to, err = parseUsageTime(until, now); err != nil {
+			return time.Time{}, time.Time{}, usageError("--until: " + err.Error())
+		}
+	}
+	if !from.Before(to) {
+		return time.Time{}, time.Time{}, usageError("--since must be before --until")
+	}
+	return from, to, nil
 }
 
 func renderReconcile(r usageReconcileReport) {

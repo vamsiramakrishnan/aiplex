@@ -121,7 +121,7 @@ func (d Drafter) ask(ctx context.Context, batch []DraftSKU) (string, error) {
 	if err != nil {
 		return "", errors.New("the access point did not answer")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return "", errors.New("could not read the access point's answer")

@@ -137,7 +137,7 @@ func resolveMDMAccessPoint(cmd *cobra.Command, flag string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Using access point %s, the only one visible from %s.\n", ap, t.URLSource)
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Using access point %s, the only one visible from %s.\n", ap, t.URLSource)
 	return ap, nil
 }
 
@@ -273,37 +273,16 @@ func runMDMBundle(cmd *cobra.Command, opts mdmBundleOpts) error {
 			return err
 		}
 		source = "the only access point visible from " + t.URLSource
-		fmt.Fprintf(cmd.ErrOrStderr(), "Using access point %s, the only one visible from %s.\n", ap, t.URLSource)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Using access point %s, the only one visible from %s.\n", ap, t.URLSource)
 	}
 	view, err := checkMDMAccessPoint(ctx, api, ap)
 	if err != nil {
 		return err
 	}
 
-	explicit := len(opts.clients) > 0
-	candidates := opts.clients
-	if !explicit {
-		candidates = mdmBundleDefaultClients
-	}
-	profiles, err := mdmClientProfiles(ctx, api, ap, candidates)
+	clients, notes, profiles, err := selectMDMBundleClients(ctx, api, ap, opts.clients)
 	if err != nil {
 		return err
-	}
-	var clients, notes []string
-	for _, p := range profiles {
-		if p.Status == "not_served" {
-			if explicit {
-				return usageError(fmt.Sprintf("access point %s cannot serve %s: %s", ap, p.Client, p.Reason),
-					"Remove it from --clients, or add a model of the protocol it speaks to the access point.")
-			}
-			notes = append(notes, fmt.Sprintf("Left out %s: %s", p.Client, p.Reason))
-			continue
-		}
-		clients = append(clients, p.Client)
-	}
-	if len(clients) == 0 {
-		return usageError(fmt.Sprintf("access point %s serves none of %s", ap, strings.Join(candidates, ", ")),
-			"Add a model to the access point, or name other harnesses with --clients.")
 	}
 
 	baseURL := strings.TrimRight(strings.TrimSpace(opts.baseURL), "/")
@@ -318,33 +297,9 @@ func runMDMBundle(cmd *cobra.Command, opts mdmBundleOpts) error {
 		return err
 	}
 
-	rendered := make(map[string]mdm.Bundle, len(oses))
-	for _, osName := range oses {
-		b, err := mdm.Render(mdm.Request{
-			AccessPointID:  ap,
-			BaseURL:        baseURL,
-			ContextName:    opts.contextName,
-			Organization:   opts.org,
-			MDMTarget:      mdmBundleTarget(opts, osName),
-			OS:             osName,
-			Clients:        clients,
-			TokenProxyAddr: mdm.DefaultTokenProxyAddr,
-			Guardrails: mdm.Guardrails{
-				DisableBypassPermissions: true,
-				ManagedPermissionsOnly:   true,
-				ManagedHooksOnly:         true,
-				ManagedMCPServersOnly:    true,
-				EnableTelemetry:          true,
-				IncludeTokenProxyDaemon:  opts.tokenProxy,
-			},
-		})
-		if err != nil {
-			return usageError(fmt.Sprintf("%s: %v", osName, err), "Check --base-url, --context-name and --"+osName+"-target.")
-		}
-		if err := checkMDMArtifactsHoldNoSecrets(b.Artifacts, t.Token); err != nil {
-			return fmt.Errorf("%s: %w", osName, err)
-		}
-		rendered[osName] = b
+	rendered, err := renderMDMBundles(opts, oses, ap, baseURL, clients, t.Token)
+	if err != nil {
+		return err
 	}
 
 	summary := mdmBundleSummary{
@@ -382,6 +337,71 @@ func runMDMBundle(cmd *cobra.Command, opts mdmBundleOpts) error {
 	}
 	printMDMBundleSummary(cmd, summary)
 	return nil
+}
+
+// selectMDMBundleClients keeps the harnesses the access point can serve. A
+// harness named with --clients that it cannot serve stops the bundle; a default
+// harness it cannot serve is left out with a note.
+func selectMDMBundleClients(ctx context.Context, api *aiplex.Client, ap string, named []string) (clients, notes []string, profiles []mdmClientProfile, err error) {
+	explicit := len(named) > 0
+	candidates := named
+	if !explicit {
+		candidates = mdmBundleDefaultClients
+	}
+	profiles, err = mdmClientProfiles(ctx, api, ap, candidates)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, p := range profiles {
+		if p.Status == "not_served" {
+			if explicit {
+				return nil, nil, nil, usageError(fmt.Sprintf("access point %s cannot serve %s: %s", ap, p.Client, p.Reason),
+					"Remove it from --clients, or add a model of the protocol it speaks to the access point.")
+			}
+			notes = append(notes, fmt.Sprintf("Left out %s: %s", p.Client, p.Reason))
+			continue
+		}
+		clients = append(clients, p.Client)
+	}
+	if len(clients) == 0 {
+		return nil, nil, nil, usageError(fmt.Sprintf("access point %s serves none of %s", ap, strings.Join(candidates, ", ")),
+			"Add a model to the access point, or name other harnesses with --clients.")
+	}
+	return clients, notes, profiles, nil
+}
+
+// renderMDMBundles renders the payloads of every operating system and refuses
+// any that holds the caller's token.
+func renderMDMBundles(opts mdmBundleOpts, oses []string, ap, baseURL string, clients []string, token string) (map[string]mdm.Bundle, error) {
+	rendered := make(map[string]mdm.Bundle, len(oses))
+	for _, osName := range oses {
+		b, err := mdm.Render(mdm.Request{
+			AccessPointID:  ap,
+			BaseURL:        baseURL,
+			ContextName:    opts.contextName,
+			Organization:   opts.org,
+			MDMTarget:      mdmBundleTarget(opts, osName),
+			OS:             osName,
+			Clients:        clients,
+			TokenProxyAddr: mdm.DefaultTokenProxyAddr,
+			Guardrails: mdm.Guardrails{
+				DisableBypassPermissions: true,
+				ManagedPermissionsOnly:   true,
+				ManagedHooksOnly:         true,
+				ManagedMCPServersOnly:    true,
+				EnableTelemetry:          true,
+				IncludeTokenProxyDaemon:  opts.tokenProxy,
+			},
+		})
+		if err != nil {
+			return nil, usageError(fmt.Sprintf("%s: %v", osName, err), "Check --base-url, --context-name and --"+osName+"-target.")
+		}
+		if err := checkMDMArtifactsHoldNoSecrets(b.Artifacts, token); err != nil {
+			return nil, fmt.Errorf("%s: %w", osName, err)
+		}
+		rendered[osName] = b
+	}
+	return rendered, nil
 }
 
 func mdmBundleOSList(raw []string) ([]string, error) {
@@ -529,13 +549,13 @@ one.
 
 func printMDMBundleSummary(cmd *cobra.Command, s mdmBundleSummary) {
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Wrote the MDM bundle for access point %s to %s\n", s.AccessPointID, s.OutDir)
-	fmt.Fprintf(out, "Harnesses: %s\n", strings.Join(s.Clients, ", "))
+	_, _ = fmt.Fprintf(out, "Wrote the MDM bundle for access point %s to %s\n", s.AccessPointID, s.OutDir)
+	_, _ = fmt.Fprintf(out, "Harnesses: %s\n", strings.Join(s.Clients, ", "))
 	for _, res := range s.OSes {
-		fmt.Fprintf(out, "  %s (%s): %d file(s), upload %s\n", res.OS, res.Target, len(res.Files), strings.Join(res.Upload, ", "))
+		_, _ = fmt.Fprintf(out, "  %s (%s): %d file(s), upload %s\n", res.OS, res.Target, len(res.Files), strings.Join(res.Upload, ", "))
 	}
 	for _, n := range s.Notes {
-		fmt.Fprintf(out, "Note: %s\n", n)
+		_, _ = fmt.Fprintf(out, "Note: %s\n", n)
 	}
-	fmt.Fprintf(out, "\nNext: read %s, push to a canary group first, then verify one laptop.\n", filepath.Join(s.OutDir, "README.txt"))
+	_, _ = fmt.Fprintf(out, "\nNext: read %s, push to a canary group first, then verify one laptop.\n", filepath.Join(s.OutDir, "README.txt"))
 }

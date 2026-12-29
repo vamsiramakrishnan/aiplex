@@ -420,7 +420,7 @@ func (c *Client) call(ctx context.Context, method, u string, body, out any) erro
 		}
 		return fmt.Errorf("BigQuery %s %s: %v", method, redact(u), err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return fmt.Errorf("BigQuery %s %s: reading the answer: %v", method, redact(u), err)

@@ -146,7 +146,7 @@ func runPriceSync(cmd *cobra.Command, f priceSyncFlags) error {
 			return nil
 		}
 		printSyncPlan(out, plan, draftNote, changed, f.mappingPath)
-		fmt.Fprintf(out, "\nPlan only: nothing was written to AIPlex. %d price(s) would be written; apply with --apply.\n", len(plan.Prices))
+		_, _ = fmt.Fprintf(out, "\nPlan only: nothing was written to AIPlex. %d price(s) would be written; apply with --apply.\n", len(plan.Prices))
 		return nil
 	}
 	if !usageMachineOutput() {
@@ -204,13 +204,13 @@ func draftMissing(ctx context.Context, m *pricesync.Mapping, skus []pricesync.SK
 
 func printSyncPlan(w io.Writer, plan pricesync.Plan, draftNote []string, mappingWritten bool, mappingPath string) {
 	for _, n := range draftNote {
-		fmt.Fprintln(w, n)
+		_, _ = fmt.Fprintln(w, n)
 	}
 	if mappingWritten {
-		fmt.Fprintf(w, "Updated %s. Review every status: proposed entry before accepting it.\n\n", mappingPath)
+		_, _ = fmt.Fprintf(w, "Updated %s. Review every status: proposed entry before accepting it.\n\n", mappingPath)
 	}
 	if len(plan.Prices) == 0 {
-		fmt.Fprintln(w, "No price passes the checks.")
+		_, _ = fmt.Fprintln(w, "No price passes the checks.")
 	}
 	for _, pp := range plan.Prices {
 		p := pp.Price
@@ -218,13 +218,13 @@ func printSyncPlan(w io.Writer, plan pricesync.Plan, draftNote []string, mapping
 		if p.Batch != nil && *p.Batch {
 			kind = ", batch exchanges only"
 		}
-		fmt.Fprintf(w, "price %q: provider %q, model_id %q%s\n", p.ID, p.Provider, p.ModelID, kind)
+		_, _ = fmt.Fprintf(w, "price %q: provider %q, model_id %q%s\n", p.ID, p.Provider, p.ModelID, kind)
 		for _, m := range pp.Meters {
-			fmt.Fprintf(w, "  %-20s %s %s per 1M tokens (%s price, SKU %s; stored %d/%d at scale %d)\n", m.Meter, p.Currency, m.PerMtok, m.Basis, m.SKU, m.Rate.Numerator, m.Rate.Denominator, p.Scale)
+			_, _ = fmt.Fprintf(w, "  %-20s %s %s per 1M tokens (%s price, SKU %s; stored %d/%d at scale %d)\n", m.Meter, p.Currency, m.PerMtok, m.Basis, m.SKU, m.Rate.Numerator, m.Rate.Denominator, p.Scale)
 		}
 	}
 	if len(plan.Unpriced) > 0 {
-		fmt.Fprintln(w, "\nLeft unpriced (cost stays unknown):")
+		_, _ = fmt.Fprintln(w, "\nLeft unpriced (cost stays unknown):")
 		t := newTable(col("STATUS"), keyCol("SKU"), col("MODEL"), col("DESCRIPTION"), col("REASON").trunc(truncNever))
 		for _, u := range plan.Unpriced {
 			t.add(u.Status, u.SKU, u.Model, u.Description, u.Reason)
@@ -232,9 +232,9 @@ func printSyncPlan(w io.Writer, plan pricesync.Plan, draftNote []string, mapping
 		t.render(w)
 	}
 	if len(plan.Warnings) > 0 {
-		fmt.Fprintln(w, "\nWarnings:")
+		_, _ = fmt.Fprintln(w, "\nWarnings:")
 		for _, x := range plan.Warnings {
-			fmt.Fprintln(w, "  "+x)
+			_, _ = fmt.Fprintln(w, "  "+x)
 		}
 	}
 }
@@ -326,7 +326,7 @@ func applySyncPlan(cmd *cobra.Command, plan pricesync.Plan, f priceSyncFlags) er
 	if usageMachineOutput() {
 		usagePrint(map[string]any{"plan": plan, "results": results})
 	} else {
-		fmt.Fprintln(out)
+		_, _ = fmt.Fprintln(out)
 		for _, r := range results {
 			line := fmt.Sprintf("%-9s price %s", r.Status, r.ID)
 			if r.Revision > 0 {
@@ -335,10 +335,10 @@ func applySyncPlan(cmd *cobra.Command, plan pricesync.Plan, f priceSyncFlags) er
 			if r.Detail != "" {
 				line += ": " + r.Detail
 			}
-			fmt.Fprintln(out, line)
+			_, _ = fmt.Fprintln(out, line)
 		}
 		if writes > 0 {
-			fmt.Fprintln(out, "Cost of new records of these models is now estimated from the account's prices; existing records are not recalculated.")
+			_, _ = fmt.Fprintln(out, "Cost of new records of these models is now estimated from the account's prices; existing records are not recalculated.")
 		}
 	}
 	if failed {

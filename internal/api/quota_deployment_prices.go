@@ -228,186 +228,200 @@ func quotaBookContent(book quotaplex.PriceBook) string {
 // revision while its price is unchanged and gets a higher one when it
 // changes.
 func priceQuotaDeployment(plan *QuotaDeploymentPlan, policy *quotaplex.Policy, saved quotaPlanResources, now time.Time) {
+	q := &quotaPricer{plan: plan, policy: policy, saved: saved, now: now, seen: map[QuotaUnpriced]bool{}, groups: map[string]*quotaPriceGroup{}}
+	q.groupBindings()
+	q.ensureMoneyMeter()
+	ids, taken := q.assignIDs()
+	books, removed := q.renderBooks(ids, taken)
+	q.assemble(books, removed, ids)
+}
+
+// quotaPricer is the state of one priceQuotaDeployment call.
+type quotaPricer struct {
+	plan   *QuotaDeploymentPlan
+	policy *quotaplex.Policy
+	saved  quotaPlanResources
+	now    time.Time
+	seen   map[QuotaUnpriced]bool
+	groups map[string]*quotaPriceGroup
+	keys   []string // sorted group keys
+}
+
+func (q *quotaPricer) report(resource, model, reason string) {
+	u := QuotaUnpriced{Resource: resource, Model: model, Reason: reason}
+	if !q.seen[u] {
+		q.seen[u] = true
+		q.plan.Unpriced = append(q.plan.Unpriced, u)
+	}
+}
+
+// groupBindings groups the model bindings by provider, surface and model
+// version, the match of one price book, and picks each group's saved price.
+func (q *quotaPricer) groupBindings() {
 	surfaces := map[string]ModelConnection{}
-	for _, c := range saved.Surfaces {
+	for _, c := range q.saved.Surfaces {
 		surfaces[c.Surface.ID] = c
 	}
-	seen := map[QuotaUnpriced]bool{}
-	report := func(resource, model, reason string) {
-		u := QuotaUnpriced{Resource: resource, Model: model, Reason: reason}
-		if !seen[u] {
-			seen[u] = true
-			plan.Unpriced = append(plan.Unpriced, u)
-		}
-	}
-	groups := map[string]*quotaPriceGroup{}
-	for _, b := range plan.Bindings {
+	for _, b := range q.plan.Bindings {
 		c, ok := surfaces[b.ResourceID]
 		if b.Plane != "llmplex" || !ok {
 			continue
 		}
 		provider := usageLedgerProvider(c.Surface)
 		if b.ModelVersion == "" {
-			if b.Model == "" {
-				continue // calls that name no model have no model price
+			if b.Model != "" { // calls that name no model have no model price
+				q.reportUnversioned(b, provider)
 			}
-			price, reason := selectQuotaPrice(saved.Prices, b.Model, provider, now)
-			if reason == "" {
-				if _, reason = quotaPriceMeters(b, price); reason == "" {
-					reason = "the binding has no model_version, so a price book cannot tell this model's calls from the surface's other calls"
-				}
-			}
-			report(b.ResourceID, b.Model, reason)
 			continue
 		}
 		key := b.Provider + "\x00" + b.ResourceID + "\x00" + b.ModelVersion
-		g := groups[key]
+		g := q.groups[key]
 		if g == nil {
 			g = &quotaPriceGroup{match: quotaplex.Match{Plane: "llmplex", Provider: b.Provider, ResourceID: b.ResourceID, ModelVersion: b.ModelVersion}, model: b.Model}
-			groups[key] = g
+			q.groups[key] = g
 		}
 		g.bindings = append(g.bindings, b)
-		if g.reason != "" {
-			continue
-		}
-		if b.Model != g.model || b.Model == "" {
-			g.reason = fmt.Sprintf("the bindings of model version %s do not all name the same model", b.ModelVersion)
-			continue
-		}
-		if g.price.ID == "" {
-			if g.price, g.reason = selectQuotaPrice(saved.Prices, b.Model, provider, now); g.reason != "" {
-				continue
-			}
-		}
-		meters, reason := quotaPriceMeters(b, g.price)
-		switch {
-		case reason != "":
-			g.reason = fmt.Sprintf("binding %s: %s", b.ID, reason)
-		case g.meters == nil:
-			g.meters = meters
-		case !sameStringMap(g.meters, meters):
-			g.reason = fmt.Sprintf("the bindings of model version %s map different meters, and one price book applies to all of them", b.ModelVersion)
+		if g.reason == "" {
+			q.addToGroup(g, b, provider)
 		}
 	}
-	keys := make([]string, 0, len(groups))
-	for key := range groups {
-		keys = append(keys, key)
+	q.keys = make([]string, 0, len(q.groups))
+	for key := range q.groups {
+		q.keys = append(q.keys, key)
 	}
-	sort.Strings(keys)
+	sort.Strings(q.keys)
+}
 
-	// The money meter: the policy's one meter in the price's currency and
-	// scale. A policy without money meters gets one when every price that
-	// can be applied shares a currency and scale.
-	moneyOf := func(p usageledger.Price) (string, string) {
-		var found []string
-		for id, m := range policy.Meters {
-			if m.Unit == "money" && m.Currency == p.Currency && m.Scale == p.Scale {
-				found = append(found, id)
-			}
-		}
-		switch len(found) {
-		case 1:
-			return found[0], ""
-		case 0:
-			return "", fmt.Sprintf("saved price %s is in %s at scale %d, and the policy has no money meter in that currency and scale", p.ID, p.Currency, p.Scale)
-		}
-		return "", fmt.Sprintf("the policy has several money meters in %s at scale %d", p.Currency, p.Scale)
-	}
-	hasMoney := false
-	for _, m := range policy.Meters {
-		hasMoney = hasMoney || m.Unit == "money"
-	}
-	if !hasMoney {
-		kinds := map[string]usageledger.Price{}
-		for _, key := range keys {
-			if g := groups[key]; g.reason == "" {
-				kinds[fmt.Sprintf("%s at scale %d", g.price.Currency, g.price.Scale)] = g.price
-			}
-		}
-		switch len(kinds) {
-		case 0:
-		case 1:
-			for _, p := range kinds {
-				id := strings.ToLower(p.Currency)
-				if _, taken := policy.Meters[id]; taken {
-					plan.Warnings = append(plan.Warnings, fmt.Sprintf("no price book was rendered: the policy's meter %q is not a money meter", id))
-					for _, key := range keys {
-						if g := groups[key]; g.reason == "" {
-							g.reason = fmt.Sprintf("the policy's meter %q is not a money meter", id)
-						}
-					}
-					break
-				}
-				meters := make(map[string]quotaplex.Meter, len(policy.Meters)+1)
-				for k, v := range policy.Meters {
-					meters[k] = v
-				}
-				meters[id] = quotaplex.Meter{ID: id, Unit: "money", Currency: p.Currency, Scale: p.Scale}
-				policy.Meters = meters
-			}
-		default:
-			names := make([]string, 0, len(kinds))
-			for name := range kinds {
-				names = append(names, name)
-			}
-			sort.Strings(names)
-			for _, key := range keys {
-				if g := groups[key]; g.reason == "" {
-					g.reason = fmt.Sprintf("saved prices use several currencies or scales (%s), and the policy has no money meter to choose one", strings.Join(names, ", "))
-				}
-			}
+func (q *quotaPricer) reportUnversioned(b QuotaBinding, provider string) {
+	price, reason := selectQuotaPrice(q.saved.Prices, b.Model, provider, q.now)
+	if reason == "" {
+		if _, reason = quotaPriceMeters(b, price); reason == "" {
+			reason = "the binding has no model_version, so a price book cannot tell this model's calls from the surface's other calls"
 		}
 	}
+	q.report(b.ResourceID, b.Model, reason)
+}
 
-	base := map[string]quotaplex.PriceBook{}
-	for _, book := range policy.PriceBooks {
-		base[book.ID] = book
+func (q *quotaPricer) addToGroup(g *quotaPriceGroup, b QuotaBinding, provider string) {
+	if b.Model != g.model || b.Model == "" {
+		g.reason = fmt.Sprintf("the bindings of model version %s do not all name the same model", b.ModelVersion)
+		return
 	}
-	ids := map[string]string{} // group key -> book id
-	taken := map[string]bool{}
-	for _, key := range keys {
-		g := groups[key]
+	if g.price.ID == "" {
+		if g.price, g.reason = selectQuotaPrice(q.saved.Prices, b.Model, provider, q.now); g.reason != "" {
+			return
+		}
+	}
+	meters, reason := quotaPriceMeters(b, g.price)
+	switch {
+	case reason != "":
+		g.reason = fmt.Sprintf("binding %s: %s", b.ID, reason)
+	case g.meters == nil:
+		g.meters = meters
+	case !sameStringMap(g.meters, meters):
+		g.reason = fmt.Sprintf("the bindings of model version %s map different meters, and one price book applies to all of them", b.ModelVersion)
+	}
+}
+
+// refuseAll gives every group still priceable the same reason.
+func (q *quotaPricer) refuseAll(reason string) {
+	for _, key := range q.keys {
+		if g := q.groups[key]; g.reason == "" {
+			g.reason = reason
+		}
+	}
+}
+
+// ensureMoneyMeter adds a money meter to a policy that has none when every
+// price that can be applied shares a currency and scale.
+func (q *quotaPricer) ensureMoneyMeter() {
+	for _, m := range q.policy.Meters {
+		if m.Unit == "money" {
+			return
+		}
+	}
+	kinds := map[string]usageledger.Price{}
+	for _, key := range q.keys {
+		if g := q.groups[key]; g.reason == "" {
+			kinds[fmt.Sprintf("%s at scale %d", g.price.Currency, g.price.Scale)] = g.price
+		}
+	}
+	switch len(kinds) {
+	case 0:
+	case 1:
+		for _, p := range kinds {
+			id := strings.ToLower(p.Currency)
+			if _, taken := q.policy.Meters[id]; taken {
+				q.plan.Warnings = append(q.plan.Warnings, fmt.Sprintf("no price book was rendered: the policy's meter %q is not a money meter", id))
+				q.refuseAll(fmt.Sprintf("the policy's meter %q is not a money meter", id))
+				return
+			}
+			meters := make(map[string]quotaplex.Meter, len(q.policy.Meters)+1)
+			for k, v := range q.policy.Meters {
+				meters[k] = v
+			}
+			meters[id] = quotaplex.Meter{ID: id, Unit: "money", Currency: p.Currency, Scale: p.Scale}
+			q.policy.Meters = meters
+		}
+	default:
+		names := make([]string, 0, len(kinds))
+		for name := range kinds {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		q.refuseAll(fmt.Sprintf("saved prices use several currencies or scales (%s), and the policy has no money meter to choose one", strings.Join(names, ", ")))
+	}
+}
+
+// moneyOf is the policy's one money meter in the price's currency and scale.
+func (q *quotaPricer) moneyOf(p usageledger.Price) (string, string) {
+	var found []string
+	for id, m := range q.policy.Meters {
+		if m.Unit == "money" && m.Currency == p.Currency && m.Scale == p.Scale {
+			found = append(found, id)
+		}
+	}
+	switch len(found) {
+	case 1:
+		return found[0], ""
+	case 0:
+		return "", fmt.Sprintf("saved price %s is in %s at scale %d, and the policy has no money meter in that currency and scale", p.ID, p.Currency, p.Scale)
+	}
+	return "", fmt.Sprintf("the policy has several money meters in %s at scale %d", p.Currency, p.Scale)
+}
+
+func (q *quotaPricer) assignIDs() (ids map[string]string, taken map[string]bool) {
+	ids = map[string]string{} // group key -> book id
+	taken = map[string]bool{}
+	for _, key := range q.keys {
+		g := q.groups[key]
 		id := quotaPlanID("price", g.match.ResourceID, g.model)
 		if g.model == "" || taken[id] {
 			id = quotaPlanID("price", g.match.ResourceID, g.model, g.match.ModelVersion)
 		}
 		ids[key], taken[id] = id, true
 	}
-	books := map[string]quotaplex.PriceBook{}
-	removed := map[string]string{}
-	for _, key := range keys {
-		g, id := groups[key], ids[key]
-		var book quotaplex.PriceBook
-		if g.reason == "" {
-			money, reason := moneyOf(g.price)
-			g.reason = reason
-			if reason == "" {
-				meterMap := make(map[string]string, len(g.meters))
-				for policyMeter, ledgerMeter := range g.meters {
-					meterMap[policyMeter] = ledgerMeter
-				}
-				var err error
-				if book, err = QuotaPriceBookFromModelPrice(id, 1, g.match, g.price, money, meterMap); err != nil {
-					g.reason = fmt.Sprintf("saved price %s cannot be converted: %v", g.price.ID, err)
-				}
-			}
-		}
-		if g.reason == "" {
-			for other, existing := range base {
-				if other != id && !taken[other] && quotaMatchesOverlap(existing.Match, g.match) {
-					g.reason = fmt.Sprintf("price book %s of the policy already matches these calls", other)
-					break
-				}
-			}
-		}
+	return ids, taken
+}
+
+func (q *quotaPricer) renderBooks(ids map[string]string, taken map[string]bool) (books map[string]quotaplex.PriceBook, removed map[string]string) {
+	base := map[string]quotaplex.PriceBook{}
+	for _, book := range q.policy.PriceBooks {
+		base[book.ID] = book
+	}
+	books = map[string]quotaplex.PriceBook{}
+	removed = map[string]string{}
+	for _, key := range q.keys {
+		g, id := q.groups[key], ids[key]
+		book := q.renderBook(g, id, base, taken)
 		if g.reason != "" {
-			report(g.match.ResourceID, g.model, g.reason)
+			q.report(g.match.ResourceID, g.model, g.reason)
 			if _, ok := base[id]; ok {
 				removed[id] = g.reason
 			}
 			continue
 		}
-		book.Revision = policy.Revision
+		book.Revision = q.policy.Revision
 		if existing, ok := base[id]; ok {
 			if quotaBookContent(existing) == quotaBookContent(book) {
 				book = existing
@@ -417,13 +431,47 @@ func priceQuotaDeployment(plan *QuotaDeploymentPlan, policy *quotaplex.Policy, s
 		}
 		books[id] = book
 	}
+	return books, removed
+}
+
+// renderBook converts a group's price into a book, or sets g.reason.
+func (q *quotaPricer) renderBook(g *quotaPriceGroup, id string, base map[string]quotaplex.PriceBook, taken map[string]bool) quotaplex.PriceBook {
+	var book quotaplex.PriceBook
+	if g.reason != "" {
+		return book
+	}
+	money, reason := q.moneyOf(g.price)
+	if g.reason = reason; reason != "" {
+		return book
+	}
+	meterMap := make(map[string]string, len(g.meters))
+	for policyMeter, ledgerMeter := range g.meters {
+		meterMap[policyMeter] = ledgerMeter
+	}
+	book, err := QuotaPriceBookFromModelPrice(id, 1, g.match, g.price, money, meterMap)
+	if err != nil {
+		g.reason = fmt.Sprintf("saved price %s cannot be converted: %v", g.price.ID, err)
+		return book
+	}
+	for other, existing := range base {
+		if other != id && !taken[other] && quotaMatchesOverlap(existing.Match, g.match) {
+			g.reason = fmt.Sprintf("price book %s of the policy already matches these calls", other)
+			break
+		}
+	}
+	return book
+}
+
+// assemble keeps the policy's other books, adds the generated ones up to the
+// limit and sorts what the plan reports.
+func (q *quotaPricer) assemble(books map[string]quotaplex.PriceBook, removed, ids map[string]string) {
 	var out []quotaplex.PriceBook
-	for _, book := range policy.PriceBooks {
+	for _, book := range q.policy.PriceBooks {
 		if _, regenerated := books[book.ID]; regenerated {
 			continue
 		}
 		if reason, gone := removed[book.ID]; gone {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("price book %s is left out: %s", book.ID, reason))
+			q.plan.Warnings = append(q.plan.Warnings, fmt.Sprintf("price book %s is left out: %s", book.ID, reason))
 			continue
 		}
 		out = append(out, book)
@@ -435,20 +483,20 @@ func priceQuotaDeployment(plan *QuotaDeploymentPlan, policy *quotaplex.Policy, s
 	sort.Strings(generated)
 	for _, id := range generated {
 		if len(out) >= quotaPlanMaxPriceBooks {
-			for _, key := range keys {
+			for _, key := range q.keys {
 				if ids[key] == id {
-					report(groups[key].match.ResourceID, groups[key].model, fmt.Sprintf("the policy holds at most %d price books", quotaPlanMaxPriceBooks))
+					q.report(q.groups[key].match.ResourceID, q.groups[key].model, fmt.Sprintf("the policy holds at most %d price books", quotaPlanMaxPriceBooks))
 				}
 			}
 			continue
 		}
 		out = append(out, books[id])
-		plan.PriceBooks = append(plan.PriceBooks, id)
+		q.plan.PriceBooks = append(q.plan.PriceBooks, id)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	policy.PriceBooks = out
-	sort.Slice(plan.Unpriced, func(i, j int) bool {
-		a, b := plan.Unpriced[i], plan.Unpriced[j]
+	q.policy.PriceBooks = out
+	sort.Slice(q.plan.Unpriced, func(i, j int) bool {
+		a, b := q.plan.Unpriced[i], q.plan.Unpriced[j]
 		if a.Resource != b.Resource {
 			return a.Resource < b.Resource
 		}

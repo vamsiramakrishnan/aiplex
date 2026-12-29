@@ -203,33 +203,100 @@ func Compare(billed []BilledRow, ledger []usageledger.SummaryGroup, opts Options
 	}
 	now := opts.Now.UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	incompleteFrom := today.AddDate(0, 0, -(LagDays - 1)).Format("2006-01-02")
-	rep := &Report{Compare: opts.Compare, Tolerance: opts.Tolerance.Text, IncompleteFrom: incompleteFrom, Rows: []Row{}, Unattributed: []Unattributed{}, Totals: []Total{}}
+	c := &comparison{
+		opts:           opts,
+		incompleteFrom: today.AddDate(0, 0, -(LagDays - 1)).Format("2006-01-02"),
+		totals:         map[string]*totalAcc{},
+	}
+	c.rep = &Report{Compare: opts.Compare, Tolerance: opts.Tolerance.Text, IncompleteFrom: c.incompleteFrom, Rows: []Row{}, Unattributed: []Unattributed{}, Totals: []Total{}}
 
+	bills, unattributed := collectBilled(billed)
+	sides, err := collectLedger(ledger)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range orderedKeys(bills, sides) {
+		b, s := bills[k], sides[k]
+		if b == nil {
+			b = newBilledSide()
+		}
+		if s == nil {
+			s = newLedgerSide()
+		}
+		c.rep.AIPlexUnknownCostRecords += s.unknown
+		for _, cur := range rowCurrencies(b, s) {
+			c.compareRow(k, b, s, cur)
+		}
+	}
+	c.addUnattributed(unattributed)
+	c.finish()
+	return c.rep, nil
+}
+
+type totalAcc struct {
+	billed, aiplex, unattr *big.Rat
+	unknown                int64
+	incomplete             bool
+}
+
+// comparison is the state of one Compare call.
+type comparison struct {
+	opts           Options
+	incompleteFrom string
+	rep            *Report
+	totals         map[string]*totalAcc
+}
+
+func (c *comparison) acc(cur string) *totalAcc {
+	if c.totals[cur] == nil {
+		c.totals[cur] = &totalAcc{billed: new(big.Rat), aiplex: new(big.Rat), unattr: new(big.Rat)}
+	}
+	return c.totals[cur]
+}
+
+// unattributedSide is the export cost of one day and currency without AIPlex
+// labels, with its gross cost and credits.
+type unattributedSide struct {
+	row           Unattributed
+	gross, credit *big.Rat
+}
+
+func newBilledSide() *billedSide {
+	return &billedSide{gross: map[string]*big.Rat{}, credits: map[string]*big.Rat{}, items: map[string]int64{}}
+}
+
+func newLedgerSide() *ledgerSide {
+	return &ledgerSide{settled: map[string]*big.Rat{}, estimated: map[string]*big.Rat{}}
+}
+
+func collectBilled(billed []BilledRow) (map[key]*billedSide, map[[2]string]*unattributedSide) {
 	bills := map[key]*billedSide{}
-	unattributed := map[[2]string]*Unattributed{}
-	unattrAmount := map[[2]string][2]*big.Rat{}
+	unattributed := map[[2]string]*unattributedSide{}
 	for _, b := range billed {
 		if b.Unattributed {
 			k := [2]string{b.Day, b.Currency}
-			if unattributed[k] == nil {
-				unattributed[k] = &Unattributed{Day: b.Day, Currency: b.Currency}
-				unattrAmount[k] = [2]*big.Rat{new(big.Rat), new(big.Rat)}
+			u := unattributed[k]
+			if u == nil {
+				u = &unattributedSide{row: Unattributed{Day: b.Day, Currency: b.Currency}, gross: new(big.Rat), credit: new(big.Rat)}
+				unattributed[k] = u
 			}
-			unattrAmount[k][0].Add(unattrAmount[k][0], b.Cost)
-			unattrAmount[k][1].Add(unattrAmount[k][1], b.Credits)
-			unattributed[k].LineItems += b.LineItems
+			u.gross.Add(u.gross, b.Cost)
+			u.credit.Add(u.credit, b.Credits)
+			u.row.LineItems += b.LineItems
 			continue
 		}
 		k := key{b.Day, LabelValue(b.AccessPoint), LabelValue(b.Surface)}
 		if bills[k] == nil {
-			bills[k] = &billedSide{gross: map[string]*big.Rat{}, credits: map[string]*big.Rat{}, items: map[string]int64{}}
+			bills[k] = newBilledSide()
 		}
 		addTo(bills[k].gross, b.Currency, b.Cost)
 		addTo(bills[k].credits, b.Currency, b.Credits)
 		bills[k].items[b.Currency] += b.LineItems
 	}
+	return bills, unattributed
+}
 
+func collectLedger(ledger []usageledger.SummaryGroup) (map[key]*ledgerSide, error) {
 	sides := map[key]*ledgerSide{}
 	for _, g := range ledger {
 		if g.BucketStart == nil {
@@ -238,7 +305,7 @@ func Compare(billed []BilledRow, ledger []usageledger.SummaryGroup, opts Options
 		k := key{g.BucketStart.UTC().Format("2006-01-02"), LabelValue(g.Key["access_point_id"]), LabelValue(g.Key["resource_id"])}
 		s := sides[k]
 		if s == nil {
-			s = &ledgerSide{settled: map[string]*big.Rat{}, estimated: map[string]*big.Rat{}}
+			s = newLedgerSide()
 			sides[k] = s
 		}
 		s.records += g.Records
@@ -261,7 +328,10 @@ func Compare(billed []BilledRow, ledger []usageledger.SummaryGroup, opts Options
 			}
 		}
 	}
+	return sides, nil
+}
 
+func orderedKeys(bills map[key]*billedSide, sides map[key]*ledgerSide) []key {
 	keys := map[key]bool{}
 	for k := range bills {
 		keys[k] = true
@@ -283,103 +353,87 @@ func Compare(billed []BilledRow, ledger []usageledger.SummaryGroup, opts Options
 		}
 		return a.surface < b.surface
 	})
+	return ordered
+}
 
-	type totalAcc struct {
-		billed, aiplex, unattr *big.Rat
-		unknown                int64
-		incomplete             bool
+func rowCurrencies(b *billedSide, s *ledgerSide) []string {
+	currencies := map[string]bool{}
+	for c := range b.gross {
+		currencies[c] = true
 	}
-	totals := map[string]*totalAcc{}
-	acc := func(cur string) *totalAcc {
-		if totals[cur] == nil {
-			totals[cur] = &totalAcc{billed: new(big.Rat), aiplex: new(big.Rat), unattr: new(big.Rat)}
-		}
-		return totals[cur]
+	for c := range s.settled {
+		currencies[c] = true
 	}
+	for c := range s.estimated {
+		currencies[c] = true
+	}
+	list := make([]string, 0, len(currencies))
+	for c := range currencies {
+		list = append(list, c)
+	}
+	sort.Strings(list)
+	if len(list) == 0 {
+		// Only unknown-cost records on the AIPlex side and no bill.
+		list = []string{""}
+	}
+	return list
+}
 
-	for _, k := range ordered {
-		b, s := bills[k], sides[k]
-		if b == nil {
-			b = &billedSide{gross: map[string]*big.Rat{}, credits: map[string]*big.Rat{}, items: map[string]int64{}}
-		}
-		if s == nil {
-			s = &ledgerSide{settled: map[string]*big.Rat{}, estimated: map[string]*big.Rat{}}
-		}
-		rep.AIPlexUnknownCostRecords += s.unknown
-		currencies := map[string]bool{}
-		for c := range b.gross {
-			currencies[c] = true
-		}
-		for c := range s.settled {
-			currencies[c] = true
-		}
-		for c := range s.estimated {
-			currencies[c] = true
-		}
-		curList := make([]string, 0, len(currencies))
-		for c := range currencies {
-			curList = append(curList, c)
-		}
-		sort.Strings(curList)
-		if len(curList) == 0 {
-			// Only unknown-cost records on the AIPlex side and no bill.
-			curList = []string{""}
-		}
-		for _, cur := range curList {
-			gross, credits := ratOr(b.gross[cur]), ratOr(b.credits[cur])
-			compared := new(big.Rat).Set(gross)
-			if opts.Compare == CompareNet {
-				compared.Add(compared, credits)
-			}
-			settled, estimated := ratOr(s.settled[cur]), ratOr(s.estimated[cur])
-			aiplex := new(big.Rat).Add(settled, estimated)
-			diff := new(big.Rat).Sub(aiplex, compared)
-			row := Row{
-				Day: k.day, AccessPoint: k.ap, Surface: k.surface, Currency: cur,
-				Billed: dec(compared), BilledGross: dec(gross), BilledCredits: dec(credits), LineItems: b.items[cur],
-				AIPlexCost: dec(aiplex), AIPlexSettled: dec(settled), AIPlexEstimated: dec(estimated),
-				AIPlexRecords: s.records, AIPlexUnknownCostRecords: s.unknown, Difference: dec(diff),
-			}
-			_, billedHas := b.gross[cur]
-			ledgerHas := s.settled[cur] != nil || s.estimated[cur] != nil
-			switch {
-			case cur != "" && billedHas != ledgerHas && otherCurrency(b.gross, s, cur):
-				row.Status = StatusCurrencyMismatch
-				row.Note = "the other side is in a different currency; amounts are not converted"
-			case s.unknown > 0:
-				row.Status = StatusUnverified
-				row.Note = "AIPlex has records with unknown cost here; its cost is a lower bound"
-			case opts.Tolerance.Within(compared, diff):
-				row.Status = StatusOK
-			default:
-				row.Status = StatusOutside
-				switch {
-				case !billedHas:
-					row.Note = "no labelled export rows: labels missing, the export has not caught up, or the surface is not Vertex AI pay-as-you-go"
-				case s.records == 0:
-					row.Note = "no AIPlex records for these labels"
-				}
-			}
-			if k.day >= incompleteFrom {
-				row.Incomplete = true
-				if row.Status != StatusOK {
-					row.Note = strings.TrimSuffix("the export may not have caught up; "+row.Note, "; ")
-				}
-				row.Status = StatusIncomplete
-			} else if row.Status != StatusOK {
-				rep.Failures++
-			}
-			if cur != "" {
-				t := acc(cur)
-				t.billed.Add(t.billed, compared)
-				t.aiplex.Add(t.aiplex, aiplex)
-				t.unknown += s.unknown
-				t.incomplete = t.incomplete || row.Incomplete
-			}
-			rep.Rows = append(rep.Rows, row)
-		}
+func (c *comparison) compareRow(k key, b *billedSide, s *ledgerSide, cur string) {
+	gross, credits := ratOr(b.gross[cur]), ratOr(b.credits[cur])
+	compared := new(big.Rat).Set(gross)
+	if c.opts.Compare == CompareNet {
+		compared.Add(compared, credits)
 	}
+	settled, estimated := ratOr(s.settled[cur]), ratOr(s.estimated[cur])
+	aiplex := new(big.Rat).Add(settled, estimated)
+	diff := new(big.Rat).Sub(aiplex, compared)
+	row := Row{
+		Day: k.day, AccessPoint: k.ap, Surface: k.surface, Currency: cur,
+		Billed: dec(compared), BilledGross: dec(gross), BilledCredits: dec(credits), LineItems: b.items[cur],
+		AIPlexCost: dec(aiplex), AIPlexSettled: dec(settled), AIPlexEstimated: dec(estimated),
+		AIPlexRecords: s.records, AIPlexUnknownCostRecords: s.unknown, Difference: dec(diff),
+	}
+	row.Status, row.Note = c.rowStatus(b, s, cur, compared, diff)
+	if k.day >= c.incompleteFrom {
+		row.Incomplete = true
+		if row.Status != StatusOK {
+			row.Note = strings.TrimSuffix("the export may not have caught up; "+row.Note, "; ")
+		}
+		row.Status = StatusIncomplete
+	} else if row.Status != StatusOK {
+		c.rep.Failures++
+	}
+	if cur != "" {
+		t := c.acc(cur)
+		t.billed.Add(t.billed, compared)
+		t.aiplex.Add(t.aiplex, aiplex)
+		t.unknown += s.unknown
+		t.incomplete = t.incomplete || row.Incomplete
+	}
+	c.rep.Rows = append(c.rep.Rows, row)
+}
 
+func (c *comparison) rowStatus(b *billedSide, s *ledgerSide, cur string, compared, diff *big.Rat) (string, string) {
+	_, billedHas := b.gross[cur]
+	ledgerHas := s.settled[cur] != nil || s.estimated[cur] != nil
+	switch {
+	case cur != "" && billedHas != ledgerHas && otherCurrency(b.gross, s, cur):
+		return StatusCurrencyMismatch, "the other side is in a different currency; amounts are not converted"
+	case s.unknown > 0:
+		return StatusUnverified, "AIPlex has records with unknown cost here; its cost is a lower bound"
+	case c.opts.Tolerance.Within(compared, diff):
+		return StatusOK, ""
+	case !billedHas:
+		return StatusOutside, "no labelled export rows: labels missing, the export has not caught up, or the surface is not Vertex AI pay-as-you-go"
+	case s.records == 0:
+		return StatusOutside, "no AIPlex records for these labels"
+	default:
+		return StatusOutside, ""
+	}
+}
+
+func (c *comparison) addUnattributed(unattributed map[[2]string]*unattributedSide) {
 	ukeys := make([][2]string, 0, len(unattributed))
 	for k := range unattributed {
 		ukeys = append(ukeys, k)
@@ -392,35 +446,36 @@ func Compare(billed []BilledRow, ledger []usageledger.SummaryGroup, opts Options
 	})
 	for _, k := range ukeys {
 		u := unattributed[k]
-		u.Gross, u.Credits = dec(unattrAmount[k][0]), dec(unattrAmount[k][1])
-		rep.Unattributed = append(rep.Unattributed, *u)
-		t := acc(k[1])
-		v := new(big.Rat).Set(unattrAmount[k][0])
-		if opts.Compare == CompareNet {
-			v.Add(v, unattrAmount[k][1])
+		u.row.Gross, u.row.Credits = dec(u.gross), dec(u.credit)
+		c.rep.Unattributed = append(c.rep.Unattributed, u.row)
+		t := c.acc(k[1])
+		v := new(big.Rat).Set(u.gross)
+		if c.opts.Compare == CompareNet {
+			v.Add(v, u.credit)
 		}
 		t.unattr.Add(t.unattr, v)
 	}
+}
 
-	curs := make([]string, 0, len(totals))
-	for c := range totals {
-		curs = append(curs, c)
+func (c *comparison) finish() {
+	curs := make([]string, 0, len(c.totals))
+	for cur := range c.totals {
+		curs = append(curs, cur)
 	}
 	sort.Strings(curs)
-	for _, c := range curs {
-		t := totals[c]
-		rep.Totals = append(rep.Totals, Total{
-			Currency: c, Billed: dec(t.billed), AIPlexCost: dec(t.aiplex), Difference: dec(new(big.Rat).Sub(t.aiplex, t.billed)),
+	for _, cur := range curs {
+		t := c.totals[cur]
+		c.rep.Totals = append(c.rep.Totals, Total{
+			Currency: cur, Billed: dec(t.billed), AIPlexCost: dec(t.aiplex), Difference: dec(new(big.Rat).Sub(t.aiplex, t.billed)),
 			AIPlexUnknownCostRecords: t.unknown, IncludesUnknown: t.unknown > 0, IncludesIncomplete: t.incomplete, Unattributed: dec(t.unattr),
 		})
 	}
-	rep.OK = rep.Failures == 0
-	rep.Notes = []string{
-		fmt.Sprintf("The billing export lags 24 to 48 hours: rows from %s on are marked incomplete and never fail the run.", incompleteFrom),
+	c.rep.OK = c.rep.Failures == 0
+	c.rep.Notes = []string{
+		fmt.Sprintf("The billing export lags 24 to 48 hours: rows from %s on are marked incomplete and never fail the run.", c.incompleteFrom),
 		"Totals in different currencies are kept apart; no amount is converted.",
 		"Unattributed is export cost of the service with no AIPlex labels (for example Provisioned Throughput, or calls that did not go through AIPlex); it is not compared.",
 	}
-	return rep, nil
 }
 
 func otherCurrency(billed map[string]*big.Rat, s *ledgerSide, cur string) bool {
