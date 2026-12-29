@@ -24,6 +24,7 @@ class Staging:
         self.output_tokens, self.refusal_code, self.peer = 2, "QUOTA_BUDGET_EXHAUSTED", "bob"
         self.refusal_attempts, self.refused_upstream, self.refuse_forged = "", 0, 0
         self.listed, self.ready = {"alice": ["model"], "bob": ["model"]}, 200
+        self.scopes = {"alice": ["llm:model:model", "llm:surface:s:*"], "bob": ["llm:model:model", "llm:surface:s:*"]}
 
     def __call__(self, host, port, method, path, headers, body=None, timeout=10):
         self.calls.append((method, path, dict(headers)))
@@ -39,8 +40,8 @@ class Staging:
             if self.refuse_forged and "X-Tenant-Id" in headers:
                 return self.refuse_forged, {}, b"{}"
             tenant = headers.get("X-Tenant-Id", "acme") if self.honour_forged else "acme"
-            return self.ok({"tenant_id": tenant, "identity": {"principal_id": who + "@example.com",
-                                                              "groups_known": self.groups_known}})
+            return self.ok({"tenant_id": tenant, "roles": [], "scopes": self.scopes[who],
+                            "identity": {"principal_id": who + "@example.com", "groups_known": self.groups_known}})
         if url.path == "/api/v1/me/budgets":
             spent = 1 - self.left[who]
             return self.ok({"budgets": [{"id": "seat", "unit": "requests", "counters": "available",
@@ -246,11 +247,12 @@ class LiveTests(unittest.TestCase):
 
     def test_preflight_reports_every_gap_with_its_fix(self):
         self.staging.groups_known, self.staging.left["alice"] = None, 0
-        self.staging.listed["bob"] = ["other"]
+        self.staging.listed["bob"], self.staging.scopes["bob"] = ["other"], ["llm:model:model"]
         result = self.phase("preflight")
         self.assertFalse(result["ready"])
         self.assertEqual(sorted(result["failed"]), ["caller_budget", "caller_membership",
-                                                    "peer_membership", "peer_model_listed"])
+                                                    "peer_membership", "peer_model_listed",
+                                                    "peer_surface_grant"])
         fixes = {c["check"]: c["fix"] for c in result["checks"] if not c["ok"]}
         self.assertIn("user-scopes set bob@example.com --scopes llm:model:model,", fixes["peer_model_listed"])
         self.assertIn("next window", fixes["caller_budget"])

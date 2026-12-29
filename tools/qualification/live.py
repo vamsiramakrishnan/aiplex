@@ -237,6 +237,18 @@ def preflight(url, access_point, model, send=https):
         except Failure as failure:
             check(name + "_model_listed", False, str(failure),
                   f"Check the access point with: aiplex access-points get {dep.access_point}")
+        # The model list checks only the model grant. A call also needs the grant of the
+        # surface that serves it; this sees that one is held, not that it is that surface.
+        try:
+            access = dep.get("/api/v1/iam/whoami", tokens[name])
+            roles, scopes = access.get("roles") or [], access.get("scopes") or []
+            check(name + "_surface_grant", "admin" in roles or "deployer" in roles
+                  or any(isinstance(g, str) and g.startswith("llm:surface:") for g in scopes),
+                  "surface_grant_missing",
+                  f"As the operator: aiplex agents user-scopes set {pid} --scopes llm:model:{model},llm:surface:<surface>:*"
+                  f" (the surface is in: aiplex access-points get {dep.access_point})")
+        except Failure as failure:
+            check(name + "_surface_grant", False, str(failure), "Check the user can read their own identity")
     if len(who) == 2:
         pids = " ".join("--user " + who[n]["principal_id"] for n in ("caller", "peer"))
         for name, me in who.items():
