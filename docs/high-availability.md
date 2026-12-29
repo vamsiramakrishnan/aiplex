@@ -56,6 +56,7 @@ The chart fails at render time instead of deploying something that breaks under 
 | --- | --- |
 | `autoscaling.minReplicas: 3` | One replica per zone. A zone loss leaves two thirds of capacity. |
 | `autoscaling.behavior.scaleUp` | No stabilization window: double, or add 3 pods, every 30s, whichever is more. The Kubernetes default is slower for bursts. |
+| `env.AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER: 5m`, `env.AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER: 10m` | Cancelled calls, and calls without a usage report, give back their budget and their place at the latest after this time and are booked with an [estimate](quotaplex-integration.md#calls-without-a-final-usage-report). Without these settings a few failed calls can lock a caller out until someone reconciles them. |
 | `availability.zoneSpread: DoNotSchedule`, `minZones: 3` | Hard zone spread. The scheduler leaves a pod pending rather than stack a zone. Host spread stays soft. |
 | `availability.matchLabelKeys: [pod-template-hash]` | Spreads each ReplicaSet on its own, so old pods do not skew a rollout. |
 | `availability.unhealthyPodEvictionPolicy: AlwaysAllow` | A node drain can evict a crash-looping pod instead of blocking on the disruption budget. |

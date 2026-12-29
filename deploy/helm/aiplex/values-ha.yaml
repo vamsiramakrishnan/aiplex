@@ -62,6 +62,15 @@ api:
     maxInFlight: 512
     maxQueued: 256
     queueTimeout: 2s
+  # A call that ends without a usage report keeps its hold until someone reconciles it,
+  # and a cancelled one also its place among the caller's open calls. These settings end
+  # such calls by age and book an estimate. They take precedence over the times in the
+  # quota file and do nothing without one. Set both to "0" until the last 2.2.0 pod has
+  # stopped
+  # (docs/quotaplex-integration.md#calls-without-a-final-usage-report).
+  env:
+    AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER: 5m
+    AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER: 10m
   availability:
     enabled: true
     zoneSpread: DoNotSchedule

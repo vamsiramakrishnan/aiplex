@@ -131,6 +131,8 @@ def check_ha():
     collector = chart[("Deployment", "otel-collector")]["spec"]
     assert collector["replicas"] >= 2 and ("PodDisruptionBudget", "otel-collector-pdb") in chart
     assert env(api)["AIPLEX_MAX_IN_FLIGHT"] == "512"
+    assert env(api)["AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER"] == "5m"
+    assert env(api)["AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER"] == "10m"
 
 
 def check_envoy_gateway():
