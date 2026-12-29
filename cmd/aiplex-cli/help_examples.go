@@ -68,6 +68,9 @@ aiplex mdm bundle --access-point eng --base-url https://ai.example.com -o json`,
 	"usage":           "aiplex usage records --since 24h\naiplex usage summary --by model,user --since 7d\naiplex usage prices set gpt-4o-mini --input-per-mtok 0.15 --output-per-mtok 0.60",
 	"usage reconcile": "aiplex usage reconcile --bigquery-table my-billing-project.billing_export.gcp_billing_export_v1_0123AB_4567CD_89EF01 --since 72h\naiplex usage reconcile --bigquery-table my-billing-project.billing_export.gcp_billing_export_v1_0123AB_4567CD_89EF01 --since 7d --tolerance 2% --compare net -o json",
 	"usage prices":    "aiplex usage prices list\naiplex usage prices set gpt-4o-mini --input-per-mtok 0.15 --output-per-mtok 0.60",
+	"usage prices sync": `aiplex usage prices sync --billing-account 012345-6789AB-CDEF01 --mapping prices-mapping.yaml
+aiplex usage prices sync --billing-account 012345-6789AB-CDEF01 --mapping prices-mapping.yaml --draft-with team/<model>
+aiplex usage prices sync --billing-account 012345-6789AB-CDEF01 --mapping prices-mapping.yaml --accept 1A2B-3C4D-5E6F --apply`,
 
 	"quota":                 "aiplex quota policy\naiplex quota attempt qa_0123",
 	"quota attempt":         "aiplex quota attempt qa_0123",

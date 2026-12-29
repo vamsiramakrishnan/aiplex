@@ -179,6 +179,7 @@ const sidebars: SidebarsConfig = {
                 L('quotaplex-connected-mechanisms', 'Connected mechanisms'),
                 L('budgets', 'Budget specification'),
                 L('usage-ledger', 'Usage ledger specification'),
+                L('price-sync', 'Price sync from Google Cloud billing'),
               ],
             },
             {

@@ -119,7 +119,7 @@ Token meters are disjoint, so their sum is not a provider's "total tokens" figur
 
 ### Cost and unknown prices
 
-A cost budget counts money meters. Money comes only from QuotaPlex price books in the operator policy: versioned, exact rational prices per raw meter. The usage ledger's price resources and the price catalogue are separate and are not used by budgets.
+A cost budget counts money meters. Money comes only from QuotaPlex price books in the operator policy: versioned, exact rational prices per raw meter. The usage ledger's price resources and the price catalogue are separate and are not used by budgets; that includes prices written by [price sync](price-sync.md) from a Google Cloud billing account.
 
 A request whose cost cannot be computed is never counted as zero. A request is uncostable when no price book matches its target, or the matching book does not price every billable meter the request bounds.
 

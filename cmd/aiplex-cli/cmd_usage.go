@@ -1307,7 +1307,7 @@ func usagePricesCmd() *cobra.Command {
 Prices are revisioned resources: replacing or deleting one needs its current
 revision, so concurrent edits are never silently overwritten.`,
 	}
-	cmd.AddCommand(usagePricesListCmd(), usagePricesGetCmd(), usagePricesSetCmd(), usagePricesDeleteCmd(), usagePricesCatalogCmd(), usagePricesBackfillCmd())
+	cmd.AddCommand(usagePricesListCmd(), usagePricesGetCmd(), usagePricesSetCmd(), usagePricesDeleteCmd(), usagePricesCatalogCmd(), usagePricesBackfillCmd(), usagePricesSyncCmd())
 	return cmd
 }
 

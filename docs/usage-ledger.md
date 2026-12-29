@@ -467,6 +467,14 @@ Records written before a price existed have an unknown cost. `aiplex usage price
   why (`usage_not_final`, `no_price`, `changed`).
 - Summaries reflect backfilled costs, and `cost_basis=unknown` finds what remains. Only `unknown` costs are ever written: a `reported` cost (a harness's own figure) and a `settled` or `estimated` one are left as they are. A reported record that has usage but no cost may be priced like any other unknown-cost record, which is what the OTLP receiver does at ingest with the same `Estimate`. Summaries that split by source still add exact values and round once per group.
 
+### Prices from a Google Cloud billing account
+
+`aiplex usage prices sync` writes prices from the Cloud Billing Pricing API: the prices a
+billing account pays, contract prices included. Which SKU is which model and meter comes from a
+mapping file you review; a model may draft entries, but only accepted entries are applied, after
+deterministic checks (token units, one tier, exact conversion, one SKU per meter, input and output
+both priced). See [price sync](price-sync.md).
+
 ### Price catalogue
 
 Without a price, cost is `unknown`. To start from public list prices, the `aiplex` binary
