@@ -2,6 +2,7 @@ package aiplex
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -208,5 +209,39 @@ func (c *Client) ApplyQuotaReconciliation(ctx context.Context, id, digest, key s
 	}
 	var out quotaplex.ReconciliationReceipt
 	err = c.doWithHeaders(ctx, http.MethodPost, path+"/apply", map[string]string{"digest": digest}, &out, headers)
+	return &out, err
+}
+
+// QuotaDeploymentPlan is the server's rendering of a tenant's next quota
+// deployment. Policy and bindings are kept as the server sent them, so a
+// quota file written from them holds every field.
+type QuotaDeploymentPlan struct {
+	TenantID         string            `json:"tenant_id"`
+	Policy           json.RawMessage   `json:"policy"`
+	ExpectedDigest   string            `json:"expected_digest,omitempty"`
+	MaxMembershipAge int64             `json:"max_membership_age"` // nanoseconds
+	Bindings         []json.RawMessage `json:"bindings"`
+	Generated        int               `json:"generated"`
+	Kept             int               `json:"kept"`
+	Dropped          []string          `json:"dropped"`
+	Validation       struct {
+		Valid     bool                 `json:"valid"`
+		Validator string               `json:"validator"`
+		Reference *quotaplex.PolicyRef `json:"reference,omitempty"`
+		Error     string               `json:"error,omitempty"`
+	} `json:"validation"`
+	Warnings []string `json:"warnings"`
+}
+
+// GetQuotaDeploymentPlan renders and validates the tenant's next quota
+// deployment. It activates nothing. concurrency, when positive, caps
+// concurrent calls across the tenant in a first policy.
+func (c *Client) GetQuotaDeploymentPlan(ctx context.Context, concurrency int) (*QuotaDeploymentPlan, error) {
+	path := "/api/v1/quota/deployment-plan"
+	if concurrency > 0 {
+		path += "?concurrency=" + strconv.Itoa(concurrency)
+	}
+	var out QuotaDeploymentPlan
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
 	return &out, err
 }

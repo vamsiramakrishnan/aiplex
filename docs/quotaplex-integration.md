@@ -34,6 +34,42 @@ Mount the file through the existing read-only [Helm configuration](helm-identity
 No cloud resources, provider limits or directory memberships are provisioned by
 loading this file.
 
+### Generate the file from what is saved
+
+`aiplex quota deployment-file` writes the file for you. It asks the API to render
+the tenant's next deployment (`GET /api/v1/quota/deployment-plan`, admins only)
+and writes the result:
+
+```sh
+aiplex quota deployment-file --out quota.json                        # first deployment, QuotaPlex off
+aiplex quota deployment-file --from /etc/aiplex/quota.json --out quota.json   # later ones
+```
+
+- **Bindings.** It adds one `request-count` binding for each operation of every
+  saved model surface (one per listed model, plus one for calls that name no
+  model), every allowed tool of every managed tool connection, and every
+  operation of every agent connection. A binding already configured for an
+  operation is kept as it is, so a token profile written by hand is not replaced.
+  A configured binding whose surface or connection is no longer saved is dropped
+  and named.
+- **Policy.** With a policy active, it renders the next revision of that policy
+  with the active digest as `expected_digest`. Without one, it renders revision 1
+  with one tenant-wide account and a tenant-wide limit of 64 concurrent calls
+  (`--concurrency` changes it), because a policy needs at least one control. The
+  limits teams need come from the [budgets](budgets.md) created afterwards.
+- **Checks.** The API runs the checks a replica runs at boot on the result, and
+  the active policy's lineage check when one is active. If they fail, nothing is
+  written.
+- **Merging.** With `--from`, the rest of the current file is kept unchanged:
+  other tenants, `actors`, `scheduling`, `provider_limits`, durations.
+
+It activates nothing and generates no prices: cost budgets still need
+`price_books`, and token profiles still need `provider_limits` evidence, written
+by hand. Mount the file on every replica and restart them; the file is read only
+at boot. The [end-to-end test](../tests/e2e/quota_deployment_test.go) generates
+the file with QuotaPlex off, starts a server on it, and checks that a one-request
+budget admits one call and refuses the next.
+
 The [request-count example](../examples/quota/request-count.json) defines shared
 request budgets, an independent seven-day principal cap, a tool-call calendar
 budget, a tenant arrival rate and a concurrency limit. Its binding names must

@@ -22,6 +22,7 @@ Available Commands:
   organization    Inspect and assign organization quota across tenants
   policy          Inspect the active and configured quota policy
   policy-validate Validate a policy export without activating it
+  deployment-file Write the quota file for every saved model surface, tool and agent connection
   preview         Simulate admission without reserving or dispatching
   inventory       Read a bounded quota administration page (kinds: budgets, loans, attempts, reconciliations, audit, terminal-work, terminal-pending)
   unknown         Summarize attempts in the unknown state: count, oldest age and the exposure they hold
@@ -247,6 +248,48 @@ Examples:
 Flags:
       --expected-digest string   Current active policy digest
   -h, --help[=true|false]        help for policy-validate
+
+Global Flags:
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex quota deployment-file`
+
+```text
+Write the quota file (AIPLEX_QUOTA_FILE) from the server's plan: the next policy revision and a
+request-count binding for every operation of the tenant's saved model surfaces, tool connections and
+agent connections. Bindings already configured for an operation are kept as they are. The server checks
+the result the way a replica does at boot; nothing is written if it does not pass. Nothing is activated:
+mount the file on every replica and restart them.
+
+With --from, the rest of the current quota file (other tenants, actors, scheduling, provider limits) is
+kept and only this tenant's policy and bindings are replaced.
+
+Usage:
+  aiplex quota deployment-file [flags]
+
+Examples:
+  aiplex quota deployment-file --from /etc/aiplex/quota.json --out quota.json
+
+Flags:
+      --concurrency int     In a first policy, the most concurrent calls across the tenant (default 64)
+      --from string         Current quota file: keep its other sections and tenants
+  -h, --help[=true|false]   help for deployment-file
+      --out string          Write the quota file here (- for stdout) (default "-")
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

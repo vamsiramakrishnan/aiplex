@@ -208,6 +208,8 @@ var routeRules = func() []api.RouteRule {
 		gateway(tenantRule(post, "/otlp/v1/metrics", api.RouteAuthenticated)),
 		gateway(tenantRule(post, "/otlp/v1/traces", api.RouteAuthenticated)),
 		globalRule(nil, "/api/v1/quota/organization/allocations/{tenant}", api.RouteAdmin),
+		// Renders and validates the tenant's next quota deployment; it never activates.
+		tenantRule(get, "/api/v1/quota/deployment-plan", api.RouteAdmin),
 		// Quota attempts: the caller's own, or the aiplex:quota:read grant.
 		tenantRule(get, "/api/v1/quota/attempts/{id}", api.RouteAuthenticated),
 

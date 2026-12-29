@@ -290,5 +290,5 @@ use "aiplex budgets get <id>".`, RunE: func(cmd *cobra.Command, args []string) e
 	apply.Flags().StringVar(&digest, "digest", "", "Exact reviewed plan digest")
 	_ = apply.MarkFlagRequired("idempotency-key")
 	_ = apply.MarkFlagRequired("digest")
-	return []*cobra.Command{policy, validate, preview, inventory, unknown, balance, loan, grant, ret, evidence, plan, inspect, apply}
+	return []*cobra.Command{policy, validate, quotaDeploymentCmd(), preview, inventory, unknown, balance, loan, grant, ret, evidence, plan, inspect, apply}
 }

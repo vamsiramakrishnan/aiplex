@@ -10,6 +10,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 - [Live acceptance](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.1/docs/production-qualification.md#live-acceptance) for a staging deployment: `tools/qualify_enterprise_agy.sh --live --phase` runs `identity`, `priced`, `snapshot`, `recheck`, `coverage` and `reconcile`. Each phase is bounded, stops at its first unexpected answer and reports reason codes, never tokens, prompts or response bodies. The priced phase sends three calls only when each caller has one request left, and at most two reach the provider. Coverage runs on an enrolled workstation and fails on any direct path to a governed model host.
 - `--live --phase preflight` checks every prerequisite of live acceptance at once, with no model calls, and prints the operator command that fixes each gap.
+- `aiplex quota deployment-file` writes the quota file (`AIPLEX_QUOTA_FILE`) from the saved model surfaces, tool connections and agent connections: a request-count binding for every operation, the next policy revision with its expected digest, and the checks a replica runs at boot, which must pass before anything is written. Configured bindings are kept; with `--from` the rest of the current file is too. See [generate the file from what is saved](https://github.com/vamsiramakrishnan/aiplex/blob/v2.3.1/docs/quotaplex-integration.md#generate-the-file-from-what-is-saved).
 
 ## [2.3.0] - 2026-12-25
 
