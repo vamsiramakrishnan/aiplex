@@ -1,6 +1,6 @@
 ---
 name: aiplex-usage
-description: Answer "what did I spend", "what is my cache hit rate", "how much budget is left", "which models did I use" and "why was my request denied" from the caller's own AIPlex usage ledger and budgets. Use when the user asks about AIPlex cost, tokens, prompt caching, budgets, errors or denials.
+description: Answer "what did I spend", "what is my cache hit rate", "how much budget is left", "which models did I use" and "why was my request denied" from the caller's own AIPlex usage ledger and budgets, and for administrators "does our cost match the Google Cloud bill". Use when the user asks about AIPlex cost, tokens, prompt caching, budgets, errors, denials or billing reconciliation.
 ---
 
 # Answer usage, budget and denial questions
@@ -18,6 +18,8 @@ Prefer the `aiplex` MCP tools (this plugin starts them with `aiplex mcp serve`).
 | Which correlation tags are enabled (e.g. `by_dag`, `by_branch`) | `get_usage_config` | `aiplex usage config` |
 | Spent, reserved and remaining in a budget | `budget_status` | `aiplex budgets status <budget-id>` |
 | List tenant budgets (operators) | `list_budgets` | `aiplex budgets list` |
+| Which models have no price, and other setup mistakes (admins) | `setup_checks` | `aiplex doctor --setup` |
+| Does AIPlex's cost match the Google Cloud bill (admins) | `billing_reconcile` | `aiplex usage reconcile --bigquery-table <project>.<dataset>.<table>` |
 
 ## What did I spend (and cache efficiency)
 
@@ -33,6 +35,13 @@ Prefer the `aiplex` MCP tools (this plugin starts them with `aiplex mcp serve`).
 3. For a policy denial, `whoami` shows the roles and scopes the caller actually has. Compare them with what the model or tool needs; a user token can reach an access point yet still lack the grant for a model.
 4. For a quota decision, the CLI can show what admission would do: `aiplex quota preview --help` lists its arguments, and `aiplex quota attempt <id>` reads one attempt.
 5. A refusal by a budget (an error class such as `budget_exceeded` or `budget_exhausted`) is answered by `budget_status` (or `aiplex budgets status <budget-id>`): it shows spent, reserved and remaining for the current window. Members see their own budgets; operators can also call `list_budgets` (`aiplex budgets list`) and `aiplex list denials`.
+
+## Does our cost match the Google Cloud bill (administrators)
+
+1. Call `billing_config` to check that the server is configured to read billing; if it is not, it names the missing settings, which an operator sets in the server configuration. Without server configuration, the CLI `aiplex usage reconcile --bigquery-table <project>.<dataset>.<table>` runs the same comparison with the user's own Google credentials.
+2. Call `billing_reconcile` (default window 72h, tolerance 2%, `compare` gross or net). Report `summary.ok`, the rows that are `outside_tolerance`, `unverified` or `currency_mismatch`, and their notes.
+3. An `unverified` row means AIPlex has records of unknown cost there: say the AIPlex amount is a lower bound, never that the cost is zero. `setup_checks` lists the models without a price; `price_sync_plan` shows what a price sync from the billing account would write. Neither tool writes: an administrator applies a sync in the Console or with `aiplex usage prices sync --billing-account <id> --mapping prices-mapping.yaml --apply`, only after reviewing the plan.
+4. Days from `incomplete_from` on are incomplete (the export lags 24 to 48 hours); do not report them as a mismatch.
 
 ## Feedback
 

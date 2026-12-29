@@ -661,8 +661,9 @@ func runListTopUpRequests(ctx context.Context, s *Server, args json.RawMessage) 
 }
 
 func allTools() []tool {
-	out := make([]tool, 0, len(tools)+len(planeTools))
+	out := make([]tool, 0, len(tools)+len(planeTools)+len(adminTools))
 	out = append(out, tools...)
 	out = append(out, planeTools...)
+	out = append(out, adminTools...)
 	return out
 }

@@ -408,6 +408,18 @@ A stdio MCP server. Configure a client with the command `aiplex mcp serve` (for 
 | `list_shared_agents` | Shared agents visible to the caller, optionally filtered by `access_point`, `owner`, `owner_group`, `visibility`, `min_trust_tier`, `query` and `tags`, with digest-pinned `trust` summaries |
 | `get_agent_trust` | Earned trust summary for a shared agent or access-point agent |
 
+Administrators (admin role in the tenant) also get five setup and billing tools. Each computes or reads and writes nothing; a non-admin gets an error that names the role and the CLI command to ask an administrator for.
+
+| Tool | Returns |
+| --- | --- |
+| `setup_checks` | The setup check report of `aiplex doctor --setup` (`GET /api/v1/setup/checks`): each finding with its severity and the command that fixes it, plus counts by severity |
+| `quota_deployment_plan` | A summary and the full plan of `aiplex quota deployment-file` (`GET /api/v1/quota/deployment-plan`, optional `concurrency`): validation, policy reference, bindings generated, kept and dropped, price books and unpriced models. Nothing is activated |
+| `billing_config` | Whether the server is configured to read Google Cloud billing (`GET /api/v1/billing/config`): billing account, export table, service, the server's Google identity kind and the missing settings |
+| `price_sync_plan` | The price sync plan (`POST /api/v1/billing/prices/plan`, optional `replace`) with counts by status, unpriced models and skipped SKUs. It writes nothing; an administrator applies a reviewed plan in the Console or with `aiplex usage prices sync --apply` ([price sync](price-sync.md)) |
+| `billing_reconcile` | The report of `aiplex usage reconcile -o json`, computed on the server (`POST /api/v1/billing/reconcile`, optional `since`, `tolerance`, `compare`), with a summary of rows by status and the currencies whose AIPlex total is a lower bound ([reconciliation](usage-ledger.md#daily-reconciliation-with-the-cloud-billing-export)). The query bills BigQuery bytes to the server's job project |
+
+Models without a price and records of unknown cost are reported as unknown, never as zero, by all five. The billing tools need billing configured on the server; otherwise they return `BILLING_NOT_CONFIGURED` with the missing settings and a hint to call `billing_config`. A refusal by Google (`BILLING_PERMISSION_DENIED`) names the permission the server's identity lacks. These tools are tested against fake API servers (`internal/mcpserve/tools_admin_test.go`), not against a live billing account or export.
+
 Every tool is annotated read-only (`readOnlyHint`), and there are no mutating tools. Usage queries are filtered to the caller's own principal. Unknown counts, costs, `cache_hit_ratio` and `uncached_input_tokens` stay unknown, as in the CLI. Tool errors carry the API's message and next steps, and tokens are scrubbed from both `content` and `structuredContent`. Diagnostics go to stderr; stdout carries only protocol messages.
 
 The pinned official MCP Go SDK owns protocol framing, negotiation, concurrent

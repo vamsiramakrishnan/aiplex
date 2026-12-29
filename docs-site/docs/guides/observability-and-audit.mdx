@@ -80,7 +80,7 @@ Matching visible attestations are automatically correlated into `aiplex requests
 ## Step 5: Export OpenTelemetry & inspect AIPlex from an agent
 
 - **Gateway OpenTelemetry (`--otel`):** start `aiplex dev --otel http://127.0.0.1:4318` (or configure your collector in production; reference dashboards live in `deploy/observability/`) to stream gateway traces and metrics with prompts stripped.
-- **Read-only MCP server (`aiplex mcp serve`):** give your coding agent 31 read-only tools (`whoami`, `list_models`, `budget_status`, `usage_summary`, `list_shared_skills`, `explain_access_policy`, `search_marketplace`, `get_audit_checkpoint`, `list_approvals`, `list_memory_namespaces`, `list_workspace_attestations`, `list_runs`, and more) and 3 snapshot resources (`aiplex://whoami`, `aiplex://access-points`, `aiplex://marketplace`) directly over stdio.
+- **Read-only MCP server (`aiplex mcp serve`):** give your coding agent 39 read-only tools (`whoami`, `list_models`, `budget_status`, `usage_summary`, `list_shared_skills`, `explain_access_policy`, `search_marketplace`, `get_audit_checkpoint`, `list_approvals`, `list_memory_namespaces`, `list_workspace_attestations`, `list_runs`, the admin tools `setup_checks`, `quota_deployment_plan`, `billing_config`, `price_sync_plan` and `billing_reconcile`, and more) and 3 snapshot resources (`aiplex://whoami`, `aiplex://access-points`, `aiplex://marketplace`) directly over stdio.
 
 <details>
 <summary>Rate records with feedback & read deep observability specs</summary>

@@ -1058,7 +1058,7 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 		t.Fatal("initialize missing resources capability")
 	}
 
-	// 2. All 34 tools listed with read-only annotations and additionalProperties=false.
+	// 2. All 39 tools listed with read-only annotations and additionalProperties=false.
 	listedTools := res[1]["result"].(map[string]any)["tools"].([]any)
 	byName := map[string]map[string]any{}
 	for _, raw := range listedTools {
@@ -1072,8 +1072,8 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 			t.Fatalf("tool %v must set additionalProperties=false", tl["name"])
 		}
 	}
-	if len(byName) != 34 {
-		t.Fatalf("expected 34 read-only tools, got %d", len(byName))
+	if len(byName) != 39 {
+		t.Fatalf("expected 39 read-only tools, got %d", len(byName))
 	}
 	newToolNames := []string{
 		"list_audit_events", "list_alert_webhooks", "list_runs", "get_run",
