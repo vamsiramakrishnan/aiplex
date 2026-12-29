@@ -65,8 +65,8 @@ def https(host, port, method, path, headers, body=None, timeout=10):
         conn.close()
 
 
-def credential(name):
-    path = os.getenv(name + "_FILE")
+def credential(name, file_name):
+    path = os.getenv(file_name)
     value = Path(path).read_text().rstrip("\r\n") if path else os.getenv(name, "")
     require(re.fullmatch(r"[!-~]{1,16384}", value), "credential_" + name.lower())
     return value
@@ -385,10 +385,10 @@ def run(args, send=https):
     dep = Deployment(os.getenv("AIPLEX_URL", ""), os.getenv("AIPLEX_ACCESS_POINT", ""), send)
     if args.phase == "coverage":
         require(args.request_id, "request_id_missing")
-        return coverage(dep, credential("AIPLEX_TOKEN"), args.request_id,
+        return coverage(dep, credential("AIPLEX_TOKEN", "AIPLEX_TOKEN_FILE"), args.request_id,
                         tuple(args.host or GOVERNED_HOSTS), frozenset(args.blocked_status or ()),
                         os.getenv("AIPLEX_LIVE_BACKEND_URL"))
-    caller, peer = credential("AIPLEX_TOKEN"), credential("AIPLEX_PEER_TOKEN")
+    caller, peer = credential("AIPLEX_TOKEN", "AIPLEX_TOKEN_FILE"), credential("AIPLEX_PEER_TOKEN", "AIPLEX_PEER_TOKEN_FILE")
     tokens = {"caller": caller, "peer": peer}
     if args.phase == "identity":
         return identity(dep, caller, peer)
