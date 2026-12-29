@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"context"
+	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -51,6 +52,7 @@ type lane struct {
 	inFlight  atomic.Int64
 	queued    atomic.Int64
 	refusals  map[string]*refusalLog // by reason; fixed keys
+	bodies    *openBodies            // of the gateway's requests; nil without a limit
 
 	mu   sync.Mutex
 	held map[holder]int64 // slots by holder; an entry ends at zero
@@ -72,7 +74,7 @@ type refusalLog struct {
 func newLane(name string, maxInFlight, maxQueued int) *lane {
 	p := &lane{name: name, size: int64(maxInFlight), maxQueued: int64(maxQueued), sem: semaphore.NewWeighted(int64(maxInFlight)),
 		refusals: map[string]*refusalLog{}, held: map[holder]int64{}}
-	for _, reason := range []string{telemetry.ShedQueueFull, telemetry.ShedQueueTimeout, telemetry.ShedCallerShare} {
+	for _, reason := range []string{telemetry.ShedQueueFull, telemetry.ShedQueueTimeout, telemetry.ShedCallerShare, telemetry.ShedBodyLimit, telemetry.ShedCallerBodyShare} {
 		p.refusals[reason] = &refusalLog{line: rate.Sometimes{Interval: refusalLogInterval}}
 	}
 	return p
@@ -103,12 +105,16 @@ func (p *lane) give(h holder) {
 func (p *lane) busiest() (caller string, held int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for h, n := range p.held {
-		if n > held {
-			caller, held = h.caller, n
+	return most(p.held)
+}
+
+func most(held map[holder]int64) (caller string, n int64) {
+	for h, has := range held {
+		if has > n {
+			caller, n = h.caller, has
 		}
 	}
-	return caller, held
+	return caller, n
 }
 
 func (p *lane) logRefusal(reason string) {
@@ -116,11 +122,99 @@ func (p *lane) logRefusal(reason string) {
 	r.count.Add(1)
 	r.line.Do(func() {
 		caller, held := p.busiest()
-		log.Warn().Str("lane", p.name).Str("reason", reason).Int64("refused_since_last_line", r.count.Swap(0)).
+		line := log.Warn().Str("lane", p.name).Str("reason", reason).Int64("refused_since_last_line", r.count.Swap(0)).
 			Int64("in_flight", p.inFlight.Load()).Int64("max_in_flight", p.size).Int64("queued", p.queued.Load()).
-			Str("busiest_caller", caller).Int64("busiest_caller_in_flight", held).
-			Msg("load shedding: requests refused")
+			Str("busiest_caller", caller).Int64("busiest_caller_in_flight", held)
+		if p.bodies != nil {
+			size, caller, held := p.bodies.largest()
+			line.Int64("body_bytes", size).Int64("max_body_bytes", p.bodies.limit).
+				Str("largest_caller", caller).Int64("largest_caller_body_bytes", held)
+		}
+		line.Msg("load shedding: requests refused")
 	})
+}
+
+// openBodies limits the sum of the sizes of the request bodies that are open. A
+// handler reads a body whole and needs a multiple of it while it checks it, so a
+// few long prompts can fill the memory of a process that has most slots free.
+type openBodies struct {
+	limit   int64
+	longest int64 // body of a model call; stands for one of unknown length until it has arrived
+
+	mu   sync.Mutex
+	size int64            // of all together
+	held map[holder]int64 // by holder; an entry ends at zero
+}
+
+// open counts the body of a request that nothing has read yet, or returns the
+// reason to refuse the request. Holders share the limit like the slots of a lane.
+// No body counts for more than one holder may have alone, so one that is larger
+// than the limit can be sent too, and still leaves something to others.
+func (b *openBodies) open(h holder, r *http.Request) (*openBody, string) {
+	size := r.ContentLength
+	if size < 0 {
+		size = b.longest
+	}
+	size = min(size, b.limit-b.limit/(slotsPerFreeSlot+1))
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held, free := b.held[h], b.limit-b.size-size
+	switch {
+	case free < 0:
+		return nil, telemetry.ShedBodyLimit
+	case held > 0 && held+size > slotsPerFreeSlot*free:
+		return nil, telemetry.ShedCallerBodyShare
+	}
+	b.size += size
+	b.held[h] = held + size
+	return &openBody{ReadCloser: r.Body, all: b, holder: h, size: size}, ""
+}
+
+func (b *openBodies) largest() (size int64, caller string, held int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	caller, held = most(b.held)
+	return b.size, caller, held
+}
+
+// openBody counts until its handler returns. A handler that lets go of the content
+// before, for example while it streams a long answer, closes the body.
+type openBody struct {
+	io.ReadCloser
+	all     *openBodies
+	holder  holder
+	size    int64 // what it counts for
+	arrived int64
+}
+
+func (o *openBody) Read(p []byte) (int, error) {
+	n, err := o.ReadCloser.Read(p)
+	o.arrived += int64(n)
+	if err == io.EOF {
+		o.shrink(o.arrived) // a body of unknown length counted for more
+	}
+	return n, err
+}
+
+func (o *openBody) Close() error {
+	o.shrink(0)
+	return o.ReadCloser.Close()
+}
+
+// shrink gives back what the body counts for beyond size.
+func (o *openBody) shrink(size int64) {
+	b := o.all
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	less := o.size - size
+	if less <= 0 {
+		return
+	}
+	o.size = size
+	b.size -= less
+	if b.held[o.holder] -= less; b.held[o.holder] <= 0 {
+		delete(b.held, o.holder)
+	}
 }
 
 // loadShedder bounds how many API requests execute at once in this process.
@@ -134,6 +228,7 @@ type loadShedder struct {
 	laneOf     func(*http.Request) string
 	timeout    time.Duration
 	retryAfter string
+	bodyWait   func(http.Handler) http.Handler // limits it for bodies that are refused
 	// onQueued, when set, runs after a request joins the queue (tests).
 	onQueued func()
 }
@@ -141,6 +236,9 @@ type loadShedder struct {
 func newLoadShedder(cfg *config.Config, laneOf func(*http.Request) string) *loadShedder {
 	timeout := cfg.EffectiveQueueTimeout()
 	gateway := newLane(telemetry.LaneGateway, cfg.EffectiveMaxInFlight(), cfg.EffectiveMaxQueued())
+	if limit := cfg.EffectiveMaxInFlightBodyBytes(); limit > 0 {
+		gateway.bodies = &openBodies{limit: limit, longest: cfg.EffectiveMaxModelBodyBytes(), held: map[holder]int64{}}
+	}
 	admin, self := gateway, gateway
 	if size := cfg.EffectiveAdminMaxInFlight(); size > 0 {
 		admin = newLane(telemetry.LaneAdmin, size, cfg.EffectiveAdminMaxQueued())
@@ -151,6 +249,7 @@ func newLoadShedder(cfg *config.Config, laneOf func(*http.Request) string) *load
 		laneOf:     laneOf,
 		timeout:    timeout,
 		retryAfter: strconv.Itoa(max(1, int(math.Ceil(timeout.Seconds())))),
+		bodyWait:   api.LimitBodyWait(cfg.EffectiveReadHeaderTimeout()),
 	}
 }
 
@@ -160,6 +259,7 @@ type slotKey struct{}
 type slot struct {
 	lane    *lane
 	limited bool // the caller's share of the lane is limited
+	gateway bool // the route's lane, also when every route shares one
 }
 
 // admit gives the request a slot of its route's lane, or refuses it.
@@ -192,14 +292,14 @@ func (l *loadShedder) admit(next http.Handler) http.Handler {
 		}()
 		// Operators and connectors may use their whole lane: a burst of theirs
 		// waits in the queue rather than being refused.
-		s := slot{lane: p, limited: name != telemetry.LaneAdmin}
+		s := slot{lane: p, limited: name != telemetry.LaneAdmin, gateway: name == telemetry.LaneGateway}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, slotKey{}, s)))
 	})
 }
 
-// share keeps one caller from filling a lane. It runs once the caller is
-// verified and before anything is read for the request, which holds its slot by
-// then.
+// share keeps one caller from filling a lane, and the bodies of the gateway's
+// requests within their limit. It runs once the caller is verified and before
+// anything is read for the request, which holds its slot by then.
 func (l *loadShedder) share(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s, ok := r.Context().Value(slotKey{}).(slot)
@@ -213,6 +313,16 @@ func (l *loadShedder) share(next http.Handler) http.Handler {
 			return
 		}
 		defer s.lane.give(h)
+		// A settlement is small, and calls that are open must not keep it out.
+		if b := s.lane.bodies; b != nil && s.gateway && !h.settles && r.ContentLength != 0 {
+			body, reason := b.open(h, r)
+			if body == nil {
+				l.refuse(w, r, s.lane, reason)
+				return
+			}
+			defer body.shrink(0)
+			r.Body = body
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -252,9 +362,15 @@ func (l *loadShedder) wait(ctx context.Context, m *telemetry.Instruments, p *lan
 	}
 }
 
-// refuse answers a request that gets no slot. A full lane is the server's
-// condition: 503. A caller over its share is told so with 429, which proxies
-// do not count as a failing replica.
+// overShare says what a caller over its share is told.
+var overShare = map[string]string{
+	telemetry.ShedCallerShare:     "too many of your requests are running at once; wait for one to finish",
+	telemetry.ShedCallerBodyShare: "your running requests are too large together; wait for one to finish",
+}
+
+// refuse answers a request that gets no slot or whose body does not fit. A full
+// lane is the server's condition: 503. A caller over its share is told so with
+// 429, which proxies do not count as a failing replica.
 func (l *loadShedder) refuse(w http.ResponseWriter, r *http.Request, p *lane, reason string) {
 	if reason == "" {
 		w.Header().Set("Retry-After", l.retryAfter)
@@ -263,11 +379,33 @@ func (l *loadShedder) refuse(w http.ResponseWriter, r *http.Request, p *lane, re
 	}
 	telemetry.Metrics().RecordHTTPShed(r.Context(), p.name, reason)
 	p.logRefusal(reason)
-	if reason == telemetry.ShedCallerShare {
-		w.Header().Set("Retry-After", "1")
-		api.RefuseRetryable(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "too many of your requests are running at once; wait for one to finish", reason)
+	answer := func(w http.ResponseWriter, r *http.Request) {
+		if message, ok := overShare[reason]; ok {
+			w.Header().Set("Retry-After", "1")
+			api.RefuseRetryable(w, r, http.StatusTooManyRequests, "RATE_LIMITED", message, reason)
+			return
+		}
+		w.Header().Set("Retry-After", l.retryAfter)
+		api.RefuseRetryable(w, r, http.StatusServiceUnavailable, CodeServerOverloaded, "server is overloaded; retry the request", reason)
+	}
+	if reason == telemetry.ShedBodyLimit || reason == telemetry.ShedCallerBodyShare {
+		l.afterBody(w, r, p.bodies.longest, answer)
 		return
 	}
-	w.Header().Set("Retry-After", l.retryAfter)
-	api.RefuseRetryable(w, r, http.StatusServiceUnavailable, CodeServerOverloaded, "server is overloaded; retry the request", reason)
+	answer(w, r)
+}
+
+// afterBody answers when the client has sent its body, which is dropped. Many clients
+// send all of it before they read, and net/http closes a connection on which much of it
+// is left: they would get an error instead of the answer. A client that asks first, with
+// Expect: 100-continue, sends nothing, and nobody waits for more than longest.
+func (l *loadShedder) afterBody(w http.ResponseWriter, r *http.Request, longest int64, answer http.HandlerFunc) {
+	if r.Header.Get("Expect") != "" || r.ContentLength > longest {
+		answer(w, r)
+		return
+	}
+	l.bodyWait(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.CopyN(io.Discard, r.Body, longest)
+		answer(w, r)
+	})).ServeHTTP(w, r)
 }

@@ -640,8 +640,10 @@ that operators, connectors and internal callbacks need. The lane of a route
 follows its access class, so a new route gets its lane with its policy entry.
 Within the other lanes one caller leaves room for the rest. The calls it has
 running do not keep the ended ones from being settled. A body that stops
-arriving gives its slot back. Every refusal is retryable and names its lane in
-the metrics.
+arriving gives its slot back. Prompts that are too large together for the memory
+of a replica are refused, because a replica that runs out of memory ends all its
+calls. The refusal reaches a client that sends its whole prompt before it reads.
+Every refusal is retryable and names its lane in the metrics.
 
 ### `capacity.fetch` Share one fetch, and not the fate of one caller
 

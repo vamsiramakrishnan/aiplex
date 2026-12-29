@@ -712,6 +712,8 @@ CONTRACTS = {
         "internal/apiserver": (
             "TestEveryRouteRunsInItsLane", "TestCallerShareLeavesRoomForOthers",
             "TestUnfinishedBodiesOfOneCallerBlockNobodyElse", "TestRunningCallsLeaveRoomForTheirSettlements",
+            "TestOpenBodiesShareTheLimit", "TestOpenBodiesCountForGatewayCallsOnly",
+            "TestBodiesThatDoNotFitAreRefused", "TestRefusalWaitsOnlyForABodyThatComes",
         ),
         "internal/api": ("TestBodyWaitAnswers408ForAStalledBody", "TestBodyWaitAllowsSlowUploads"),
     },

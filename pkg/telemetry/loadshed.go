@@ -26,7 +26,7 @@ func newLoadShedInstruments(histogram func(name, unit, description string, bucke
 		inFlight:     upDown(MetricHTTPRequestsInFlight, "{request}", "API requests executing now under the process-wide concurrency limit (AIPLEX_MAX_IN_FLIGHT). Long-lived streams count while they run; operator probes are not counted."),
 		laneInFlight: upDown(MetricHTTPRequestsLaneInFlight, "{request}", "API requests executing now per load-shedding lane (gateway, admin, self_service)."),
 		queued:       upDown(MetricHTTPRequestsQueued, "{request}", "API requests waiting for an in-flight slot (bounded by AIPLEX_MAX_QUEUED)."),
-		shed:         counter(MetricHTTPRequestsShed, "{request}", "API requests refused by the concurrency limiter, by lane (gateway, admin, self_service) and reason (queue_full, queue_timeout, caller_share)."),
+		shed:         counter(MetricHTTPRequestsShed, "{request}", "API requests refused by the concurrency limiter, by lane (gateway, admin, self_service) and reason (queue_full, queue_timeout, caller_share, body_limit, caller_body_share)."),
 		queueWait:    histogram(MetricHTTPQueueWait, "s", "Time a request waited for an in-flight slot, for requests that had to queue, by outcome (admitted, timeout, canceled).", queueWaitBuckets),
 		rateFallback: counter(MetricHTTPRateLimitFallbacks, "{request}", "API requests one replica counted on its own because the shared caller rate limit failed, by reason (timeout, store_error)."),
 	}
@@ -65,7 +65,7 @@ func (in *Instruments) RecordHTTPShed(ctx context.Context, lane, reason string) 
 	}
 	in.loadShed.shed.Add(ctx, 1, metric.WithAttributes(
 		attribute.String(AttrLoadShedLane, boundedLabel(lane, LaneGateway, LaneAdmin, LaneSelfService)),
-		attribute.String(AttrShedReason, boundedLabel(reason, ShedQueueFull, ShedQueueTimeout, ShedCallerShare)),
+		attribute.String(AttrShedReason, boundedLabel(reason, ShedQueueFull, ShedQueueTimeout, ShedCallerShare, ShedBodyLimit, ShedCallerBodyShare)),
 	))
 }
 

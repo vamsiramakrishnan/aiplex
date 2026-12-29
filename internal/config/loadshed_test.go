@@ -2,6 +2,8 @@ package config_test
 
 import (
 	"context"
+	"math"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -32,9 +34,10 @@ func TestLoadSheddingDefaultsAndBounds(t *testing.T) {
 	}
 
 	for name, bad := range map[string][]string{
-		"AIPLEX_MAX_IN_FLIGHT": {"0", "-1", "1048577"},
-		"AIPLEX_MAX_QUEUED":    {"0", "-5", "1048577"},
-		"AIPLEX_QUEUE_TIMEOUT": {"0s", "-1s", "61s"},
+		"AIPLEX_MAX_IN_FLIGHT":            {"0", "-1", "1048577"},
+		"AIPLEX_MAX_QUEUED":               {"0", "-5", "1048577"},
+		"AIPLEX_QUEUE_TIMEOUT":            {"0s", "-1s", "61s"},
+		"AIPLEX_MAX_IN_FLIGHT_BODY_BYTES": {"-1", "1099511627777"},
 	} {
 		for _, value := range bad {
 			t.Run(name+"="+value, func(t *testing.T) {
@@ -43,6 +46,23 @@ func TestLoadSheddingDefaultsAndBounds(t *testing.T) {
 					t.Fatalf("Load accepted %s=%s (err %v)", name, value, err)
 				}
 			})
+		}
+	}
+}
+
+// A pod without the setting is still protected: the chart sets GOMEMLIMIT.
+func TestBodyLimitFollowsTheMemoryLimit(t *testing.T) {
+	memory := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(memory) })
+	for _, tc := range []struct{ memory, setting, want int64 }{
+		{math.MaxInt64, 0, 0}, // no limit
+		{math.MaxInt64, 1 << 20, 1 << 20},
+		{920 << 20, 0, 115 << 20},
+		{920 << 20, 1 << 30, 1 << 30},
+	} {
+		debug.SetMemoryLimit(tc.memory)
+		if got := (&config.Config{MaxInFlightBodyBytes: tc.setting}).EffectiveMaxInFlightBodyBytes(); got != tc.want {
+			t.Errorf("with %d and a memory limit of %d: %d, want %d", tc.setting, tc.memory, got, tc.want)
 		}
 	}
 }

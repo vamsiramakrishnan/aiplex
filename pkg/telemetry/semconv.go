@@ -329,9 +329,11 @@ const (
 	LaneSelfService = "self_service"
 
 	// Shed reasons.
-	ShedQueueFull    = "queue_full"
-	ShedQueueTimeout = "queue_timeout"
-	ShedCallerShare  = "caller_share"
+	ShedQueueFull       = "queue_full"
+	ShedQueueTimeout    = "queue_timeout"
+	ShedCallerShare     = "caller_share"
+	ShedBodyLimit       = "body_limit"
+	ShedCallerBodyShare = "caller_body_share"
 
 	// Queue wait outcomes.
 	QueueAdmitted = "admitted"
