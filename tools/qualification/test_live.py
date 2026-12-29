@@ -23,9 +23,12 @@ class Staging:
         self.groups_known, self.honour_forged, self.timeout_first = True, False, False
         self.output_tokens, self.refusal_code, self.peer = 2, "QUOTA_BUDGET_EXHAUSTED", "bob"
         self.refusal_attempts, self.refused_upstream, self.refuse_forged = "", 0, 0
+        self.listed, self.ready = {"alice": ["model"], "bob": ["model"]}, 200
 
     def __call__(self, host, port, method, path, headers, body=None, timeout=10):
         self.calls.append((method, path, dict(headers)))
+        if path == "/readyz":
+            return self.ready, {}, b"{}"
         who = TOKENS.get(headers.get("Authorization", ""))
         if who is None:
             return 401, {}, b"{}"
@@ -62,6 +65,8 @@ class Staging:
                 "usage": {"input_tokens": 3, "output_tokens": self.output_tokens},
                 "cost": {"basis": "settled", "currency": "USD", "amount": "11", "scale": 6}}
             return 200, {"x-aiplex-request-id": rid}, b"{}"
+        if url.path == "/ap/eng/v1/models":
+            return self.ok({"data": [{"id": m} for m in self.listed[who]]})
         if url.path == "/api/v1/usage/records":
             rid = parse_qs(url.query)["request_id"][0]
             mine = [r for r in self.records.values()
@@ -230,6 +235,51 @@ class LiveTests(unittest.TestCase):
         dep.whoami("alice-token")
         with self.assertRaisesRegex(live.Failure, "control_read_cap"):
             dep.whoami("alice-token")
+
+    def test_preflight_passes_with_reads_only(self):
+        result = self.phase("preflight")
+        self.assertTrue(result["ready"], result["failed"])
+        self.assertEqual((result["model_calls"], result["failed"]), (0, []))
+        self.assertEqual({c[0] for c in self.staging.calls}, {"GET"})
+        # One live acceptance run spends these budgets: preflight leaves them as they were.
+        self.assertEqual(self.staging.left, {"alice": 1, "bob": 1})
+
+    def test_preflight_reports_every_gap_with_its_fix(self):
+        self.staging.groups_known, self.staging.left["alice"] = None, 0
+        self.staging.listed["bob"] = ["other"]
+        result = self.phase("preflight")
+        self.assertFalse(result["ready"])
+        self.assertEqual(sorted(result["failed"]), ["caller_budget", "caller_membership",
+                                                    "peer_membership", "peer_model_listed"])
+        fixes = {c["check"]: c["fix"] for c in result["checks"] if not c["ok"]}
+        self.assertIn("user-scopes set bob@example.com --scopes llm:model:model,", fixes["peer_model_listed"])
+        self.assertIn("next window", fixes["caller_budget"])
+        self.staging.left["alice"], self.staging.groups_known = 2, True
+        fix = {c["check"]: c for c in self.phase("preflight")["checks"]}["caller_budget"]["fix"]
+        self.assertIn("--user alice@example.com --user bob@example.com", fix)
+        for secret in ("alice-token", "bob-token"):
+            self.assertNotIn(secret, json.dumps(result))
+        self.assertNotIn("POST", {c[0] for c in self.staging.calls})
+
+    def test_preflight_names_missing_settings_and_an_unreachable_origin(self):
+        with patch.dict(os.environ, {"AIPLEX_URL": "http://staging.example.test"}):
+            self.assertEqual(self.phase("preflight")["failed"], ["settings"])
+        def unreachable(*_):
+            raise ConnectionRefusedError
+        with patch.dict(os.environ, {"AIPLEX_PEER_TOKEN": "", "AIPLEX_LIVE_MODEL": ""}):
+            result = live.run(args(phase="preflight"), unreachable)
+        self.assertEqual(result["failed"], ["model_setting", "peer_token", "reachable"])
+        self.staging.ready = 503
+        self.assertIn("ready", self.phase("preflight")["failed"])
+
+    def test_preflight_prints_the_report_before_failing(self):
+        self.staging.listed["alice"] = []
+        run = live.run
+        with patch("sys.argv", ["enterprise", "--live", "--phase", "preflight"]), \
+                patch("live.run", lambda a: run(a, self.staging)), patch("builtins.print") as printed, \
+                self.assertRaisesRegex(SystemExit, "Live preflight failed: caller_model_listed"):
+            enterprise.main()
+        self.assertIn('"fix"', printed.call_args[0][0])
 
     def test_phase_options_need_live_and_plan_lists_phases(self):
         with patch("sys.argv", ["enterprise", "--phase", "identity"]), patch("sys.stderr"), \

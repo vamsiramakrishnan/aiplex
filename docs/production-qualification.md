@@ -196,6 +196,7 @@ q=tools/qualify_enterprise_agy.sh
 
 | Phase | Command | What must hold | Traffic |
 | --- | --- | --- | --- |
+| Preflight | `bash $q --live --phase preflight` | Every prerequisite above at once: settings, both token files, readiness, two distinct signed-in callers in one tenant with verified membership, the model listed for both, and exactly one request left for each. Each failed check names the command that fixes it, with the callers' principal IDs filled in. | 7 GETs, no model calls |
 | Read | `bash $q --live` | Readiness, the caller's budget response and at least one named model. | 3 GETs |
 | Identity | `bash $q --live --phase identity` | Two distinct principals in one tenant, both with verified membership. Four forged identity headers change neither answer. A refusal with 400, 401 or 403 also passes. | 6 GETs |
 | Priced | `bash $q --live --phase priced --evidence run.json --approve-model-calls 3` | Before any call, each caller has exactly one request left and no spent budget. The caller and the peer each get one settled call. Its record names them, the access point and the model version, with input and output token counts and a settled cost. The caller's second call gets `429 QUOTA_BUDGET_EXHAUSTED` and its record shows no attempt. | 3 model calls, at most 2 reach the provider, at most 40 reads |
@@ -224,7 +225,12 @@ other answer over TLS with a trusted certificate is an open path. The result
 keeps `process_identity: unverified`: the ledger cannot name the program that
 sent the request.
 
-A failure prints `Live <phase> failed: <reason>`, for example
+Preflight does not stop at its first gap: it prints every check, then
+`Live preflight failed:` and the names of the failed checks. Its fixes are
+commands for the operator, such as `aiplex budgets create` or
+`aiplex agents user-scopes set`; it changes nothing itself.
+
+Any other failure prints `Live <phase> failed: <reason>`, for example
 `budget_not_one_request`, `forged_claim_changed_identity`, `refusal_dispatched`
 or `direct_path_open aiplatform.googleapis.com/ipv4`.
 
@@ -235,7 +241,9 @@ dispatched refusal, open paths and a one-unit billing difference. On 29 December
 against `aiplex dev --quota-tariff --persist` behind a loopback TLS proxy. Recheck
 ran without a restart, because `aiplex dev` starts a new issuer each time and
 the callers' principal IDs change. Coverage reported open direct IPv4 paths from
-that unmanaged container, as it should. No phase has run against a staging
+that unmanaged container, as it should. Preflight, against `aiplex dev
+--quota-tariff`, first reported the missing model grants and budget for both
+callers; after the three commands it printed, with the surface name filled in, it passed. No phase has run against a staging
 deployment with a live identity provider, a live provider or a real invoice.
 
 ## Review a change

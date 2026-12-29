@@ -223,7 +223,12 @@ def main():
                 "live": ["three read-only probes", *live.PHASES]}
     if args.live and args.phase:
         try:
-            return live.run(args)
+            result = live.run(args)
+            if result.get("ready") is False:
+                # Every gap at once, each with its fix, before the reason line.
+                print(json.dumps(result, indent=2, sort_keys=True))
+                sys.exit(f"Live {args.phase} failed: " + ",".join(result["failed"]))
+            return result
         except live.Failure as failure:
             sys.exit(f"Live {args.phase} failed: {failure}")
         except Exception:

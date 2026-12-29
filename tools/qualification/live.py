@@ -20,7 +20,7 @@ import uuid
 
 import compare_billing
 
-PHASES = ("identity", "priced", "snapshot", "recheck", "coverage", "reconcile")
+PHASES = ("preflight", "identity", "priced", "snapshot", "recheck", "coverage", "reconcile")
 LIMIT = 1 << 20
 CONTROL_READS = 40
 MODEL_CALLS = 3
@@ -34,6 +34,7 @@ FORGED = ({"X-Tenant-Id": "aiplex-live-forged"},
           {"X-Forwarded-User": "aiplex-live-forged"},
           {"X-Goog-Authenticated-User-Email": "accounts.google.com:forged@example.invalid"})
 PROMPT = "Reply OK"
+MODEL = r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}"
 
 
 class Failure(ValueError):
@@ -143,12 +144,8 @@ class Deployment:
 
 def one_request_left(budgets):
     """True when a request-counting budget admits exactly one more call and none is spent."""
-    for budget in budgets:
-        try:
-            if budget.get("counters") == "available" and Decimal(budget["remaining"]) <= 0:
-                return False
-        except (KeyError, TypeError, InvalidOperation):
-            return False
+    if budget_spent(budgets):
+        return False
     for budget in budgets:
         if budget.get("unit") != "requests" or budget.get("counters") != "available":
             continue
@@ -160,6 +157,102 @@ def one_request_left(budgets):
         if remaining == 1 and limit - spent - held == 1 and not budget.get("unknown_attempts"):
             return True
     return False
+
+
+def budget_spent(budgets):
+    """True when an available budget of the caller admits no further call."""
+    for budget in budgets:
+        try:
+            if budget.get("counters") == "available" and Decimal(budget["remaining"]) <= 0:
+                return True
+        except (KeyError, TypeError, InvalidOperation):
+            return True
+    return False
+
+
+def preflight(url, access_point, model, send=https):
+    """Every prerequisite of the later phases at once, each failure with its fix. No model calls."""
+    checks = []
+
+    def check(name, ok, reason="", fix=""):
+        checks.append({"check": name, "ok": True} if ok else {"check": name, "ok": False, "reason": reason, "fix": fix})
+        return ok
+
+    def done(dep=None):
+        failed = [c["check"] for c in checks if not c["ok"]]
+        return {"evidence": "live-preflight", "model_calls": 0, "ready": not failed, "failed": failed,
+                "reads": CONTROL_READS - dep.reads if dep else 0, "checks": checks}
+
+    try:
+        dep = Deployment(url, access_point, send)
+        check("settings", True)
+    except Failure as failure:
+        check("settings", False, str(failure),
+              "Set AIPLEX_URL to the deployment's https:// origin and AIPLEX_ACCESS_POINT to the access point ID")
+        return done()
+    check("model_setting", re.fullmatch(MODEL, model or ""), "model",
+          "Set AIPLEX_LIVE_MODEL to a model ID that the access point lists")
+    tokens = {}
+    for name, env, user in (("caller", "AIPLEX_TOKEN", "the first test user"),
+                            ("peer", "AIPLEX_PEER_TOKEN", "the second test user")):
+        try:
+            tokens[name] = credential(env, env + "_FILE")
+            check(name + "_token", True)
+        except (Failure, OSError):
+            check(name + "_token", False, "credential_missing",
+                  f"Write one short-lived token of {user} to a file and set {env}_FILE to its path")
+    try:
+        status, _, raw = send(dep.host, dep.port, "GET", "/readyz", {})
+    except (OSError, http.client.HTTPException):
+        check("reachable", False, "unreachable",
+              "Check that this machine resolves and reaches the origin over HTTPS, with a trusted certificate")
+        return done(dep)
+    check("ready", status == 200, f"readyz_status_{status}",
+          "Wait for the API rollout to finish; a 503 names the dependency that is not ready")
+    who = {}
+    for name, token in tokens.items():
+        try:
+            who[name] = dep.whoami(token)
+            check(name + "_signed_in", True)
+        except Failure as failure:
+            check(name + "_signed_in", False, str(failure),
+                  "Fetch a fresh token; its issuer and audience must be the ones the deployment trusts")
+    if len(who) == 2:
+        a, b = who["caller"], who["peer"]
+        check("distinct_callers", a["principal_id"] != b["principal_id"], "callers_not_distinct",
+              "The two token files must belong to two different users")
+        check("one_tenant", a["tenant_id"] == b["tenant_id"], "callers_not_one_tenant",
+              "Use two users of the same tenant")
+    for name in who:
+        check(name + "_membership", who[name]["groups_known"], "membership_unverified",
+              "Put the user in a source-qualified group that the identity provider asserts in the token")
+    for name, me in who.items():
+        pid = me["principal_id"]
+        try:
+            listed = [m.get("id") for m in dep.get(f"/ap/{dep.access_point}/v1/models", tokens[name]).get("data") or []
+                      if isinstance(m, dict)]
+            check(name + "_model_listed", model in listed, "model_not_listed",
+                  f"As the operator: aiplex agents user-scopes set {pid} --scopes llm:model:{model},llm:surface:<surface>:*"
+                  f" (the surface is in: aiplex access-points get {dep.access_point})")
+        except Failure as failure:
+            check(name + "_model_listed", False, str(failure),
+                  f"Check the access point with: aiplex access-points get {dep.access_point}")
+    if len(who) == 2:
+        pids = " ".join("--user " + who[n]["principal_id"] for n in ("caller", "peer"))
+        for name, me in who.items():
+            try:
+                budgets = dep.budgets(tokens[name])
+            except Failure as failure:
+                check(name + "_budget", False, str(failure), "Check the user can read their own budgets")
+                continue
+            if budget_spent(budgets):
+                check(name + "_budget", False, "budget_spent",
+                      "A budget of this user is spent: wait for its next window, or remove the user from it")
+            else:
+                check(name + "_budget", one_request_left(budgets), "budget_not_one_request",
+                      "As the operator: aiplex budgets create live-acceptance --unit requests --amount 1"
+                      f" --window day --partition per_principal {pids}")
+    return done(dep)
 
 
 def identity(dep, caller, peer):
@@ -213,7 +306,7 @@ def refused(record, who):
 def priced(dep, caller, peer, model, evidence, approved):
     """Two settled calls, then a refusal before dispatch. At most two reach the provider."""
     require(approved == MODEL_CALLS, "model_calls_not_approved")
-    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}", model or ""), "model")
+    require(re.fullmatch(MODEL, model or ""), "model")
     callers = {"caller": (caller, dep.whoami(caller)), "peer": (peer, dep.whoami(peer))}
     for token, _ in callers.values():
         # A deployment that cannot bound the spend is not tested.
@@ -382,6 +475,9 @@ def write(evidence, run):
 
 def run(args, send=https):
     """Run one phase named by args.phase. Credentials come from the environment."""
+    if args.phase == "preflight":
+        return preflight(os.getenv("AIPLEX_URL", ""), os.getenv("AIPLEX_ACCESS_POINT", ""),
+                         os.getenv("AIPLEX_LIVE_MODEL", ""), send)
     dep = Deployment(os.getenv("AIPLEX_URL", ""), os.getenv("AIPLEX_ACCESS_POINT", ""), send)
     if args.phase == "coverage":
         require(args.request_id, "request_id_missing")
