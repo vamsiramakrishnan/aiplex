@@ -168,6 +168,11 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	h.integrationsH.Posture = func(context.Context) models.PlatformPosture { return platformPosture() }
 	h.integrationsH.Probes = subsystemProbes
 	h.iamH.PlatformPosture = platformPosture
+	h.connectedH.Setup = &api.SetupEnvironment{
+		Identity:     func() api.SetupIdentity { return api.SetupIdentityFrom(infra.wifValidator) },
+		RoleBindings: st.store.ListRoleBindings,
+	}
+	logSetupChecks(ctx, h.connectedH, h.homeTenant)
 
 	auditLog := api.NewAuditWriter(st.audit)
 	s.finish = append(s.finish, auditLog.Close)

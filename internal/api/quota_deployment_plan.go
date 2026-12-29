@@ -288,11 +288,6 @@ func (h *ConnectedHandler) QuotaDeploymentPlan(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	clock := time.Now
-	if h.Quota != nil && h.Quota.clock != nil {
-		clock = h.Quota.clock
-	}
-	now := clock().UTC().Truncate(time.Second)
 	concurrency := int64(quotaPlanConcurrency)
 	if raw := r.URL.Query().Get("concurrency"); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)
@@ -302,6 +297,36 @@ func (h *ConnectedHandler) QuotaDeploymentPlan(w http.ResponseWriter, r *http.Re
 		}
 		concurrency = n
 	}
+	plan, engine, err := h.planQuotaDeployment(r.Context(), tenant, concurrency)
+	var refused *quotaPlanRefusal
+	if errors.As(err, &refused) {
+		Error(w, r, refused.status, refused.code, refused.message)
+		return
+	} else if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "quota policy is unavailable")
+		return
+	}
+	plan.Validation = h.validateQuotaDeployment(r.Context(), plan, engine, plan.ExpectedDigest)
+	JSON(w, http.StatusOK, plan)
+}
+
+// quotaPlanRefusal is why a deployment plan could not be rendered, as the
+// plan endpoint answers it.
+type quotaPlanRefusal struct {
+	status        int
+	code, message string
+}
+
+func (e *quotaPlanRefusal) Error() string { return e.message }
+
+// planQuotaDeployment renders the tenant's deployment plan, without
+// validating it. The setup checks use it to find operations without a binding.
+func (h *ConnectedHandler) planQuotaDeployment(ctx context.Context, tenant string, concurrency int64) (QuotaDeploymentPlan, *quotaplex.Engine, error) {
+	clock := time.Now
+	if h.Quota != nil && h.Quota.clock != nil {
+		clock = h.Quota.clock
+	}
+	now := clock().UTC().Truncate(time.Second)
 	var base *quotaplex.Policy
 	var engine *quotaplex.Engine
 	var current []QuotaBinding
@@ -314,10 +339,9 @@ func (h *ConnectedHandler) QuotaDeploymentPlan(w http.ResponseWriter, r *http.Re
 		}
 	}
 	if engine != nil {
-		inspection, err := engine.InspectPolicy(r.Context(), tenant)
+		inspection, err := engine.InspectPolicy(ctx, tenant)
 		if err != nil && !errors.Is(err, quotaplex.ErrNotFound) {
-			Error(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "quota policy is unavailable")
-			return
+			return QuotaDeploymentPlan{}, nil, &quotaPlanRefusal{http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "quota policy is unavailable"}
 		}
 		policy := inspection.Policy
 		if inspection.Active.Revision > policy.Revision {
@@ -325,20 +349,17 @@ func (h *ConnectedHandler) QuotaDeploymentPlan(w http.ResponseWriter, r *http.Re
 		}
 		base, expected = &policy, inspection.Active.Digest
 	}
-	saved, warnings, err := h.savedQuotaResources(r.Context(), tenant)
+	saved, warnings, err := h.savedQuotaResources(ctx, tenant)
 	if err != nil {
-		Error(w, r, http.StatusServiceUnavailable, "RESOURCES_UNAVAILABLE", "saved resources are unavailable")
-		return
+		return QuotaDeploymentPlan{}, nil, &quotaPlanRefusal{http.StatusServiceUnavailable, "RESOURCES_UNAVAILABLE", "saved resources are unavailable"}
 	}
 	plan, err := renderQuotaDeployment(tenant, base, current, saved, concurrency, now)
 	if err != nil {
-		Error(w, r, http.StatusConflict, "QUOTA_PLAN_CONFLICT", err.Error())
-		return
+		return QuotaDeploymentPlan{}, nil, &quotaPlanRefusal{http.StatusConflict, "QUOTA_PLAN_CONFLICT", err.Error()}
 	}
 	plan.ExpectedDigest, plan.MaxMembershipAge = expected, age
 	plan.Warnings = append(warnings, plan.Warnings...)
-	plan.Validation = h.validateQuotaDeployment(r.Context(), plan, engine, expected)
-	JSON(w, http.StatusOK, plan)
+	return plan, engine, nil
 }
 
 // validateQuotaDeployment runs the checks a replica runs at boot on the

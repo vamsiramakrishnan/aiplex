@@ -498,6 +498,7 @@ var intendedRoutePolicy = map[string]string{
 	"GET /api/v1/iam/role-bindings/{id}":    "admin/g",
 	"PUT /api/v1/iam/role-bindings/{id}":    "admin/g",
 	"DELETE /api/v1/iam/role-bindings/{id}": "admin/g",
+	"GET /api/v1/setup/checks":              "admin/g",
 	"POST /api/v1/iam/validate-principal":   "admin/g",
 
 	// Agents registry and identity federation (tenant-scoped).

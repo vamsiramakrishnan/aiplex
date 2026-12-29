@@ -317,6 +317,8 @@ var routeRules = func() []api.RouteRule {
 		globalRule(nil, "/api/v1/iam/role-bindings", api.RouteAdmin),
 		globalRule(nil, "/api/v1/iam/role-bindings/{id}", api.RouteAdmin),
 		globalRule(post, "/api/v1/iam/validate-principal", api.RouteAdmin),
+		// Setup checks list deployment-wide role bindings and identity sources.
+		globalRule(get, "/api/v1/setup/checks", api.RouteAdmin),
 		{Pattern: "/api/v1/dashboard/", Prefix: true, Access: api.RouteAdmin},
 		{Pattern: "/api/v1/llm/usage", Prefix: true, Access: api.RouteAdmin},
 		{Pattern: "/api/v1/identity/user-providers/{id}", Methods: []string{http.MethodPut, http.MethodDelete}, Access: api.RouteAdmin},

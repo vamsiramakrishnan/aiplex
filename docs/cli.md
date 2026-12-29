@@ -54,6 +54,7 @@ sign in to that context. To try the built-in mocks, run `aiplex dev --detach` fo
 | `aiplex --context prod config check -o json` | Reports the effective context, whether its settings are managed, the API URL, the sources of these settings and the token, any recorded expiry, problems and the next step. Also supports `-o yaml`. |
 | `aiplex doctor --client` | Checks CLI settings, calls `/healthz` without credentials and asks `/api/v1/iam/whoami` to verify access. Skips cloud tools, cluster checks and operator diagnostics. |
 | `aiplex doctor` | Adds platform checks for operators. |
+| `aiplex doctor --setup` | Asks the API for setup mistakes that fail silently, each with the command that fixes it. Needs the admin role. See [Setup checks](#setup-checks). |
 
 `config check` works offline. It never creates a profile, attempts a refresh or prints a token.
 It exits 2 with `ok: false` for missing or invalid targets, unreadable settings or selected credentials,
@@ -183,6 +184,42 @@ Only the API Server check says "Authenticated", after `GET /api/v1/iam/whoami` a
 resolves the API URL without refreshing the stored token, so a refresh happens once, just before that check.
 The configuration check does not read the expiry inside a token from `--token` or `AIPLEX_TOKEN`, and neither
 check prints any part of a token.
+
+## Setup checks
+
+Some setup mistakes produce no error until a call is refused, or never: a role binding that
+matches nobody grants nothing, and a budget QuotaPlex cannot enforce stops nothing.
+`GET /api/v1/setup/checks` looks for them in the saved configuration of the caller's tenant
+(the tenant of the verified identity) and the deployment's identity configuration.
+It is admin only and deployment-wide: it lists role bindings and identity sources, so other
+tenants are refused. `aiplex doctor --setup` prints the findings with their fixes;
+`-o json` prints the API's response. The command exits 1 when any finding is an error.
+
+The API also runs the checks once at boot for the home tenant and logs each finding as a
+structured warning (fields `code`, `severity`, `subject`, `fix`), then a summary line. Boot
+waits at most 10 seconds for them. In a deployment without a home tenant they are not run at
+boot. Findings name ids, issuers, pool ids and counts; they never contain a secret value.
+
+| Code | Severity | What is wrong | Fix |
+| --- | --- | --- | --- |
+| `ROLE_BINDING_UNPINNED` | error | A role binding lacks `provider` or `pool_id` while several identity sources or identity federation are configured. Such a binding matches nobody. | `aiplex iam role-bindings get <id> -o yaml > binding.yaml`, set `provider` and `pool_id` to one of the configured sources (listed in the fix), then `aiplex iam role-bindings apply -f binding.yaml` |
+| `ROLE_BINDING_UNKNOWN_SOURCE` | warning | A pinned role binding names an issuer and pool that no static identity source has, and federation is off. It matches nobody. | The same commands |
+| `QUOTA_BINDINGS_MISSING` | error | QuotaPlex is on, but operations of saved model surfaces, tool connections or agent connections have no quota binding. Their calls are refused with 503 `QUOTA_COVERAGE_UNAVAILABLE`. The count comes from the plan `aiplex quota deployment-file` writes. | `aiplex quota deployment-file --from <current quota file> --out quota.json`, mount it as `AIPLEX_QUOTA_FILE` on every replica and restart them |
+| `QUOTAPLEX_OFF_WITH_BUDGETS` | error | Budgets are saved but the `quotaplex` module is off. No budget is enforced and budget changes are refused. | Write the quota file as above, add `quotaplex` to `AIPLEX_MODULES`, restart every replica |
+| `QUOTAPLEX_OFF_WITH_QOS` | error | An access point sets `qos` but the `quotaplex` module is off. Every call through it is refused with 503 `QUOTA_UNAVAILABLE`. | As above, or remove `qos` from the access point |
+| `QUOTAPLEX_TENANT_MISSING` | error | QuotaPlex is on but the quota file has no policy for this tenant, which has budgets or access points with `qos`. | Write the quota file as above and restart every replica |
+| `BUDGET_NO_MEMBERS` | warning | A budget names no group, principal, agent, client registration, access point or project, and no budget has it as parent. It matches no call. | `aiplex budgets get <id> -o yaml > budget.yaml`, add members, `aiplex budgets update <id> -f budget.yaml` |
+| `BUDGET_UNMATCHABLE` | warning | A budget names an access point that does not exist, or a group whose source no configured identity source produces. | The same commands; the fix lists the group sources of the configured identity sources |
+| `BUDGET_GROUPS_UNVERIFIED` | info | Identity federation or a directory membership resolver can supply group sources at runtime, so budget groups cannot be checked. Nothing is guessed. | None |
+| `MODEL_UNPRICED` | warning | An access point model has no saved model price for a standard request now. Its cost is recorded as unknown, and a cost budget that applies refuses its calls unless `on_unknown_cost` is `allow_and_flag`. | `aiplex usage prices catalog import --all-for-access-point <ap>`, or `aiplex usage prices set <model> --provider <provider> --input-per-mtok <price> --output-per-mtok <price>` |
+| `IDENTITY_SOURCE_MISSING` | error or warning | Outside development mode: no identity source at all (error), or no source identifies people (`is_workforce`) and federation is off, so access points that admit only users admit nobody (warning). | Set `JWT_ISSUER` or `AIPLEX_IDENTITY_PROVIDERS_FILE`; for people, `IDENTITY_WORKFORCE=true` or `is_workforce: true` on a source |
+| `SETUP_CHECK_UNAVAILABLE` | error | A check could not read what it needs, so its result is unknown. It is never reported as passing. | Check the store with `aiplex health`, then run `aiplex doctor --setup` again |
+
+Limits: the checks read saved configuration only. They do not call providers, verify that a
+price is correct, or prove that a group exists in the identity provider. `MODEL_UNPRICED`
+looks at standard-tier, non-batch prices only. A missing surface or an access point that does
+not decode is left to access point validation. Development mode (`aiplex dev`) skips
+`IDENTITY_SOURCE_MISSING`, because running without identity sources there is by design.
 
 ## Output formats
 

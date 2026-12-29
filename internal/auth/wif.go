@@ -905,3 +905,10 @@ func mergeScopes(existing, additional []string) []string {
 func (v *WIFValidator) RoleBindingPinsRequired() bool {
 	return v != nil && (len(v.sources) > 1 || v.federation != nil)
 }
+
+// FederationEnabled reports whether agent or user identity federation is
+// attached, so identity domains beyond the static sources can be added at
+// runtime. Evaluate at call time: federation is attached after construction.
+func (v *WIFValidator) FederationEnabled() bool {
+	return v != nil && v.federation != nil
+}

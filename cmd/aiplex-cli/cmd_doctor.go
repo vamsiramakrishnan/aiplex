@@ -23,7 +23,7 @@ import (
 )
 
 func doctorCmd() *cobra.Command {
-	var clientOnly, voice bool
+	var clientOnly, voice, setup bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Diagnose common issues and suggest fixes",
@@ -43,7 +43,13 @@ without cloud tooling or operator access. Use config check to work offline.
 Use --voice to inspect Antigravity Hub gateway settings offline. This checks
 the administrator file, this process's environment and the user file. No
 microphone, sign-in or network access is needed. A successful command means
-the report was produced. Only a native pilot can verify voice access.`,
+the report was produced. Only a native pilot can verify voice access.
+
+Use --setup (admin role) to ask the API for setup mistakes that otherwise
+fail silently: role bindings that match nobody, operations without a quota
+binding, budgets QuotaPlex cannot enforce or that match no call, models
+without a price, and missing identity sources. Each finding names the command
+that fixes it. The command exits non-zero when any finding is an error.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if voice {
@@ -55,12 +61,16 @@ the report was produced. Only a native pilot can verify voice access.`,
 					report.Mode, report.Source, report.EnterprisePinned, report.NativeVoice, report.Next)
 				return err
 			}
+			if setup {
+				return executeDoctorSetup(cmd)
+			}
 			return executeDoctor(cmd, clientOnly)
 		},
 	}
 	cmd.Flags().BoolVar(&clientOnly, "client", false, "Check only CLI settings, API health and identity")
 	cmd.Flags().BoolVar(&voice, "voice", false, "Inspect Antigravity Hub settings for native voice conflicts offline")
-	cmd.MarkFlagsMutuallyExclusive("client", "voice")
+	cmd.Flags().BoolVar(&setup, "setup", false, "Ask the API for setup mistakes and the commands that fix them (admin role)")
+	cmd.MarkFlagsMutuallyExclusive("client", "voice", "setup")
 	return cmd
 }
 

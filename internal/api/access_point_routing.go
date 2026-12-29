@@ -619,6 +619,18 @@ func (x *routeExchange) prices(ctx context.Context) []routing.Price {
 	return out
 }
 
+// routingPriceProvider is the provider a price must name (or leave empty) to
+// apply to the surface's models.
+func routingPriceProvider(surface modelapi.Surface) string {
+	switch {
+	case surface.IsBusinessAICode():
+		return modelapi.ProviderBusinessAICode
+	case surface.Provider != nil:
+		return surface.Provider.ID
+	}
+	return surface.Publisher
+}
+
 // routingPrice uses the same comparison basis for the router and simulator.
 // All candidates of one decision use the same instant for effective prices.
 func routingPrice(prices []usageledger.Price, policy routing.Effective, surface modelapi.Surface, b routing.Backend, now time.Time) routing.Price {
@@ -626,12 +638,7 @@ func routingPrice(prices []usageledger.Price, policy routing.Effective, surface 
 	if err != nil {
 		return routing.Price{}
 	}
-	provider := surface.Publisher
-	if surface.IsBusinessAICode() {
-		provider = modelapi.ProviderBusinessAICode
-	} else if surface.Provider != nil {
-		provider = surface.Provider.ID
-	}
+	provider := routingPriceProvider(surface)
 	in, out := int64(policy.InputWeight)*1_000_000, int64(policy.OutputWeight)*1_000_000
 	cost := usageledger.Estimate(prices, usageledger.Record{
 		Plane: usageledger.PlaneLLM, Provider: provider, ModelID: modelID, ResourceID: b.SurfaceRef,

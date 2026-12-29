@@ -63,7 +63,9 @@ type ConnectedHandler struct {
 	ToolSessions     *toolauth.Runtime
 	Quota            *QuotaHost
 	QuotaDiagnostics func(context.Context, string) ([]OperatorWarning, error)
-	ResolveAccess    func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error)
+	// Setup supplies the deployment-wide facts of GET /api/v1/setup/checks.
+	Setup         *SetupEnvironment
+	ResolveAccess func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error)
 	// authorizationClock is independent of the quota accounting clock. Nil
 	// uses wall time; an internal frozen-clock fixture may set it before use.
 	authorizationClock   func() time.Time
