@@ -3,6 +3,7 @@ package toolexec
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -48,7 +49,10 @@ func isTaskHandle(media string, body []byte, id json.RawMessage) bool {
 func (g *Gateway) refuseTaskHandle(w http.ResponseWriter, r *http.Request, run *execution.Run, statusCode int) {
 	g.observeResult(r.Context(), execution.Result{StatusCode: statusCode, ResponseComplete: true, Err: errors.New("upstream started a task")})
 	// A quota lease returns an error once it has recorded the attempt as
-	// unknown. That is the intended outcome and does not change the answer.
-	_ = run.Finish(execution.Result{StatusCode: statusCode, Err: errors.New("the upstream started a task; final usage is unknown")})
+	// unknown. That is the intended outcome and does not change the answer,
+	// so it is logged at debug level only.
+	if err := run.Finish(execution.Result{StatusCode: statusCode, Err: errors.New("the upstream started a task; final usage is unknown")}); err != nil {
+		slog.Debug("tool task handle attempt left unknown", "error", err)
+	}
 	writeToolDispatchOutcomeError(w, http.StatusBadGateway, "UPSTREAM_TASK_UNSUPPORTED", "the tool server started a task, which this gateway cannot follow", "responded")
 }
