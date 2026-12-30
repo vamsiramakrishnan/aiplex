@@ -120,8 +120,22 @@ closes both sockets with a policy-violation close. A clean close whose last
 message was a snapshot settles the open window; an interruption, or model
 output/input after the last snapshot, retains the open window as unknown, with
 the usage of that snapshot as observed.
-Resumed sessions are refused in token mode. Omitted Live counters are 0
-(proto3 scalar omission). **Worst-case exposure beyond admitted holds: one
+Resumed sessions are refused in token mode. Live counters are read per
+message, with these rules:
+
+- A counter the session never reported is 0 (proto3 scalar omission).
+- A counter omitted after it was reported keeps its last value. That value may
+  be lower than the true value, and it is not marked as a bound.
+- A `usageMetadata` without any known counter (for example `{}` or `null`) is
+  not a snapshot. It is treated as unknown: if a snapshot came before it, the
+  open window is kept as unknown with that snapshot's usage as observed. A
+  counter whose value is `null` is read as omitted.
+- A session that reports no usage keeps its whole window as unknown.
+
+Developer API Live (`gemini.live.connect`) has no token profile. Its usage
+messages are not documented as session-cumulative. These rules are tested
+against local mock upstreams only. They are not validated against the live
+Vertex service. **Worst-case exposure beyond admitted holds: one
 allowance per mapped meter** — a snapshot jump larger than half a window
 settles as a recorded overrun (debt that blocks further admissions, never
 dropped), and after a denied renewal the usage generated between that snapshot

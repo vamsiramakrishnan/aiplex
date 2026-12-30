@@ -356,6 +356,43 @@ func TestManagedLiveAllowanceRenewsSettlesAndClosesOnDenial(t *testing.T) {
 	}
 }
 
+// A Live session whose upstream never reports a counter keeps its window
+// unknown: the hold stays, nothing is charged, and no total is recorded.
+func TestManagedLiveWithoutUsageKeepsTheHold(t *testing.T) {
+	setup := `{"setup":{"model":"projects/project/locations/us-central1/publishers/google/models/model-v1"}}`
+	f, path := sessionQuotaFixture(t, quotaProfileLiveAllowance, "live.connect", "google", map[string]int64{"total_tokens": 1}, 4096, true, 1024, func(conn *websocket.Conn) {
+		_, _, _ = conn.ReadMessage() // setup
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"setupComplete":{}}`))
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"serverContent":{"turnComplete":true}}`))
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"usageMetadata":{}}`))
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, _ = conn.ReadMessage()
+	})
+	conn, done := f.dialSession(t, path)
+	defer conn.Close()
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(setup))
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			break
+		}
+	}
+	conn.Close()
+	<-done
+	held, consumed := sessionBudgets(t, f)
+	if held != 1024 || consumed != 0 {
+		t.Fatal("window without usage not held as unknown", held, consumed)
+	}
+	attempts := f.sessionAttempts(t)
+	if len(attempts) != 1 || attempts[0].Decision.State != "unknown" {
+		t.Fatalf("attempts: %+v", attempts)
+	}
+	if _, ok := attempts[0].ObservedUsage["total_tokens"]; ok {
+		t.Fatalf("total recorded without usage: %+v", attempts[0].ObservedUsage)
+	}
+}
+
 func asCloseError(err error, target **websocket.CloseError) bool {
 	value, ok := err.(*websocket.CloseError)
 	if ok {

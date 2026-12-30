@@ -53,6 +53,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -559,8 +560,9 @@ func realtimeTokenCounters(raw json.RawMessage) (map[string]int64, error) {
 
 // ---- Gemini Live renewable allowance ----
 
-// liveCounterNames are the Live usage counters a window may settle. A plain
-// proto3 int32 field omitted from a snapshot is 0 (see normalizeGeminiFinal).
+// liveCounterNames are the Live usage counters a window may settle. A counter
+// never reported in the session is 0 (proto3 omits a zero int32, see
+// normalizeGeminiFinal); one omitted after it was reported keeps its last value.
 var liveCounterNames = []string{"input_tokens", "cached_tokens", "output_tokens", "thought_tokens", "tool_use_tokens", "total_tokens"}
 
 type liveWindowGate struct {
@@ -638,9 +640,16 @@ func (a *liveWindowGate) server(_ context.Context, payload []byte) ([]byte, erro
 		a.broken = true
 		return liveGoAway(), fmt.Errorf("%w: unusable Live usage snapshot", errSessionPolicy)
 	}
-	snapshot := map[string]int64{}
+	// A usage message without a known counter says nothing; unknown is not zero.
+	if !slices.ContainsFunc(liveCounterNames, func(name string) bool { _, ok := counters[name]; return ok }) {
+		if a.last != nil {
+			a.stale = true
+		}
+		return nil, nil
+	}
+	known, snapshot := a.cumulative.Snapshot(), map[string]int64{}
 	for _, name := range liveCounterNames {
-		snapshot[name] = counters[name]
+		snapshot[name] = known[name]
 	}
 	a.last, a.stale = snapshot, false
 	if a.used()*2 < a.allowance {

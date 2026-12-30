@@ -713,3 +713,110 @@ func TestWebSocketClientFrameCaseVariantSmugglingRejected(t *testing.T) {
 		t.Fatalf("smuggled client frames triggered %d admissions", admitted)
 	}
 }
+
+// liveWindows plays answer on a token-metered Live session, closes it cleanly from
+// the caller and returns the windows that were admitted.
+func liveWindows(t *testing.T, answer ...string) []*collectingLease {
+	t.Helper()
+	answer = append([]string{`{"setupComplete":{}}`}, answer...)
+	received := make(chan struct{})
+	caller, leases := meteredSession(t, callLive, func(conn *websocket.Conn) {
+		receive(t, conn, 1)
+		sendAll(t, conn, answer...)
+		<-received
+		_ = drain(conn)
+	}, nil)
+	sendAll(t, caller, callLive.body)
+	receive(t, caller, len(answer))
+	close(received)
+	_ = caller.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+	_ = drain(caller)
+	return leases()
+}
+
+// A usage message without a known counter says nothing. Unknown is not zero, so it
+// must not settle a window at 0.
+func TestLiveUsageWithoutCountersSettlesNothing(t *testing.T) {
+	const hundred = `{"usageMetadata":{"totalTokenCount":100}}`
+	for _, test := range []struct {
+		name         string
+		usage        []string
+		settled      bool
+		observations int
+		total        int64 // total_tokens of the only observation
+	}{
+		{"empty", []string{`{"usageMetadata":{}}`}, false, 0, 0},
+		{"null", []string{`{"usageMetadata":null}`}, false, 0, 0},
+		{"unrecognised member", []string{`{"usageMetadata":{"somethingElse":1}}`}, false, 0, 0},
+		{"empty after a snapshot", []string{hundred, `{"usageMetadata":{}}`}, false, 1, 100},
+		{"null counter", []string{`{"usageMetadata":{"totalTokenCount":null}}`}, false, 0, 0},
+		{"control", []string{hundred}, true, 1, 100},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			admitted := liveWindows(t, test.usage...)
+			if len(admitted) != 1 {
+				t.Fatalf("admitted %d windows", len(admitted))
+			}
+			lease := admitted[0]
+			settled := lease.isSettled()
+			lease.mu.Lock()
+			defer lease.mu.Unlock()
+			if settled != test.settled || len(lease.observations) != test.observations {
+				t.Fatalf("settled %t, observations %+v", settled, lease.observations)
+			}
+			for _, value := range lease.observations {
+				if value.Terminal != test.settled || value.Counters["total_tokens"] != test.total {
+					t.Errorf("terminal %t, counters %v", value.Terminal, value.Counters)
+				}
+			}
+		})
+	}
+}
+
+// A counter that a later snapshot omits was still reported. It keeps its value, so
+// no window goes below 0 and nothing reported is lost.
+func TestLiveOmittedCounterDoesNotShrinkTheWindow(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		usage []string
+		want  [][2]int64 // input_tokens and total_tokens settled by each window
+	}{
+		{"after a renewal", []string{
+			`{"usageMetadata":{"promptTokenCount":600,"totalTokenCount":600}}`,
+			`{"usageMetadata":{"totalTokenCount":700}}`,
+		}, [][2]int64{{600, 600}, {0, 100}}},
+		{"within a window", []string{
+			`{"usageMetadata":{"promptTokenCount":100,"totalTokenCount":100}}`,
+			`{"usageMetadata":{"totalTokenCount":200}}`,
+		}, [][2]int64{{100, 200}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			admitted := liveWindows(t, test.usage...)
+			if len(admitted) != len(test.want) {
+				t.Fatalf("admitted %d windows, want %d", len(admitted), len(test.want))
+			}
+			for i, lease := range admitted {
+				if !lease.isSettled() {
+					t.Fatalf("window %d is not settled", i)
+				}
+				terminal := lease.terminalObservations()
+				if len(terminal) != 1 {
+					t.Fatalf("window %d: %+v", i, terminal)
+				}
+				got := [2]int64{terminal[0].Counters["input_tokens"], terminal[0].Counters["total_tokens"]}
+				if got != test.want[i] {
+					t.Errorf("window %d settled input and total %v, want %v", i, got, test.want[i])
+				}
+				lease.mu.Lock()
+				for _, value := range lease.observations {
+					for name, n := range value.Counters {
+						if n < 0 {
+							t.Errorf("window %d: %s is %d", i, name, n)
+						}
+					}
+				}
+				lease.mu.Unlock()
+			}
+		})
+	}
+}
