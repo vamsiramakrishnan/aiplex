@@ -29,7 +29,10 @@ func TestBreakerStates(t *testing.T) {
 		}
 
 		want("unknown", time.Time{})
-		first := time.Now().Add(time.Minute)
+		// SetOpen sweeps expired rows by the wall clock, so the deadlines
+		// must be relative to it.
+		now := time.Now()
+		first := now.Add(time.Minute)
 		set("k", first)
 		want("k", first)
 		set("k", first.Add(-30*time.Second))
@@ -45,9 +48,9 @@ func TestBreakerStates(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		recent := time.Now().Add(-time.Minute)
+		recent := now.Add(-time.Minute)
 		set("recent", recent)
-		set("old", time.Now().Add(-2*time.Hour))
+		set("old", now.Add(-2*time.Hour))
 		set("other", first)
 		want("old", time.Time{})
 		want("recent", recent)

@@ -86,12 +86,17 @@ func (f *sharedBreakerFake) called() int {
 	return f.calls
 }
 
+// sharedBreakerNow is the fixed clock of the sharedBreakers unit tests.
+var sharedBreakerNow = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+func sharedBreakerClock() time.Time { return sharedBreakerNow }
+
 var sharedBreakerKey = routing.BreakerKey("tenant-acme", "coding-ap", "smart-model",
 	routing.Backend{SurfaceRef: "openai-surface", NativeModel: "gpt-native"})
 
 func TestSharedBreakersRoundTrip(t *testing.T) {
-	s := newSharedBreakers(&sharedBreakerFake{}, time.Now)
-	until := time.Now().Add(time.Minute)
+	s := newSharedBreakers(&sharedBreakerFake{}, sharedBreakerClock)
+	until := sharedBreakerNow.Add(time.Minute)
 
 	s.setOpen(sharedBreakerKey, until)
 	if got := s.openUntil(t.Context(), sharedBreakerKey); !got.Equal(until) {
@@ -105,15 +110,17 @@ func TestSharedBreakersRoundTrip(t *testing.T) {
 
 func TestSharedBreakersTimeout(t *testing.T) {
 	store := &sharedBreakerFake{hang: true}
-	now := time.Now()
+	now := sharedBreakerNow
 	s := newSharedBreakers(store, func() time.Time { return now })
 
-	start := time.Now()
+	late := time.After(time.Second)
 	if got := s.openUntil(t.Context(), sharedBreakerKey); !got.IsZero() {
 		t.Fatalf("openUntil = %v, want zero", got)
 	}
-	if waited := time.Since(start); waited >= time.Second {
-		t.Fatalf("openUntil waited %v", waited)
+	select {
+	case <-late:
+		t.Fatal("openUntil waited a second or more")
+	default:
 	}
 	if p := s.paused.Load(); p == nil || p.reason != "timeout" {
 		t.Fatalf("pause = %+v, want reason timeout", p)
@@ -129,8 +136,8 @@ func TestSharedBreakersTimeout(t *testing.T) {
 
 // A client that hangs up must not look like a failing store.
 func TestSharedBreakersIgnoreClientCancellation(t *testing.T) {
-	s := newSharedBreakers(&sharedBreakerFake{}, time.Now)
-	until := time.Now().Add(time.Minute)
+	s := newSharedBreakers(&sharedBreakerFake{}, sharedBreakerClock)
+	until := sharedBreakerNow.Add(time.Minute)
 	s.setOpen(sharedBreakerKey, until)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -141,7 +148,7 @@ func TestSharedBreakersIgnoreClientCancellation(t *testing.T) {
 
 func TestSharedBreakersResumeAfterPause(t *testing.T) {
 	store := &sharedBreakerFake{err: errors.New("down")}
-	now := time.Now()
+	now := sharedBreakerNow
 	s := newSharedBreakers(store, func() time.Time { return now })
 	s.openUntil(t.Context(), sharedBreakerKey)
 
@@ -167,8 +174,8 @@ func TestSharedBreakersResumeAfterPause(t *testing.T) {
 
 func TestSharedBreakersStoreError(t *testing.T) {
 	store := &sharedBreakerFake{}
-	s := newSharedBreakers(store, time.Now)
-	s.setOpen(sharedBreakerKey, time.Now().Add(time.Minute))
+	s := newSharedBreakers(store, sharedBreakerClock)
+	s.setOpen(sharedBreakerKey, sharedBreakerNow.Add(time.Minute))
 	store.set(errors.New("down"), false)
 
 	if got := s.openUntil(t.Context(), sharedBreakerKey); !got.IsZero() {
@@ -181,8 +188,8 @@ func TestSharedBreakersStoreError(t *testing.T) {
 
 func TestSharedBreakersHashKey(t *testing.T) {
 	store := &sharedBreakerFake{}
-	s := newSharedBreakers(store, time.Now)
-	s.setOpen(sharedBreakerKey, time.Now().Add(time.Minute))
+	s := newSharedBreakers(store, sharedBreakerClock)
+	s.setOpen(sharedBreakerKey, sharedBreakerNow.Add(time.Minute))
 	s.openUntil(t.Context(), sharedBreakerKey)
 	s.clear(sharedBreakerKey)
 
@@ -204,7 +211,7 @@ func TestSharedBreakersHashKey(t *testing.T) {
 
 func TestSharedBreakersNil(t *testing.T) {
 	var s *sharedBreakers
-	s.setOpen(sharedBreakerKey, time.Now())
+	s.setOpen(sharedBreakerKey, sharedBreakerNow)
 	s.clear(sharedBreakerKey)
 	if got := s.openUntil(t.Context(), sharedBreakerKey); !got.IsZero() {
 		t.Fatalf("openUntil = %v, want zero", got)
@@ -291,10 +298,15 @@ func TestSharedBreakerStoreDownUsesLocal(t *testing.T) {
 			f := newReplica(t, store, 3)
 			f.model(AccessPointModel{Name: "m", SurfaceRef: "a", NativeModel: "m-fault-s503"})
 			for i := range 3 {
-				start := time.Now()
+				late := time.After(time.Second)
 				f.chat(hello)
-				if waited := time.Since(start); waited >= time.Second || len(f.a.Requests()) != i+1 {
-					t.Fatalf("call %d: waited %v, provider got %d", i+1, waited, len(f.a.Requests()))
+				select {
+				case <-late:
+					t.Fatalf("call %d waited a second or more", i+1)
+				default:
+				}
+				if len(f.a.Requests()) != i+1 {
+					t.Fatalf("call %d: provider got %d", i+1, len(f.a.Requests()))
 				}
 			}
 			f.expectRefused(t, "30", 3)

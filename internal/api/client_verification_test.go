@@ -16,6 +16,13 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
+// Verify reads the wall clock and takes no other. These fixed times sit far
+// after it (inside the window) and long before it (too old).
+var (
+	verificationRecent = time.Date(2100, 1, 2, 3, 4, 5, 0, time.UTC)
+	verificationOld    = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+)
+
 // verificationFixture is a saved registration "dev" at revision 1, its access
 // point "models" and a ledger, all in tenant "a".
 type verificationFixture struct {
@@ -26,7 +33,9 @@ type verificationFixture struct {
 
 func newVerificationFixture(t *testing.T, registration string) *verificationFixture {
 	t.Helper()
-	f := &verificationFixture{store: resources.NewMemoryStore(), ledger: usageledger.NewMemoryStore()}
+	// The ledger's clock keeps its retention from pruning the old record.
+	ledger := usageledger.NewMemoryStore(usageledger.WithClock(func() time.Time { return verificationOld }))
+	f := &verificationFixture{store: resources.NewMemoryStore(), ledger: ledger}
 	f.handler = clientTestHandler("a", f.store).WithLedger(f.ledger)
 	for kind, rec := range map[string][2]string{
 		clientplex.Kind: {"dev", registration},
@@ -41,7 +50,7 @@ func newVerificationFixture(t *testing.T, registration string) *verificationFixt
 
 func (f *verificationFixture) append(t *testing.T, requestID string, edit func(*usageledger.Record)) {
 	t.Helper()
-	now := time.Now().UTC()
+	now := verificationRecent
 	record := usageledger.Record{
 		ID: "rec-" + requestID, TenantID: "a", RequestID: requestID,
 		Source: usageledger.SourceManaged, Plane: usageledger.PlaneLLM, Status: usageledger.StatusOK,
@@ -176,8 +185,8 @@ func TestClientVerificationRefusals(t *testing.T) {
 		{name: "other tenant's record", record: func(r *usageledger.Record) { r.TenantID = "b" }, status: 409, code: "VERIFICATION_REQUEST_NOT_FOUND"},
 		{name: "unknown request id", body: verificationBody("req-9", 1), status: 409, code: "VERIFICATION_REQUEST_NOT_FOUND"},
 		{name: "old record", record: func(r *usageledger.Record) {
-			r.StartedAt = r.StartedAt.Add(-time.Hour)
-			r.FinishedAt = r.FinishedAt.Add(-time.Hour)
+			r.StartedAt = verificationOld.Add(-time.Second)
+			r.FinishedAt = verificationOld
 		}, status: 409, code: "VERIFICATION_REQUEST_TOO_OLD"},
 		{name: "stale registration_revision", body: verificationBody("req-1", 2), status: 409, code: "REVISION_CONFLICT"},
 		{name: "zero revision", body: verificationBody("req-1", 0), status: 400, code: "INVALID_REQUEST"},

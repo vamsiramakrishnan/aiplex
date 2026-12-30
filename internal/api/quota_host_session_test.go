@@ -365,14 +365,16 @@ func TestManagedLiveWithoutUsageKeepsTheHold(t *testing.T) {
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"setupComplete":{}}`))
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"serverContent":{"turnComplete":true}}`))
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"usageMetadata":{}}`))
-		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
-		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Time{})
+		stop := time.AfterFunc(2*time.Second, func() { _ = conn.Close() })
+		defer stop.Stop()
 		_, _, _ = conn.ReadMessage()
 	})
 	conn, done := f.dialSession(t, path)
 	defer conn.Close()
 	_ = conn.WriteMessage(websocket.TextMessage, []byte(setup))
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	stop := time.AfterFunc(5*time.Second, func() { _ = conn.Close() })
+	defer stop.Stop()
 	for {
 		if _, _, err := conn.ReadMessage(); err != nil {
 			break

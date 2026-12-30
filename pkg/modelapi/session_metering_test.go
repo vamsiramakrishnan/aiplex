@@ -729,7 +729,7 @@ func liveWindows(t *testing.T, answer ...string) []*collectingLease {
 	sendAll(t, caller, callLive.body)
 	receive(t, caller, len(answer))
 	close(received)
-	_ = caller.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+	_ = caller.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Time{})
 	_ = drain(caller)
 	return leases()
 }

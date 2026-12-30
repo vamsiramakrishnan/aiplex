@@ -215,6 +215,7 @@ func attachInnerCallQuota(t *testing.T, env *sharingTrustEnv, now time.Time, mem
 		t.Fatal(err)
 	}
 	env.h.Quota = qHost
+	env.h.authorizationClock = func() time.Time { return now }
 	env.h.AttachBudgets()
 	env.h.ResolveAccess = func(_ context.Context, id *models.WIFIdentity) (*models.ResolvedAccess, error) {
 		env.mu.Lock()
@@ -230,7 +231,7 @@ func attachInnerCallQuota(t *testing.T, env *sharingTrustEnv, now time.Time, mem
 // The budget that stops the agent's model call is the invoking caller's: not the
 // agent owner's, and not one that every user of the agent shares.
 func TestSharedAgentInnerCallDrawsOnTheCallersBudget(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Minute)
+	now := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 	env := newInnerCallEnv(t)
 	attachInnerCallQuota(t, env, now, auth.CanonicalPrincipalID(apIssuer, "people", "bob"), "team")
 	invoke := func(user string) (int, string, string) {
@@ -337,7 +338,7 @@ func TestSharedAgentInnerCallUsesTheCallersFundingAccount(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.account, func(t *testing.T) {
-			now := time.Now().UTC().Truncate(time.Minute)
+			now := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
 			env := newInnerCallEnv(t)
 			attachInnerCallQuota(t, env, now, auth.CanonicalPrincipalID(apIssuer, "people", "bob"), "")
 			asVerifiedQuotaUser(env, now, "bob", nil, []string{"eng"}, innerCallScopes...)
