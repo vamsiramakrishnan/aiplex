@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -105,44 +104,22 @@ func TestModelCallStoreReads(t *testing.T) {
 }
 
 // BenchmarkPlainModelCall is one non-streaming chat completion of a model with
-// one surface (surface_ref), which takes the unrouted path. The store-1ms case
-// adds 1ms to each read, to stand for a database round trip.
+// one surface (surface_ref), which takes the unrouted path. For the cost of a
+// durable store, see BenchmarkGatewayModelCallSQLite.
 func BenchmarkPlainModelCall(b *testing.B) {
-	for _, delay := range []time.Duration{0, time.Millisecond} {
-		b.Run("store-"+delay.String(), func(b *testing.B) {
-			f := newRouteFixture(b)
-			f.model(AccessPointModel{Name: "m", SurfaceRef: "a", NativeModel: "m"})
-			if delay > 0 {
-				f.h.Store, _ = wrapReadCounting(slowReadStore{f.h.Store, delay})
-			}
-			if w := f.chat(boundedHello); w.Code != http.StatusOK {
-				b.Fatalf("warm-up call: %d %s", w.Code, w.Body)
-			}
-			b.ReportAllocs()
-			for b.Loop() {
-				if w := f.chat(boundedHello); w.Code != http.StatusOK {
-					b.Fatalf("call: %d %s", w.Code, w.Body)
-				}
-			}
-			b.StopTimer()
-			f.h.Ledger.Flush()
-		})
+	f := newRouteFixture(b)
+	f.model(AccessPointModel{Name: "m", SurfaceRef: "a", NativeModel: "m"})
+	if w := f.chat(boundedHello); w.Code != http.StatusOK {
+		b.Fatalf("warm-up call: %d %s", w.Code, w.Body)
 	}
-}
-
-// slowReadStore delays every Get. It has the capabilities of the memory store.
-type slowReadStore struct {
-	resources.Store
-	delay time.Duration
-}
-
-func (s slowReadStore) Get(ctx context.Context, tenant, kind, id string) (resources.Record, error) {
-	time.Sleep(s.delay)
-	return s.Store.Get(ctx, tenant, kind, id)
-}
-
-func (s slowReadStore) KindVersion(tenant, kind string) uint64 {
-	return s.Store.(resources.VersionedStore).KindVersion(tenant, kind)
+	b.ReportAllocs()
+	for b.Loop() {
+		if w := f.chat(boundedHello); w.Code != http.StatusOK {
+			b.Fatalf("call: %d %s", w.Code, w.Body)
+		}
+	}
+	b.StopTimer()
+	f.h.Ledger.Flush()
 }
 
 // A surface read handed down the call is used for the same tenant and surface
