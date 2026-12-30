@@ -197,7 +197,7 @@ func (e Exchange) metricAttributes(extra ...attribute.KeyValue) metric.Measureme
 // RecordExchange adds the exchange to the metrics. Unknown counters and
 // unknown cost are not added as zero; they are counted separately.
 func (in *Instruments) RecordExchange(ctx context.Context, e Exchange) {
-	if in == nil {
+	if in == nil || in.noop {
 		return
 	}
 	var errorType []attribute.KeyValue

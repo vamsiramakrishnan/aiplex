@@ -1265,13 +1265,17 @@ func endExchangeSpan(ctx context.Context, span trace.Span, record usageledger.Re
 	if span == nil {
 		return
 	}
-	span.SetName(e.SpanName())
-	span.SetAttributes(e.Attributes()...)
-	span.SetAttributes(hookSpanAttributes(record)...)
-	span.SetAttributes(toolPolicySpanAttributes(record)...)
-	span.SetAttributes(accessPolicySpanAttributes(record)...)
-	if record.Status != usageledger.StatusOK {
-		span.SetStatus(codes.Error, "")
+	// A span that is not recording (no sampled export) discards its name and
+	// attributes, so they are built only for a recording span.
+	if span.IsRecording() {
+		span.SetName(e.SpanName())
+		span.SetAttributes(e.Attributes()...)
+		span.SetAttributes(hookSpanAttributes(record)...)
+		span.SetAttributes(toolPolicySpanAttributes(record)...)
+		span.SetAttributes(accessPolicySpanAttributes(record)...)
+		if record.Status != usageledger.StatusOK {
+			span.SetStatus(codes.Error, "")
+		}
 	}
 	span.End(trace.WithTimestamp(record.FinishedAt))
 }
