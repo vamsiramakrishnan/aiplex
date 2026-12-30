@@ -41,6 +41,10 @@ From 2.3.0, 2.3.1 or 2.3.2, also read [Upgrade from 2.3.0](#upgrade-from-230).
 - Replicas of 2.3.3 refuse `message/send` and `message/stream` on the A2A gateway, and do not
   answer MCP sampling requests during a tool call.
 
+A hook result in usage records and request explanations can now carry `shadow: true`, and an
+inspection preview `shadow_hooks`. Both appear only when a policy with `mode: shadow` applies.
+A client that refuses unknown response keys has to accept them before you save such a policy.
+
 **Rollback.** 2.3.3 works with the records of this release, with one exception: take
 `mode`, `streaming: incremental` and `hold_back_bytes` out of every hook policy first. Quarantine records,
 A2A context owners and client verifications stay stored and are not used by 2.3.3.
