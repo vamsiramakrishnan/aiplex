@@ -378,6 +378,7 @@ Denials and upstream results inside the JSON-RPC protocol are returned as JSON-R
 | 409 | plain text `tool authorization grant changed` | The caller's delegated authorization changed before dispatch |
 | 415 | plain text | `Content-Type` is not `application/json` |
 | 502 | `UPSTREAM_UNAVAILABLE`, `UPSTREAM_RESPONSE_INVALID` | Upstream unavailable, or the response did not establish terminal usage |
+| 502 | `UPSTREAM_TASK_UNSUPPORTED` | The tool server answered `tools/call` with an MCP task handle. AIPlex does not follow tasks: no handle is returned, `dispatch` is `responded`, and the quota attempt stays unknown |
 | 503 | `TOOL_CONFIGURATION_UNAVAILABLE` | A saved reference or prerequisite is unavailable |
 | 503 | `TOOL_EXECUTION_UNAVAILABLE` | The managed tool gateway could not be created |
 | 503 | plain text `quota service unavailable` | Quota is required and the service is unavailable |

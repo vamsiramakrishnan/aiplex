@@ -812,6 +812,10 @@ func (g *Gateway) verifyPrimitiveListSchemaPins(ctx context.Context, w http.Resp
 }
 
 func (g *Gateway) completeToolCall(w http.ResponseWriter, r *http.Request, request Request, lease execution.Lease, run *execution.Run, statusCode int, media string, respHeaders http.Header, responseBody []byte, elapsed time.Duration, owner SessionOwner, reqSessionID, respSessionID string) {
+	if isTaskHandle(media, responseBody, request.ID) {
+		g.refuseTaskHandle(w, r, run, statusCode)
+		return
+	}
 	g.observeResult(r.Context(), execution.Result{StatusCode: statusCode, ResponseComplete: true, Terminal: true})
 	usage := map[string]int64{"requests": 1, "tool_calls": 1, CounterToolResponseBytes: int64(len(responseBody)), CounterToolDurationMilliseconds: durationMilliseconds(elapsed, g.options.MaxDuration)}
 	if lease == nil && g.options.ObserveUsage != nil {

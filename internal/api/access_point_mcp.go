@@ -885,6 +885,9 @@ func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, 
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 		Meta      json.RawMessage `json:"_meta"`
+		// Task augmentation is accepted and dropped: AIPlex declares no tasks
+		// capability, so MCP 2025-11-25 says to run the request normally.
+		Task json.RawMessage `json:"task"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(rawParams))
 	decoder.DisallowUnknownFields()
@@ -895,6 +898,10 @@ func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, 
 	meta, metaOK := validMCPMeta(params.Meta)
 	if !metaOK {
 		writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "params._meta must be an object", nil)
+		return
+	}
+	if _, ok := validMCPMeta(params.Task); !ok {
+		writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "params.task must be an object", nil)
 		return
 	}
 	target, name := connection, params.Name

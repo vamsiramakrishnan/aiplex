@@ -582,7 +582,7 @@ func TestAccessPointMCPLifecycleAndAggregation(t *testing.T) {
 		"unexposed":        `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"search__other"}}`,
 		"unknown conn":     `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"gitlab__search"}}`,
 		"no namespace":     `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"search"}}`,
-		"unknown params":   `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"github__search","task":{}}}`,
+		"unknown params":   `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"github__search","cursor":"c"}}`,
 		"unknown method":   `{"jsonrpc":"2.0","id":9,"method":"resources/list"}`,
 		"aggregate cursor": `{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"cursor":"c"}}`,
 	} {
