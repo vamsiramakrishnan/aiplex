@@ -348,6 +348,9 @@ func (h *ConnectedHandler) validateToolConnection(ctx context.Context, tenant, i
 			return e
 		}
 	}
+	if e := validateToolSampling(c); e != nil {
+		return e
+	}
 	p, e := endpointpolicy.New(h.Runtime.Config.Network)
 	if e != nil {
 		return e

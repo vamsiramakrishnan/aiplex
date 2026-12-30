@@ -54,6 +54,7 @@ type ToolConnection struct {
 	Auth      *toolcredential.Auth      `json:"auth,omitempty"`
 	Tools     *toolexec.ToolPolicy      `json:"tools,omitempty"`
 	SchemaPin *toolexec.SchemaPinPolicy `json:"schema_pin,omitempty"`
+	Sampling  *ToolSampling             `json:"sampling,omitempty"`
 	// Provenance records the MCP Registry entry the connection was imported
 	// from. It is informational and never read by authorization or dispatch.
 	Provenance *mcpregistry.Provenance `json:"provenance,omitempty"`

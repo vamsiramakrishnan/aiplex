@@ -65,6 +65,11 @@ type Options struct {
 	// Unauthorized is called when the upstream answers HTTP 401 for the
 	// credential it was sent, so cached tokens can be invalidated.
 	Unauthorized func(context.Context, Credential)
+	// Sampling answers one sampling/createMessage request that the tool server
+	// sends while a tools/call runs. It requires an isolated-session
+	// connection, and only tools/call declares the capability. Nil refuses
+	// server requests.
+	Sampling func(context.Context, json.RawMessage) (json.RawMessage, *SamplingError)
 	// List enables governed tools/list. Nil keeps tools/call only.
 	List      *ListOptions
 	Context   func(*http.Request) (contracts.RequestContext, error)
@@ -151,6 +156,9 @@ func NewGateway(connection Connection, options Options) (*Gateway, error) {
 		// server-selected ID or replay an operation after a transport failure.
 		options.Sessions = nil
 		options.Retry = nil
+	}
+	if options.Sampling != nil && connection.Mode != IsolatedSession {
+		return nil, fmt.Errorf("sampling requires an %s connection", IsolatedSession)
 	}
 	if options.SessionTTL < 0 {
 		return nil, fmt.Errorf("session TTL must be non-negative")
@@ -559,7 +567,7 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid or oversized tool request")
 		return
 	}
-	reqSessionID, closeSession, ok := g.operationSession(r.Context(), w, reqSessionID)
+	reqSessionID, closeSession, ok := g.operationSession(r.Context(), w, reqSessionID, g.options.Sampling != nil)
 	if !ok {
 		return
 	}
@@ -608,7 +616,7 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	defer response.Body.Close()
 	uncertain.StatusCode = response.StatusCode
 	g.unauthorized(r.Context(), response, credential)
-	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
+	responseBody, readErr := g.readToolResponse(r.Context(), response, reqSessionID)
 	elapsed := g.options.Now().Sub(dispatchedAt)
 	complete := readErr == nil && int64(len(responseBody)) <= g.options.MaxResponseBytes
 	if readErr != nil {
@@ -617,18 +625,27 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 		uncertain.Err = execution.ErrEndedByUpstream
 	}
 	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	validResponse := media == "application/json" && ValidateResponse(responseBody, request.ID) == nil
-	if media == "text/event-stream" && g.connection.streamable() {
-		validResponse = validateStreamResponse(responseBody, request.ID) == nil
-	}
+	invalid := g.validateToolResponse(media, responseBody, request.ID)
 	respSessionID := response.Header.Get("MCP-Session-Id")
 	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, response.Header)
-	terminal := complete && response.StatusCode >= 200 && response.StatusCode < 300 && mediaErr == nil && sessionHeaderValid && validResponse
+	terminal := complete && response.StatusCode >= 200 && response.StatusCode < 300 && mediaErr == nil && sessionHeaderValid && invalid == nil
 	if !terminal {
-		g.handleNonTerminalToolResponse(w, r.Context(), response.StatusCode, complete, readErr, metered, finishEarly)
+		asked := sessionHeaderValid && response.StatusCode >= 200 && response.StatusCode < 300 && errors.Is(invalid, errServerRequest)
+		g.handleNonTerminalToolResponse(w, r.Context(), response.StatusCode, complete, readErr, asked, metered, finishEarly)
 		return
 	}
 	g.completeToolCall(w, r, request, lease, run, response.StatusCode, media, response.Header, responseBody, elapsed, owner, reqSessionID, respSessionID)
+}
+
+// validateToolResponse reports why a body is no valid answer to the call id.
+func (g *Gateway) validateToolResponse(media string, body []byte, id json.RawMessage) error {
+	if media == "text/event-stream" && g.connection.streamable() {
+		return validateStreamResponse(body, id)
+	}
+	if media != "application/json" {
+		return errors.New("unsupported tool response media type")
+	}
+	return ValidateResponse(body, id)
 }
 
 func (g *Gateway) handleToolSendFailure(w http.ResponseWriter, ctx context.Context, failure *sendFailure, metered bool, finishEarly func(execution.Result)) {
@@ -654,7 +671,7 @@ func (g *Gateway) handleToolSendFailure(w http.ResponseWriter, ctx context.Conte
 	executionDispatchError(w, failure.err, "tool authorization changed", failure.dispatch())
 }
 
-func (g *Gateway) handleNonTerminalToolResponse(w http.ResponseWriter, ctx context.Context, statusCode int, complete bool, readErr error, metered bool, finishEarly func(execution.Result)) {
+func (g *Gateway) handleNonTerminalToolResponse(w http.ResponseWriter, ctx context.Context, statusCode int, complete bool, readErr error, asked, metered bool, finishEarly func(execution.Result)) {
 	rejected := complete && execution.RejectedBeforeProcessing(statusCode)
 	err := readErr
 	if err == nil {
@@ -669,6 +686,10 @@ func (g *Gateway) handleNonTerminalToolResponse(w http.ResponseWriter, ctx conte
 	}
 	if failure := timedOut(readErr); failure != nil {
 		writeToolUpstreamError(w, failure)
+		return
+	}
+	if asked {
+		writeToolDispatchOutcomeError(w, http.StatusBadGateway, "UPSTREAM_SERVER_REQUEST_UNSUPPORTED", "the tool server sent a request that this connection does not answer", "responded")
 		return
 	}
 	writeToolDispatchOutcomeError(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool response did not establish terminal usage", "responded")

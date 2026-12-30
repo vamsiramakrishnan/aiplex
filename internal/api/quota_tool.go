@@ -310,6 +310,9 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	defer answer.finish(r, usage)
 	w = answer
 	if !isNonCallPrimitive {
+		if operation == toolexec.MethodToolsCall {
+			h.installSampling(r, connection, &opts)
+		}
 		gateway, err := toolexec.NewGateway(config, opts)
 		if err != nil {
 			Error(w, r, 503, "TOOL_EXECUTION_UNAVAILABLE", "managed tool execution is unavailable")

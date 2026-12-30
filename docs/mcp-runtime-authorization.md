@@ -120,25 +120,143 @@ response for one `tools/call`. SSE may contain progress/log notifications and mu
 end with exactly the matching terminal JSON-RPC response. Native bytes are
 buffered and released after terminal accounting acknowledgement. A truncated
 stream, unmatched response, server-initiated RPC, session header or missing final
-response retains unknown exposure. So does a call that reaches a [time
+response retains unknown exposure. So does a server request that AIPlex does not
+answer: the call fails with `UPSTREAM_SERVER_REQUEST_UNSUPPORTED` (see
+[Sampling during a tool call](#sampling-during-a-tool-call)). A call that reaches a [time
 limit](connected-plexes.md#time-limits-for-upstream-calls) after it was sent, which
 answers `504 UPSTREAM_TIMEOUT`. There is no automatic GET reconnect or replay.
 The stream is parsed with the shared WHATWG decoder (`pkg/sse`), so it is
 validated with the line endings a client uses: a lone CR ends a line, and a data
 line cannot hide after a comment or an `id` field on the same CR-separated line.
 Fields other than `data`, `event`, `id` and `retry` are refused.
+When `sampling` is active for a call, an SSE answer is re-encoded before release.
+Comments, `retry` lines and the server's request events are dropped. The tool
+response bytes meter counts the relayed bytes, not the bytes the server sent.
+`max_response_bytes` still bounds the stream as the server sent it.
 
 Both profiles target operator-declared servers that support independent calls;
 they do not perform legacy protocol initialization or negotiate stateful sessions.
 An OAuth grant is an identity/consent session, not an MCP protocol session. The
-adapter does not infer session, sampling, elicitation or async-task support from
-registration metadata or a protocol-version string.
+adapter does not infer session, elicitation or async-task support from
+registration metadata or a protocol-version string. Sampling is enabled only by the
+operator's `sampling` block, described below.
 
 Before dispatch, the adapter rereads the owned grant and current Aiplex tool
 permission. Quota-protected calls also pin the grant ID into their configuration
 fingerprint. Refresh may rotate a token under the same grant; revocation or a new
 authorization generation invalidates the pinned dispatch contract. Request and
 call counters cover this RPC's lifetime, not opaque internal tool jobs.
+
+## Sampling during a tool call
+
+A tool server can ask AIPlex for a model answer while one `tools/call` runs. This
+is off unless the operator sets a `sampling` block on the tool connection:
+
+```json
+"sampling": {"model": "chat-model", "max_tokens": 64, "max_requests": 2}
+```
+
+All three fields are required. There are no defaults.
+
+- `model`: 1 to 256 bytes, no control characters. The server cannot choose the model.
+- `max_tokens`: 1 to 32768. Each request's `maxTokens` is capped to this value.
+- `max_requests`: 1 to 8. The number of sampling requests one tool call may make.
+
+The block needs `execution.mode` `isolated-session`. AIPlex starts each call in
+its own upstream session with protocol version `2025-06-18`. It declares the
+sampling capability in that session's `initialize` only for a `tools/call`.
+
+Sampling works only for a `tools/call` made through `/ap/{id}/mcp`. It does not
+work for:
+
+- a direct invoke at `POST /api/v1/mcp/connections/{id}/invoke`
+- a code-mode call
+- a verified task
+- `tools/list` or any other MCP method
+
+Without an access point, or without a `sampling` block, the capability is not
+declared. A server request then fails the call with
+`UPSTREAM_SERVER_REQUEST_UNSUPPORTED`. No model call is made.
+
+### Who runs the model call
+
+The model call runs as the caller, through the same access point. The tenant,
+principal, actor and caller kind are the caller's. The access policy, quota and
+usage ledger apply as they do to a direct call by that caller. The model record's
+`parent_request_id` is the request ID of the tool call.
+
+The model must be listed on the access point. If the model is not listed, the
+caller lacks the model scope, or quota refuses the call, the server gets a
+JSON-RPC error. No model call is made, and the refusal body is never returned to
+the server. The tool call still completes.
+
+A caller whose concurrency limit is 1 cannot use sampling. The tool call holds its
+concurrency permit while the model call waits for another one, so every sampling
+request is refused.
+
+### Limits per tool call
+
+- At most `max_requests` sampling requests.
+- At most 256 KiB of params per request.
+- At most 128 messages per request.
+- `max_tokens`, as above.
+- The reply stream stays within the connection's `execution.max_response_bytes`.
+  The bound applies to the bytes the server sent.
+- An SSE answer is re-encoded before release. Comments, `retry` lines and the
+  server's request events are dropped. The tool response bytes meter counts the
+  relayed bytes, not the bytes the server sent.
+- The whole call stays within `execution.max_duration_seconds`. The model call
+  runs on the tool call's context, so it ends when the tool call ends.
+
+A crash during the call leaves the tool attempt unknown, as for any call. The
+whole exchange stays on the replica that runs the call.
+
+### Review
+
+No person reviews the prompts or the answers. Configuring `sampling` lets that
+tool server spend the caller's model budget up to the limits above. It also lets
+the server read the model's answers. The operator's opt-in and the access policy
+are the only controls. The MCP specification suggests a human stays in the loop.
+AIPlex does not relay sampling requests to the end user's client.
+
+### Request and result shape
+
+- Params are decoded strictly against the `CreateMessageRequestParams` fields of
+  MCP 2025-11-25.
+- Only text content is accepted. Image, audio, tool use and tool result content
+  are refused.
+- `tools`, `toolChoice` and `task` are refused.
+- `includeContext` is accepted only when it is absent, empty or `none`.
+- `systemPrompt`, `temperature` and `stopSequences` (at most 16) are used.
+  `modelPreferences`, `metadata` and `_meta` are accepted and ignored.
+- Message roles are `user` and `assistant` only.
+- The result is text. `endTurn` and `maxTokens` are the only stop reasons. A
+  finish reason such as a tool call or a content filter is an error.
+
+### Other server requests
+
+- `ping` gets an empty result.
+- Elicitation, and any other server request, gets JSON-RPC error `-32601`. The
+  call continues without it, up to the limit below.
+- A request with more than 256 KiB of params gets `-32600`.
+- A request past the limit gets `-1`. The model is not called.
+
+One tool call may send at most 8 server requests of any kind, counting pings and
+refused ones. A ninth fails the call with 502 `UPSTREAM_RESPONSE_INVALID`.
+Authorization and admission are checked again before each answer. If that check
+fails, or the tool server does not accept the reply with 202, the call fails with
+502 `UPSTREAM_RESPONSE_INVALID` and its outcome stays unknown. If the call's time
+limit has passed, it answers 504 `UPSTREAM_TIMEOUT` instead.
+
+### Not supported
+
+- No GET stream, no client-facing stateful session and no `Last-Event-ID` resume.
+- Sampling `tools` and `toolChoice`, image or audio content, `includeContext` other
+  than `none`, and task-augmented sampling.
+- Elicitation pass-through.
+- The `sampling` block is not in the SDK `ToolConnection` type, the CLI or the
+  Console. Set it through the resource API.
+- Not validated against third-party MCP servers. The tests use local test servers.
 
 ## Evidence and remaining qualification
 

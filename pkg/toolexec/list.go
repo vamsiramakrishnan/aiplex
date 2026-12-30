@@ -250,7 +250,7 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	reqSessionID, closeSession, ok := g.operationSession(r.Context(), w, reqSessionID)
+	reqSessionID, closeSession, ok := g.operationSession(r.Context(), w, reqSessionID, false)
 	if !ok {
 		return
 	}
