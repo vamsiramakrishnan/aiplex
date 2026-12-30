@@ -908,7 +908,8 @@ func (h *ConnectedHandler) MountAccessPoints(r chi.Router) {
 	})
 }
 
-// loadAccessPointRecord reads and strictly decodes a saved access point.
+// loadAccessPointRecord reads and strictly decodes a saved access point. It
+// reads the store every time; the decode of unchanged bytes is cached.
 func (h *ConnectedHandler) loadAccessPointRecord(ctx context.Context, tenant, id string) (resources.Record, AccessPoint, error) {
 	record, err := h.Store.Get(ctx, tenant, AccessPointKind, id)
 	if err != nil {
@@ -917,7 +918,7 @@ func (h *ConnectedHandler) loadAccessPointRecord(ctx context.Context, tenant, id
 	if record.TenantID != tenant || record.Kind != AccessPointKind || record.ID != id {
 		return record, AccessPoint{}, resources.ErrNotFound
 	}
-	ap, err := decodeAccessPoint(id, record.Spec)
+	ap, err := h.apDecoded.decode(tenant, id, record.Spec)
 	if err != nil {
 		return record, ap, fmt.Errorf("%w: %v", errAccessPointRecordInvalid, err)
 	}

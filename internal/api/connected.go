@@ -127,6 +127,7 @@ type ConnectedHandler struct {
 	apValidationMu      sync.RWMutex
 	apValidationCache   map[apValidationKey]cachedAPValidation
 	surfaces            surfaceCache
+	apDecoded           apDecodeCache
 	// Tags resolves record tags (access point labels and the allowlisted
 	// X-AIPlex-Tags header). Nil allows no caller-supplied tags.
 	Tags *TagPolicy
