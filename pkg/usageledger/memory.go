@@ -2,6 +2,7 @@ package usageledger
 
 import (
 	"context"
+	"iter"
 	"sort"
 	"sync"
 	"time"
@@ -10,11 +11,11 @@ import (
 // DefaultMemoryRecordsPerTenant bounds the in-memory store per tenant.
 const DefaultMemoryRecordsPerTenant = 100_000
 
-// MemoryStore keeps records in process, newest first per tenant, bounded by
-// age and count. It is intended for development and tests.
+// MemoryStore keeps records in process per tenant, bounded by age and count.
+// It is intended for development and tests.
 type MemoryStore struct {
 	mu        sync.RWMutex
-	tenants   map[string][]Record
+	tenants   map[string]*tenantRecords
 	ids       map[string]map[string]bool
 	retention time.Duration
 	maxPer    int
@@ -61,7 +62,7 @@ func WithClock(now func() time.Time) MemoryOption {
 }
 
 func NewMemoryStore(opts ...MemoryOption) *MemoryStore {
-	s := &MemoryStore{tenants: map[string][]Record{}, ids: map[string]map[string]bool{}, retention: DefaultRetention, maxPer: DefaultMemoryRecordsPerTenant, now: time.Now}
+	s := &MemoryStore{tenants: map[string]*tenantRecords{}, ids: map[string]map[string]bool{}, retention: DefaultRetention, maxPer: DefaultMemoryRecordsPerTenant, now: time.Now}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -80,46 +81,109 @@ func (s *MemoryStore) Append(ctx context.Context, r Record) error {
 	if s.ids[r.TenantID][r.ID] {
 		return ErrConflict
 	}
-	records := s.tenants[r.TenantID]
-	i := sort.Search(len(records), func(i int) bool { return !Less(records[i], r) })
-	records = append(records, Record{})
-	copy(records[i+1:], records[i:])
-	records[i] = r.Clone()
+	t := s.tenants[r.TenantID]
+	if t == nil {
+		t = &tenantRecords{}
+		s.tenants[r.TenantID] = t
+	}
+	class := &t.reported
+	if IsAuthoritativeManagedSource(r.Source) {
+		class = &t.managed
+	}
+	class.insert(r.Clone(), s.maxPer)
 	s.ids[r.TenantID][r.ID] = true
-	s.tenants[r.TenantID] = s.prune(r.TenantID, records)
+	cutoff := s.now().Add(-s.retention)
+	s.prune(r.TenantID, &t.managed, cutoff)
+	s.prune(r.TenantID, &t.reported, cutoff)
 	return nil
 }
 
-// prune drops records older than the retention window and beyond the per-source
-// count bound; authoritative managed sources (SourceManaged and
-// SourceEgressCallout) and SourceReported each have an independent maxPer
-// quota so unverified reported floods can never evict managed history.
-// Callers hold the write lock.
-func (s *MemoryStore) prune(tenant string, records []Record) []Record {
-	cutoff := s.now().Add(-s.retention)
-	var managedCount, reportedCount int
-	kept := make([]Record, 0, len(records))
-	for _, r := range records {
-		if r.StartedAt.Before(cutoff) {
-			delete(s.ids[tenant], r.ID)
-			continue
+// tenantRecords holds one tenant's history. Authoritative managed sources
+// (SourceManaged and SourceEgressCallout) and the rest each have an independent
+// maxPer quota, so unverified reported floods can never evict managed history.
+type tenantRecords struct{ managed, reported recordRing }
+
+// newestFirst yields every stored record of both classes in List order. The
+// pointer is the stored slot and is valid only under the store lock.
+func (t *tenantRecords) newestFirst() iter.Seq[*Record] {
+	return func(yield func(*Record) bool) {
+		if t == nil {
+			return
 		}
-		if IsAuthoritativeManagedSource(r.Source) {
-			if managedCount >= s.maxPer {
-				delete(s.ids[tenant], r.ID)
-				continue
+		m, r := t.managed.n-1, t.reported.n-1
+		for m >= 0 || r >= 0 {
+			var next *Record
+			if r < 0 || (m >= 0 && newer(t.managed.at(m), t.reported.at(r))) {
+				next, m = t.managed.at(m), m-1
+			} else {
+				next, r = t.reported.at(r), r-1
 			}
-			managedCount++
-		} else {
-			if reportedCount >= s.maxPer {
-				delete(s.ids[tenant], r.ID)
-				continue
+			if !yield(next) {
+				return
 			}
-			reportedCount++
 		}
-		kept = append(kept, r)
 	}
-	return kept
+}
+
+// newer is Less without copying the records.
+func newer(a, b *Record) bool {
+	if a.StartedAt.Equal(b.StartedAt) {
+		return a.ID > b.ID
+	}
+	return a.StartedAt.After(b.StartedAt)
+}
+
+// recordRing is a circular buffer of records, oldest first in Less order. Both
+// appending the newest record and dropping the oldest leave the others in
+// place. It holds at most maxPer+1 slots.
+type recordRing struct {
+	buf     []Record
+	head, n int
+}
+
+// at returns the slot of the i-th oldest record. The buffer is filled from its
+// end, so a newest-first scan walks memory forwards.
+func (q *recordRing) at(i int) *Record { return &q.buf[len(q.buf)-1-(q.head+i)%len(q.buf)] }
+
+// insert stores r in order. It moves only the records newer than r, so a record
+// that finishes slightly out of order stays cheap.
+func (q *recordRing) insert(r Record, maxPer int) {
+	if q.n == len(q.buf) {
+		q.grow(maxPer)
+	}
+	i := sort.Search(q.n, func(i int) bool { return newer(q.at(i), &r) })
+	for j := q.n; j > i; j-- {
+		*q.at(j) = *q.at(j - 1)
+	}
+	*q.at(i) = r
+	q.n++
+}
+
+// grow doubles a full buffer, up to the one slot past maxPer that an insert
+// needs before the oldest record is dropped.
+func (q *recordRing) grow(maxPer int) {
+	size := max(2*len(q.buf), 8)
+	if size > maxPer {
+		size = maxPer + 1
+	}
+	grown := recordRing{buf: make([]Record, size), n: q.n}
+	for i := range q.n {
+		*grown.at(i) = *q.at(i)
+	}
+	*q = grown
+}
+
+// prune drops the records of one class that are older than the cutoff or beyond
+// maxPer. Both are at the old end, so the cost is proportional to what is
+// dropped. Callers hold the write lock.
+func (s *MemoryStore) prune(tenant string, q *recordRing, cutoff time.Time) {
+	for q.n > 0 && (q.n > s.maxPer || q.at(0).StartedAt.Before(cutoff)) {
+		oldest := q.at(0)
+		delete(s.ids[tenant], oldest.ID)
+		*oldest = Record{} // release what the slot referenced
+		q.head = (q.head + 1) % len(q.buf)
+		q.n--
+	}
 }
 
 func (s *MemoryStore) expired(r Record) bool {
@@ -129,9 +193,9 @@ func (s *MemoryStore) expired(r Record) bool {
 func (s *MemoryStore) Get(ctx context.Context, tenant, id string) (Record, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, r := range s.tenants[tenant] {
+	for r := range s.tenants[tenant].newestFirst() {
 		if r.ID == id && r.TenantID == tenant {
-			if s.expired(r) {
+			if s.expired(*r) {
 				return Record{}, ErrNotFound
 			}
 			return r.Clone(), nil
@@ -156,15 +220,15 @@ func (s *MemoryStore) List(ctx context.Context, tenant string, q Query) (Page, e
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	page := Page{Records: []Record{}}
-	for _, r := range s.tenants[tenant] {
+	for r := range s.tenants[tenant].newestFirst() {
 		if err := ctx.Err(); err != nil {
 			return Page{}, err
 		}
-		if position != nil && !position.After(r) {
+		if position != nil && !position.After(*r) {
 			continue
 		}
 		page.Scanned++
-		if r.TenantID != tenant || s.expired(r) || !q.Filter.Matches(r) {
+		if r.TenantID != tenant || s.expired(*r) || !q.Filter.Matches(*r) {
 			continue
 		}
 		if len(page.Records) == limit {
@@ -184,14 +248,14 @@ func (s *MemoryStore) BackfillCost(ctx context.Context, tenant, id string, cost 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i, r := range s.tenants[tenant] {
-		if r.ID == id && r.TenantID == tenant && !s.expired(r) {
+	for r := range s.tenants[tenant].newestFirst() {
+		if r.ID == id && r.TenantID == tenant && !s.expired(*r) {
 			if r.Cost.Basis != BasisUnknown {
 				return false, nil
 			}
 			updated := r.Clone()
 			updated.Cost = cost
-			s.tenants[tenant][i] = updated
+			*r = updated
 			return true, nil
 		}
 	}
