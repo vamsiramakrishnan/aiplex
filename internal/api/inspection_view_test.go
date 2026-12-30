@@ -28,7 +28,7 @@ func TestEnforcingInspectionView(t *testing.T) {
 	if out := enforcingHooks(&s); len(out.Results) != 1 || !out.Withheld() || out.Decision != "deny" || out.OmittedResults != 2 || !s.Results[0].Shadow {
 		t.Fatalf("lost evidence or modified source: %+v / %+v", out, s)
 	}
-	now := time.Now().UTC()
+	now := time.Unix(1700000000, 0).UTC()
 	err := u.Ledger.Append(context.Background(), usageledger.Record{
 		TenantID: "tenant", ID: "example", RequestID: "example", PrincipalID: "alice",
 		Plane: usageledger.PlaneLLM, Source: usageledger.SourceManaged, StartedAt: now, FinishedAt: now,
