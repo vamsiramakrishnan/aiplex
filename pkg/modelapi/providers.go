@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 )
@@ -246,6 +247,22 @@ func providerCatalog() map[string][]providerOp {
 	return withExtendedOperations(catalog)
 }
 
+// cachedProviderCatalog is the provider catalog, built once. Its values are
+// read-only: callers must not append to or assign into them.
+var cachedProviderCatalog = sync.OnceValue(providerCatalog)
+
+// cachedProviderDescriptors holds one descriptor per catalog provider, built
+// once from cachedProviderCatalog. Its slices are shared and read-only; only
+// ProviderByID, which copies them, may hand a descriptor to a caller.
+var cachedProviderDescriptors = sync.OnceValue(func() map[string]ProviderDescriptor {
+	catalog := cachedProviderCatalog()
+	out := make(map[string]ProviderDescriptor, len(catalog))
+	for id, ops := range catalog {
+		out[id] = buildProviderDescriptor(id, ops)
+	}
+	return out
+})
+
 // Providers returns every non-Google provider descriptor. Each call owns its slices.
 func Providers() []ProviderDescriptor {
 	out := []ProviderDescriptor{}
@@ -256,12 +273,28 @@ func Providers() []ProviderDescriptor {
 	return out
 }
 
-// ProviderByID returns one provider descriptor.
+// ProviderByID returns one provider descriptor. Each call owns its slices: the
+// cached descriptor is copied, so a caller cannot change what the next caller gets.
 func ProviderByID(id string) (ProviderDescriptor, bool) {
-	ops, ok := providerCatalog()[id]
+	d, ok := providerDescriptor(id)
 	if !ok {
 		return ProviderDescriptor{}, false
 	}
+	d.Protocols = append([]string(nil), d.Protocols...)
+	d.CredentialSchemes = append([]CredentialScheme(nil), d.CredentialSchemes...)
+	d.Operations = append([]Operation(nil), d.Operations...)
+	return d, true
+}
+
+// providerDescriptor returns the shared, read-only descriptor of one provider.
+// Internal callers that only read a field may use it; anything handed out must
+// go through ProviderByID.
+func providerDescriptor(id string) (ProviderDescriptor, bool) {
+	d, ok := cachedProviderDescriptors()[id]
+	return d, ok
+}
+
+func buildProviderDescriptor(id string, ops []providerOp) ProviderDescriptor {
 	d := ProviderDescriptor{ID: id}
 	seen := map[string]bool{}
 	for _, o := range ops {
@@ -292,7 +325,7 @@ func ProviderByID(id string) (ProviderDescriptor, bool) {
 		d.CredentialSchemes = []CredentialScheme{SchemeHeader}
 		d.APIKeyHeader = "x-goog-api-key"
 	}
-	return d, true
+	return d
 }
 
 // ProviderOperations returns the native operation catalog of one provider.
@@ -321,7 +354,7 @@ func SelectProviderOperations(provider string, ids ...string) ([]Operation, erro
 }
 
 func providerOperation(provider, id string) (providerOp, bool) {
-	for _, o := range providerCatalog()[provider] {
+	for _, o := range cachedProviderCatalog()[provider] {
 		if o.op.ID == id {
 			return o, true
 		}
@@ -364,7 +397,7 @@ func (p Provider) EffectiveStreamUsage() string {
 	if p.StreamUsage != "" {
 		return p.StreamUsage
 	}
-	d, _ := ProviderByID(p.ID)
+	d, _ := providerDescriptor(p.ID)
 	return d.DefaultStreamUsage
 }
 
@@ -404,7 +437,7 @@ func validProviderModel(providerID string, pathModels bool, model string) bool {
 
 func (s Surface) validateProvider() error {
 	p := s.Provider
-	d, ok := ProviderByID(p.ID)
+	d, ok := providerDescriptor(p.ID)
 	if !ok {
 		return fmt.Errorf("unsupported model provider %q", p.ID)
 	}
