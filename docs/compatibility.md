@@ -28,7 +28,7 @@ From 2.3.0, 2.3.1 or 2.3.2, also read [Upgrade from 2.3.0](#upgrade-from-230).
    [quarantines a tool whose schema drifted](tool-connection-auth.md#schema-drift-quarantine): its
    calls get `TOOL_SCHEMA_QUARANTINED` until an administrator accepts the new schema. Before, the
    listing failed with `502 TOOL_SCHEMA_DRIFT` but calls of the tool still ran. Decide who
-   accepts quarantined tools (`aiplex mcp accept-schema`, admin role) before you upgrade.
+   accepts quarantined tools (`aiplex mcp connections accept-schema`, admin role) before you upgrade.
 
 **While both versions run**
 
