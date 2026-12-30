@@ -270,6 +270,11 @@ CASES = (
         "{`\\b\\d(?:[ \\-]?\\d){12,18}\\b`, \"[CREDIT_CARD]\", luhn}",
         "TestOrdinaryNumbersAreNoCards", " became ",
     ),
+    Mutation(
+        "adopt-unowned-a2a-id", "pkg/a2aprotocol/rpc.go",
+        'name != "id" && strings.EqualFold(name, "id")', 'name == "" && strings.EqualFold(name, "id")',
+        "TestTaskIDSpelledTwiceHasOneReading", "agent reads task",
+    ),
 )
 
 
