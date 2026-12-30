@@ -248,6 +248,78 @@ connection itself with `aiplex mcp connections create` (`--update` to replace on
 
 The `--allow` and `--deny` flags replace their lists. Pass `''` to empty one.
 
+## Schema drift quarantine
+
+A `schema_pin` in `enforce` mode can quarantine a tool. This is separate from the
+`502 TOOL_SCHEMA_DRIFT` answer to `tools/list`, which does not change.
+
+1. A `tools/list` through the connection sees a tool whose schema no longer matches its
+   pin, or a tool with no pin. The listing fails with `502 TOOL_SCHEMA_DRIFT`, as before.
+   AIPlex also stores the drifted tool in a quarantine record for that connection.
+2. Calls of a quarantined tool are refused with `TOOL_SCHEMA_QUARANTINED` before the
+   upstream is called. This applies on the single connection endpoint and on the
+   aggregate endpoint. Other tools of the connection still run.
+3. An administrator reads the quarantine with
+   `aiplex mcp connections schema <id>`. It shows each tool with its expected and actual
+   digest.
+4. An administrator accepts a digest with
+   `aiplex mcp connections accept-schema <id> <tool> --digest sha256:<hex> --yes`.
+   The digest must be the observed one, or the tool's current pin. The observed digest
+   becomes the new pin. The current pin keeps the pin unchanged. Either way the
+   quarantine entry is removed and the next call of the tool runs.
+
+Routes:
+
+| Route | Who | Body and answers |
+| --- | --- | --- |
+| `GET /api/v1/mcp/connections/{id}/schema-quarantine` | operator | Returns `{"tools":{...},"all":bool}`. Each entry has `kind`, `expected_digest`, `actual_digest` and `observed_at`. |
+| `POST /api/v1/mcp/connections/{id}/schema-quarantine/accept` | admin | Body `{"tool","digest"}` or `{"all":true}`, at most 4 KiB, no unknown fields (otherwise `400 INVALID_REQUEST`). `403` for a caller who is not an administrator. `404 NOT_FOUND` for a tool that is not quarantined. `409 SCHEMA_DIGEST_CHANGED` when the digest is neither the observed one nor the current pin, or when the tool drifted again since it was read. `409 SCHEMA_PIN_REQUIRED` when the connection has no `schema_pin`. When the tool drifted again during the accept, the answer is 409 but the pin may already hold the accepted digest and the tool stays quarantined. |
+
+The route rules are in `internal/apiserver/route_policy.go`. The accept handler checks the
+admin role again, so a route rule change alone cannot open it.
+
+When the connection is saved with a new `schema_pin` by `PUT`, the quarantine stays.
+Only the accept route removes an entry. A revert of the upstream schema does not remove
+it either: an administrator must accept the current pin. This stops an operator from
+lifting the quarantine by editing the pins.
+
+What the audit log holds. The accept request is recorded as a mutation with the
+principal, the actor, the tenant, the connection id, the action `accept` and the status.
+The event does not hold the tool name or the digest. The server log records the
+connection, the tool and the digest at info level, and the connection's pin shows the
+digest that was accepted.
+
+Limits:
+
+- Drift is found only by a `tools/list` through AIPlex. AIPlex does not poll tool servers.
+  A tool server that changed its schema and was not listed through AIPlex is not
+  quarantined. A call of such a tool still runs.
+- The quarantine applies only in `enforce` mode. An operator who sets `audit`, or removes
+  `schema_pin`, turns it off. The entries stay, and apply again when the connection is
+  back in `enforce`.
+- A tool with no pin is quarantined only after a listing has seen it. A `tools/call` of
+  an unpinned tool that no listing has seen still runs.
+- In `enforce` mode, every `tools/call` reads the quarantine record once from the store,
+  before quota is reserved and before any credential is acquired. A store read error
+  refuses the call with `503 TOOL_SCHEMA_QUARANTINE_UNAVAILABLE`, with no upstream call.
+- If a drifted listing cannot write its quarantine record, the replica that saw the drift
+  refuses all calls of that connection with `503 TOOL_SCHEMA_QUARANTINE_UNAVAILABLE` until
+  a write succeeds. Other replicas do not know this until their own next listing.
+- The memory store loses the quarantine on restart. A persistent store keeps it and
+  shares it across replicas.
+- A connection can have up to 256 quarantined tools. A listing that finds more sets the
+  connection-wide flag `all`. Every call of the connection is then refused, including
+  calls of tools that have no entry. `all` is cleared only by the API route with
+  `{"all":true}`. The accept of a single tool does not clear it, and the CLI has no
+  command for it. The record keeps the first 256 tools. Clearing `all` lets drifted
+  tools with no entry run until another listing records them, so fix the pins before
+  clearing it.
+- A write to the quarantine record retries on a store conflict up to five times. After
+  that, the drift write or the accept returns an error. A failed accept leaves the tool
+  quarantined.
+
+Not validated against live MCP servers. The tests use an in-process upstream.
+
 ## Limits
 
 - Secret values are never stored in connection configuration, returned by any route,

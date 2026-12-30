@@ -223,6 +223,9 @@ var routeRules = func() []api.RouteRule {
 		gateway(tenantRule(post, "/api/v1/mcp/connections/{id}/invoke", api.RouteAuthenticated)),
 		// Policy-rule dry run: describes the connection's rules, so operators only.
 		tenantRule(post, "/api/v1/mcp/connections/{id}/rules/test", api.RouteOperator),
+		// Schema drift quarantine: operators read it, only admins accept a new digest.
+		tenantRule(get, "/api/v1/mcp/connections/{id}/schema-quarantine", api.RouteOperator),
+		tenantRule(post, "/api/v1/mcp/connections/{id}/schema-quarantine/accept", api.RouteAdmin),
 		tenantRule([]string{http.MethodGet, http.MethodPost, http.MethodDelete}, "/api/v1/mcp/connections/{id}/authorization", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/mcp/connections/{id}/authorization/complete", api.RouteAuthenticated),
 		gateway(tenantRule(post, "/api/v1/iam/native/bindings/{id}/read", api.RouteAuthenticated)),

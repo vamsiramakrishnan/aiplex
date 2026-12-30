@@ -332,6 +332,8 @@ func extendToolAndInfraModules(available map[string]*httpModule, h *api.Connecte
 			r.Post("/{id}/registration", h.RegisterTool)
 			r.Post("/{id}/invoke", h.NativeTool)
 			r.Post("/{id}/rules/test", h.TestToolRules)
+			r.Get("/{id}/schema-quarantine", h.GetSchemaQuarantine)
+			r.Post("/{id}/schema-quarantine/accept", h.AcceptSchemaDigest)
 			r.Post("/{id}/authorization", h.StartToolAuthorization)
 			r.Post("/{id}/authorization/complete", h.CompleteToolAuthorization)
 			r.Get("/{id}/authorization", h.GetToolAuthorization)

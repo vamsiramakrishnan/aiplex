@@ -419,6 +419,9 @@ var completionTable = map[string][]idSource{
 	"tool-auth register":           {srcToolConnections},
 	"tool-auth complete":           {srcToolConnections},
 
+	"mcp connections schema":        {srcToolConnections},
+	"mcp connections accept-schema": {srcToolConnections},
+
 	"skills get":        {srcSharedSkills},
 	"skills pull":       {srcSharedSkills},
 	"skills publish":    {srcSharedSkills},

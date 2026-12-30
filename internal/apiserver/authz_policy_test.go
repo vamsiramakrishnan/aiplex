@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/api"
 )
 
 // Intended authorization policy for every mounted route, written
@@ -402,17 +404,19 @@ var intendedRoutePolicy = map[string]string{
 	"DELETE /api/v1/a2a/connections/{id}/quarantine": "op/t",
 
 	// MCPlex.
-	"GET /api/v1/mcp/connections":                              "op/t",
-	"GET /api/v1/mcp/connections/{id}":                         "op/t",
-	"PUT /api/v1/mcp/connections/{id}":                         "op/t",
-	"DELETE /api/v1/mcp/connections/{id}":                      "op/t",
-	"POST /api/v1/mcp/connections/{id}/registration":           "op/t",
-	"POST /api/v1/mcp/connections/{id}/invoke":                 "auth/t+grant",
-	"POST /api/v1/mcp/connections/{id}/rules/test":             "op/t",
-	"GET /api/v1/mcp/connections/{id}/authorization":           "auth/t+grant",
-	"POST /api/v1/mcp/connections/{id}/authorization":          "auth/t+grant",
-	"DELETE /api/v1/mcp/connections/{id}/authorization":        "auth/t+grant",
-	"POST /api/v1/mcp/connections/{id}/authorization/complete": "auth/t+grant",
+	"GET /api/v1/mcp/connections":                                "op/t",
+	"GET /api/v1/mcp/connections/{id}":                           "op/t",
+	"PUT /api/v1/mcp/connections/{id}":                           "op/t",
+	"DELETE /api/v1/mcp/connections/{id}":                        "op/t",
+	"POST /api/v1/mcp/connections/{id}/registration":             "op/t",
+	"POST /api/v1/mcp/connections/{id}/invoke":                   "auth/t+grant",
+	"POST /api/v1/mcp/connections/{id}/rules/test":               "op/t",
+	"GET /api/v1/mcp/connections/{id}/schema-quarantine":         "op/t",
+	"POST /api/v1/mcp/connections/{id}/schema-quarantine/accept": "admin/t",
+	"GET /api/v1/mcp/connections/{id}/authorization":             "auth/t+grant",
+	"POST /api/v1/mcp/connections/{id}/authorization":            "auth/t+grant",
+	"DELETE /api/v1/mcp/connections/{id}/authorization":          "auth/t+grant",
+	"POST /api/v1/mcp/connections/{id}/authorization/complete":   "auth/t+grant",
 
 	// SkillsPlex.
 	"GET /api/v1/skills/servers":                 "op/g",
@@ -753,5 +757,18 @@ func TestRouteAuthorizationMatrix(t *testing.T) {
 	})
 	for _, f := range failures {
 		t.Errorf("%-60s %-14s %s", f.route, f.caller, f.detail)
+	}
+}
+
+// The accept handler also checks for an administrator, so the matrix cannot see
+// a weakened route rule. Check the rules themselves.
+func TestSchemaQuarantineRouteRules(t *testing.T) {
+	cfg := api.RoutePolicyConfig{Rules: routeRules}
+	const route = "/api/v1/mcp/connections/{id}/schema-quarantine"
+	if got := cfg.Lookup(http.MethodGet, route).Access; got != api.RouteOperator {
+		t.Errorf("GET rule = %s, want %s", got, api.RouteOperator)
+	}
+	if got := cfg.Lookup(http.MethodPost, route+"/accept").Access; got != api.RouteAdmin {
+		t.Errorf("accept rule = %s, want %s", got, api.RouteAdmin)
 	}
 }

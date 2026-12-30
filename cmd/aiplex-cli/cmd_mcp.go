@@ -49,7 +49,7 @@ func mcpConnectionsCmd() *cobra.Command {
 		Example: `  aiplex mcp connections list
   aiplex mcp connections test local-tools`,
 	}
-	cmd.AddCommand(mcpConnListCmd(), mcpConnGetCmd(), mcpConnAddCmd(), mcpConnDeleteCmd(), mcpConnTestCmd(), mcpConnCallCmd(), mcpConnRulesCmd())
+	cmd.AddCommand(mcpConnListCmd(), mcpConnGetCmd(), mcpConnAddCmd(), mcpConnDeleteCmd(), mcpConnTestCmd(), mcpConnCallCmd(), mcpConnRulesCmd(), mcpConnSchemaCmd(), mcpConnAcceptSchemaCmd())
 	registerLister("mcp connections", func(ctx context.Context, c *aiplex.Client) ([]string, error) {
 		return resourceIDs(ctx, c, aiplex.ToolConnections)
 	})
