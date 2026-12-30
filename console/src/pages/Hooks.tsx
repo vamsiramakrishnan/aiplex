@@ -32,6 +32,13 @@ function scopeLabel(spec: unknown): string {
   const id = str(scope?.id)
   return id ? `${kind}:${id}` : kind
 }
+// A policy without a mode enforces. A mode that cannot be read is unknown, never assumed to enforce.
+function modeLabel(spec: unknown): string {
+  const doc = obj(spec)
+  if (!doc) return 'unknown'
+  if (doc.mode === undefined || doc.mode === '') return 'enforce'
+  return str(doc.mode) ?? 'unknown'
+}
 function hookSummaries(spec: unknown): { key: string; text: string }[] | null {
   const hooks = obj(spec)?.hooks
   if (!Array.isArray(hooks)) return null
@@ -88,6 +95,7 @@ export default function Hooks() {
         <ul className="list-disc space-y-1 pl-5 text-sm text-muted">
           <li>Scopes add hooks and never remove them: a narrower policy (access point, model surface, tool connection) runs after the tenant policy and cannot turn it off.</li>
           <li>Streaming: when a response hook applies and the request streams, the policy&apos;s <Code>streaming</Code> setting decides. <Code>deny</Code> (the default) refuses the request before it is sent, with a message asking for a non-streaming request. <Code>buffer</Code> reads the whole response (up to 8 MiB) before re-emitting it, so time to first token becomes the time to the whole response, and only OpenAI Chat, Anthropic Messages, OpenAI Responses and Gemini streams are accepted: any other streamed format is refused. <Code>passthrough_uninspected</Code> relays the stream unchanged and uninspected. <Code>incremental</Code> forwards the stream as it arrives and holds back the newest <Code>hold_back_bytes</Code> of text (default 1024, 256 to 8192) while deny hooks check it; only local hooks that can deny are allowed, and a refusal after part of the answer reached the caller is recorded as <Code>partial_delivery</Code>, not withheld. It is a bound, not a proof: a match longer than <Code>hold_back_bytes</Code> can reach the caller.</li>
+          <li>Shadow mode: a policy with <Code>mode: shadow</Code> runs beside enforcing policies, records what it would decide and never changes a request or response, and Fleet refuses a rollout that names one.</li>
           <li>Hook decisions are not part of QuotaPlex replay: a retried request with the same idempotency key runs the hooks again.</li>
           <li>Redaction is pattern matching, not a guarantee that personal data or secrets are removed.</li>
         </ul>
@@ -107,6 +115,7 @@ export default function Hooks() {
               <tr>
                 <Th>ID</Th>
                 <Th>Scope</Th>
+                <Th>Mode</Th>
                 <Th>Hooks</Th>
                 <Th align="right">Revision</Th>
                 <Th><span className="sr-only">Actions</span></Th>
@@ -152,6 +161,7 @@ function Row({ record: p, stale, editing, onEdit, onTest, onChanged, onReload }:
     <tr className="align-top">
       <Td mono wrap>{p.id}</Td>
       <Td mono wrap>{scopeLabel(p.spec)}</Td>
+      <Td>{modeLabel(p.spec)}</Td>
       <Td>{hooks === null ? 'unknown' : hooks.length === 0 ? 'none' : <ul className="space-y-0.5">{hooks.map((h) => <li key={h.key}>{h.text}</li>)}</ul>}</Td>
       <Td numeric>{known ? p.revision : 'unknown'}</Td>
       <Td className="whitespace-nowrap">
@@ -165,7 +175,7 @@ function Row({ record: p, stale, editing, onEdit, onTest, onChanged, onReload }:
     </tr>
     {confirming && !conflict && (
       <ConfirmAction
-        colSpan={5}
+        colSpan={6}
         message={<>Delete hook policy <strong>{p.id}</strong>? Traffic it covers is no longer inspected by its hooks.</>}
         pending={remove.isPending}
         pendingLabel="Deleting…"
@@ -175,7 +185,7 @@ function Row({ record: p, stale, editing, onEdit, onTest, onChanged, onReload }:
       />
     )}
     {conflict && <tr>
-      <Td colSpan={5}>
+      <Td colSpan={6}>
         {errorStatus(remove.error) === 404 ? (
           <Notice tone="denied" role="alert">
             <p>This hook policy no longer exists. Nothing was deleted.</p>

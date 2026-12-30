@@ -58,3 +58,17 @@ it('shows saved hook decisions, evaluated revisions, and bounded receipt detail 
   expect(screen.getByText('request · allow · revision unknown')).toBeVisible()
   expect(screen.getAllByText('Response withheld.')).toHaveLength(1)
 })
+
+it('marks a shadow hook result so it is not read as an enforced decision', async () => {
+  vi.spyOn(api, 'authenticatedRequest').mockResolvedValue({
+    request_id: 'root', exchanges: [{record_id: 'r1', request_id: 'root', inspection: {decision: 'allow', results: [
+      {id: 'trial/redact', type: 'redact', phase: 'request', decision: 'allow', shadow: true, rules: [{id: 'would_deny', count: 1}]},
+    ]}}],
+  })
+  show(<RequestExplanation />)
+  fireEvent.change(screen.getByLabelText('Request ID'), {target: {value: 'root'}})
+  fireEvent.click(screen.getByRole('button', {name: 'Explain request'}))
+  fireEvent.click(await screen.findByText('allow'))
+  expect(screen.getByText('request · shadow allow · revision unknown')).toBeVisible()
+  expect(screen.getByText('would_deny (1)')).toBeVisible()
+})

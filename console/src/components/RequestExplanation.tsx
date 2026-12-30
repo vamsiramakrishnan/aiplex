@@ -6,6 +6,8 @@ import { ErrorPanel } from './UsageError'
 import { Button, Code, Field, Loading, Notice, Section, StatusBadge, Table, Td, Th, inputClass, type Tone } from './ui'
 
 type Exchange = NonNullable<Explanation['exchanges']>[number]
+// A shadow result records what a shadow policy would have decided; it never changed the request.
+type HookResult = NonNullable<NonNullable<Exchange['inspection']>['results']>[number] & { shadow?: boolean }
 
 function attestationTone(status: string): Tone {
   if (status === 'verified') return 'ok'
@@ -17,7 +19,7 @@ function InspectionDetails({exchange}: {exchange: Exchange}) {
   const inspection = exchange.inspection
   if (!inspection) return <span className="text-muted">Unknown</span>
 
-  const rows = inspection.results ?? []
+  const rows: HookResult[] = inspection.results ?? []
   return <details>
     <summary className="cursor-pointer">{inspection.decision || 'Unknown'}{inspection.omitted_results ? ' (partial detail)' : ''}</summary>
     <div className="mt-2 space-y-2">
@@ -27,7 +29,7 @@ function InspectionDetails({exchange}: {exchange: Exchange}) {
       {inspection.omitted_results ? <p>Hook results omitted: {inspection.omitted_results}</p> : null}
       {rows.length ? <ul className="space-y-2">{rows.map((hook, i) => <li key={i}>
         <div className="font-mono">{hook.id}</div>
-        <div>{hook.phase} · {hook.decision}{hook.fail_open_used && ' (failed open)'} · revision {hook.policy_revision ?? 'unknown'}</div>
+        <div>{hook.phase} · {hook.shadow && <>shadow </>}{hook.decision}{hook.fail_open_used && ' (failed open)'} · revision {hook.policy_revision ?? 'unknown'}</div>
         {(hook.rules ?? []).map(rule => <div key={rule.id}>{rule.id} ({rule.count})</div>)}
       </li>)}</ul> : <p>No individual hook results were recorded.</p>}
     </div>
