@@ -1,8 +1,12 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.4.1/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [2.5.0] - 2026-12-30
+
+A model call costs less: 4.9x less time and 45x less memory per call in the in-process gateway benchmark with memory stores, and 2.1x less time and 4.4x less memory with SQLite stores. Behaviour is unchanged; the numbers are from in-process benchmarks against a fake provider, not from a deployment.
 
 ### Changed
 
@@ -1117,7 +1121,9 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.1...v2.5.0
+[2.4.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.3...v2.4.0
 [2.3.3]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.1...v2.3.2
