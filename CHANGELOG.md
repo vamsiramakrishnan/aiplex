@@ -1,8 +1,20 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.4.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.4.1/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [2.4.1] - 2026-12-30
+
+### Fixed
+
+- Saving a shadow hook policy through a client that drops its mode can no longer turn on enforcement. An edit must explicitly keep shadow mode or select enforcement. A rejected edit leaves the revision unchanged.
+- Strict readers can send `X-AIPlex-Inspection-View: enforcing` to omit shadow observations from inspection previews, usage records and request explanations, including history. Default responses retain the full evidence.
+- The usage contract now describes the actual unknown cost response, which contains only `basis: unknown`. Known costs still require a scale. Replace older validators that require a scale for unknown costs.
+
+### Upgrade
+
+Finish upgrading all policy writers and serving replicas before enabling shadow policies. [Read the rollback steps](https://github.com/vamsiramakrishnan/aiplex/blob/v2.4.1/docs/compatibility.md#upgrade-from-233) before returning to 2.3.3. Removing just the mode from a shadow policy would enforce its hooks.
 
 ## [2.4.0] - 2026-12-30
 

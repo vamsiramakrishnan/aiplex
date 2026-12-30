@@ -1,0 +1,6 @@
+{
+  "name": "aiplex-shadow-compat-acceptance",
+  "private": true,
+  "type": "module",
+  "devDependencies": {"ajv": "8.17.1"}
+}

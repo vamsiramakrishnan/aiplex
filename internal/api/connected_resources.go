@@ -124,6 +124,9 @@ func (h *ConnectedHandler) putResource(w http.ResponseWriter, r *http.Request, t
 		writeResourceValidationError(w, r, e)
 		return
 	}
+	if kind == HookPolicyKind && expected != 0 && !h.checkHookPolicyReplacement(w, r, tenant, id, payload, expected) {
+		return
+	}
 	rec, e := h.Store.Put(r.Context(), resources.Record{TenantID: tenant, Kind: kind, ID: id, Spec: payload}, expected)
 	if e != nil {
 		resourceError(w, r, e)

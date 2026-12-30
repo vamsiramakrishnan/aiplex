@@ -93,6 +93,9 @@ func (h *ConnectedHandler) PreviewInspection(w http.ResponseWriter, r *http.Requ
 	}
 	view := hooks.PreviewTarget(policies, target)
 	view.AccessPointRevision = revision
+	if enforcingView(w, r) {
+		view.ShadowHooks = nil
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, 200, view)
 }

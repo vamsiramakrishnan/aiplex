@@ -1,5 +1,7 @@
 package main
 
+import "github.com/vamsiramakrishnan/aiplex/internal/api"
+
 func init() {
 	operations = append(operations, enterpriseOperations...)
 }
@@ -115,6 +117,7 @@ var enterpriseOperations = []operation{
 	},
 	{
 		ID:          "recordUsageProductivity",
+		Headers:     []string{api.InspectionViewHeader},
 		Method:      "post",
 		Path:        "/api/v1/usage/productivity",
 		Access:      "authenticated",

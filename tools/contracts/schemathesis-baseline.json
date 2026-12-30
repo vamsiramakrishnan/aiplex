@@ -174,24 +174,6 @@
       "last_seen": "2026-12-17"
     },
     {
-      "id": "062ae0",
-      "operation": "GET /api/v1/usage/records",
-      "check": "response_schema_conformance",
-      "failure": "JsonSchemaError",
-      "signature": "properties/records/items/properties/cost/required",
-      "first_seen": "2026-12-17",
-      "last_seen": "2026-12-17"
-    },
-    {
-      "id": "f976c5",
-      "operation": "GET /api/v1/usage/records/{id}",
-      "check": "response_schema_conformance",
-      "failure": "JsonSchemaError",
-      "signature": "properties/cost/required",
-      "first_seen": "2026-12-17",
-      "last_seen": "2026-12-17"
-    },
-    {
       "id": "719c0c",
       "operation": "GET /api/v1/usage/summary",
       "check": "response_schema_conformance",
@@ -206,15 +188,6 @@
       "check": "not_a_server_error",
       "failure": "ServerError",
       "signature": "503",
-      "first_seen": "2026-12-17",
-      "last_seen": "2026-12-17"
-    },
-    {
-      "id": "a744a4",
-      "operation": "POST /api/v1/usage/productivity",
-      "check": "response_schema_conformance",
-      "failure": "JsonSchemaError",
-      "signature": "properties/cost/required",
       "first_seen": "2026-12-17",
       "last_seen": "2026-12-17"
     }

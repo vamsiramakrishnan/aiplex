@@ -75,7 +75,11 @@ func (h *UsageHandler) PostProductivity(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	JSON(w, http.StatusCreated, rec)
+	response := rec // Recorder.Submit may still be reading rec.
+	if enforcingView(w, r) {
+		response.Hooks = enforcingHooks(response.Hooks)
+	}
+	JSON(w, http.StatusCreated, response)
 }
 
 func (h *UsageHandler) authorizeProductivityCaller(w http.ResponseWriter, r *http.Request) (string, *models.WIFIdentity, bool) {

@@ -501,6 +501,11 @@ func (h *UsageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 			page.Records[i].RedactRouting()
 		}
 	}
+	if enforcingView(w, r) {
+		for i := range page.Records {
+			page.Records[i].Hooks = enforcingHooks(page.Records[i].Hooks)
+		}
+	}
 	JSON(w, http.StatusOK, page)
 }
 
@@ -590,6 +595,9 @@ func (h *UsageHandler) GetRecord(w http.ResponseWriter, r *http.Request) {
 		h.maskRecord(tenant, &record)
 	} else if visibility != nil {
 		record.RedactRouting()
+	}
+	if enforcingView(w, r) {
+		record.Hooks = enforcingHooks(record.Hooks)
 	}
 	detail := usageRecordDetail{Record: record}
 	if h.Feedback != nil {

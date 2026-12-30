@@ -30712,10 +30712,24 @@
         },
         "title": "UsageCost",
         "required": [
-          "basis",
-          "scale"
+          "basis"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "basis": {
+              "const": "unknown"
+            }
+          }
+        },
+        "then": {
+          "maxProperties": 1
+        },
+        "else": {
+          "required": [
+            "scale"
+          ]
+        }
       },
       "UsageCounters": {
         "type": "object",
@@ -31454,10 +31468,24 @@
                     }
                   },
                   "required": [
-                    "basis",
-                    "scale"
+                    "basis"
                   ],
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "if": {
+                    "properties": {
+                      "basis": {
+                        "const": "unknown"
+                      }
+                    }
+                  },
+                  "then": {
+                    "maxProperties": 1
+                  },
+                  "else": {
+                    "required": [
+                      "scale"
+                    ]
+                  }
                 },
                 "provider_limits": {
                   "type": [
@@ -32516,10 +32544,24 @@
               }
             },
             "required": [
-              "basis",
-              "scale"
+              "basis"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "if": {
+              "properties": {
+                "basis": {
+                  "const": "unknown"
+                }
+              }
+            },
+            "then": {
+              "maxProperties": 1
+            },
+            "else": {
+              "required": [
+                "scale"
+              ]
+            }
           },
           "provider_limits": {
             "type": [
@@ -33565,10 +33607,24 @@
               }
             },
             "required": [
-              "basis",
-              "scale"
+              "basis"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "if": {
+              "properties": {
+                "basis": {
+                  "const": "unknown"
+                }
+              }
+            },
+            "then": {
+              "maxProperties": 1
+            },
+            "else": {
+              "required": [
+                "scale"
+              ]
+            }
           },
           "provider_limits": {
             "type": [
@@ -41608,6 +41664,18 @@
         "operationId": "previewInspection",
         "parameters": [
           {
+            "description": "Omit shadow hooks and their results from this response only. By default the response includes shadow evidence.",
+            "in": "header",
+            "name": "X-AIPlex-Inspection-View",
+            "required": false,
+            "schema": {
+              "enum": [
+                "enforcing"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "in": "query",
             "name": "surface",
             "schema": {
@@ -46939,7 +47007,20 @@
       "post": {
         "description": "Record metadata-only developer productivity metrics attributed strictly to the verified caller.",
         "operationId": "recordUsageProductivity",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "Omit shadow hooks and their results from this response only. By default the response includes shadow evidence.",
+            "in": "header",
+            "name": "X-AIPlex-Inspection-View",
+            "required": false,
+            "schema": {
+              "enum": [
+                "enforcing"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -46985,6 +47066,18 @@
       "get": {
         "operationId": "queryUsageRecords",
         "parameters": [
+          {
+            "description": "Omit shadow hooks and their results from this response only. By default the response includes shadow evidence.",
+            "in": "header",
+            "name": "X-AIPlex-Inspection-View",
+            "required": false,
+            "schema": {
+              "enum": [
+                "enforcing"
+              ],
+              "type": "string"
+            }
+          },
           {
             "in": "query",
             "name": "access_point_id",
@@ -47285,6 +47378,18 @@
               "minLength": 1,
               "type": "string"
             }
+          },
+          {
+            "description": "Omit shadow hooks and their results from this response only. By default the response includes shadow evidence.",
+            "in": "header",
+            "name": "X-AIPlex-Inspection-View",
+            "required": false,
+            "schema": {
+              "enum": [
+                "enforcing"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -47329,6 +47434,18 @@
             "required": true,
             "schema": {
               "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Omit shadow hooks and their results from this response only. By default the response includes shadow evidence.",
+            "in": "header",
+            "name": "X-AIPlex-Inspection-View",
+            "required": false,
+            "schema": {
+              "enum": [
+                "enforcing"
+              ],
               "type": "string"
             }
           }

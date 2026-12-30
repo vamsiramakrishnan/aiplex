@@ -12,6 +12,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 	sdk "github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -68,6 +69,42 @@ func TestTypesWithTheirOwnJSONAreDescribed(t *testing.T) {
 	}
 	for _, typ := range publishedTypes() {
 		walk(typ)
+	}
+}
+
+func TestCostSchemaMatchesWirePrecision(t *testing.T) {
+	schemas, err := buildSchemas("../..", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := schemas["UsageCost"].(*jsonschema.Schema).Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cost := range []usageledger.Cost{
+		usageledger.UnknownCost(),
+		usageledger.CachedCost(),
+		{Basis: usageledger.BasisSettled, Currency: "USD", Amount: "14", Scale: 6},
+	} {
+		raw, err := json.Marshal(cost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal(raw, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(wire); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if cost.Basis == usageledger.BasisUnknown {
+			wire["scale"] = float64(0)
+		} else {
+			delete(wire, "scale")
+		}
+		if err := schema.Validate(wire); err == nil {
+			t.Errorf("accepted inconsistent precision: %v", wire)
+		}
 	}
 }
 

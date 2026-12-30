@@ -4,9 +4,12 @@ package v1compat
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -40,7 +43,38 @@ func TestReleasedControlPlane(t *testing.T) {
 	}
 	before := document(t, baseline)
 	t.Logf("v0.9.0 baseline covers %d paths and %d named schemas", len(obj(before["paths"])), len(schemas(before)))
-	for _, problem := range incompatibilities(before, document(t, current)) {
+	next := document(t, current)
+	checkUsageCostBranches(t, schemas(next))
+	for _, problem := range incompatibilities(before, next) {
 		t.Errorf("%s. Preserve the v1 contract or publish a versioned replacement.", problem)
+	}
+}
+
+// v0.9.0 Cost.MarshalJSON and its wire test already required unknown costs
+// to contain only basis. Its generated schema required scale unconditionally.
+// Check the exact correction, then compare the known-cost branch against the
+// unmodified release. No other field, type, operation or request is exempt.
+func checkUsageCostBranches(t *testing.T, current object) {
+	t.Helper()
+	for _, path := range []string{
+		"UsageCost",
+		"UsageRecord.properties.cost",
+		"UsageRecordDetail.properties.cost",
+		"UsagePage.properties.records.items.properties.cost",
+	} {
+		cost := current
+		for _, key := range strings.Split(path, ".") {
+			cost = obj(cost[key])
+		}
+		if !reflect.DeepEqual(cost["required"], []any{"basis"}) ||
+			!reflect.DeepEqual(cost["if"], object{"properties": object{"basis": object{"const": "unknown"}}}) ||
+			!reflect.DeepEqual(cost["then"], object{"maxProperties": json.Number("1")}) ||
+			!reflect.DeepEqual(cost["else"], object{"required": []any{"scale"}}) {
+			t.Fatalf("%s must omit scale only for unknown costs", path)
+		}
+		cost["required"] = append(list(cost["required"]), list(obj(cost["else"])["required"])...)
+		delete(cost, "if")
+		delete(cost, "then")
+		delete(cost, "else")
 	}
 }

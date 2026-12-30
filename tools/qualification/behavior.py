@@ -336,6 +336,9 @@ CONTRACTS = {
         "internal/api": (
             "TestHookPolicyDryRunNeverRecords", "TestRoutedModelRunsRequestHooksOnce",
             "TestDefaultMemoryRulesRefuseSecretsAndMaskPersonalData",
+            "TestReplacingShadowPolicyRequiresExplicitMode", "TestLegacyEnforcingHookPolicyWritesStillWork",
+            "TestShadowPreservesTokenAndMoneyAdmission", "TestEnforcingInspectionView",
+            "TestImplicitHookModeRequiresCheckedRevision", "TestImplicitHookModeLookupFailure",
         ),
     },
     "batch.models": {
