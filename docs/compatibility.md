@@ -15,6 +15,19 @@ A patch may correct behaviour that allowed an unauthorised request, accepted inv
 
 The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
 
+## Upgrade from 2.4.0
+
+Upgrade every replica that handles hook policy writes before allowing older
+clients to edit policies. A 2.4.0 server can turn a shadow policy into an
+enforcing policy when a writer omits the mode. On 2.4.1 a replacement must
+explicitly keep `mode: shadow` or select `mode: enforce`. Check the revisions of
+policies edited before the upgrade. The server cannot infer their prior intent.
+
+For clients that reject new response fields, see [shadow compatibility](request-hooks.md#shadow-compatibility-and-rollback).
+The response view requires 2.4.1 on the replica serving the read. Use the
+[corrected usage cost schema](control-plane-contract.md#reading-usage-costs)
+to validate unknown amounts. No database migration is needed from 2.4.0.
+
 ## Upgrade from 2.3.3
 
 Replicas of 2.3.3 and of this release can use one database at the same time, so a rolling
@@ -32,7 +45,7 @@ From 2.3.0, 2.3.1 or 2.3.2, also read [Upgrade from 2.3.0](#upgrade-from-230).
 
 **While both versions run**
 
-- Do not save a hook policy with `mode: shadow`, `streaming: incremental` or `hold_back_bytes`.
+- Do not save a hook policy with any `mode` field (even `enforce`), `streaming: incremental` or `hold_back_bytes`.
   2.3.3 refuses a hook policy with a value or field it does not know, and then every call of
   that tenant that the policy covers.
 - `AIPLEX_BREAKER_BACKEND=store` [shares circuit breakers](reliability-and-routing.md#shared-circuit-breakers)
@@ -41,13 +54,20 @@ From 2.3.0, 2.3.1 or 2.3.2, also read [Upgrade from 2.3.0](#upgrade-from-230).
 - Replicas of 2.3.3 refuse `message/send` and `message/stream` on the A2A gateway, and do not
   answer MCP sampling requests during a tool call.
 
-A hook result in usage records and request explanations can now carry `shadow: true`, and an
-inspection preview `shadow_hooks`. Both appear only when a policy with `mode: shadow` applies.
-A client that refuses unknown response keys has to accept them before you save such a policy.
+An inspection preview can include `shadow_hooks`. Past usage records and request
+explanations can still contain `shadow: true` after you remove the policy.
 
-**Rollback.** 2.3.3 works with the records of this release, with one exception: take
-`mode`, `streaming: incremental` and `hold_back_bytes` out of every hook policy first. Quarantine records,
-A2A context owners and client verifications stay stored and are not used by 2.3.3.
+**Rollback.** Stop policy edits. Use the newer server to remove entire shadow
+policies first. Removing their mode alone would enforce them. For retained
+enforcing policies omit `mode`, revert incremental streaming and remove
+`hold_back_bytes`. Check the resulting previews before restoring 2.3.3 traffic.
+
+Keep a backup and suspend cost backfills on 2.3.3 for shadow-era rows. Old
+readers drop the shadow marker and can still show the underlying rule. A
+backfill that rewrites the whole record through the old type can erase that
+marker. The [rollback test](shadow-cross-version-acceptance.md) covers reading
+the original records and adding new ones. Quarantines, A2A context owners and
+client verifications stay stored and are unused by 2.3.3.
 
 ## Upgrade from 2.3.0
 

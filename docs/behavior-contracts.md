@@ -390,6 +390,11 @@ strings of a stored memory value: its names and numbers are inspected, and
 refused if they hold a secret. Times and serial numbers are no card numbers. A
 dry run leaves no policy result in the ledger.
 
+A shadow policy cannot change enforcement, token or money admission, or
+settlement. An edit that omits the mode cannot promote it. Readers that ask
+for enforcing results alone must never see a shadow decision presented as
+enforcement. Reading either view preserves the original ledger evidence.
+
 ### `batch.models` Ask for the rights to every model of a batch
 
 A batch needs the caller's rights to every model that it runs on. Take the

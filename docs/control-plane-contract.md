@@ -21,6 +21,17 @@ Both top-up routes return `200` and the current adjustment. An identical retry a
 `X-Aiplex-Top-Up-Status: unchanged`. The v1 schema retains the original `201` response for compatibility.
 Treat `409 TOP_UP_CONFLICT` or `409 TOP_UP_RETIRED` as a reason to reconcile the portal grant before retrying.
 
+## Reading usage costs
+
+An unknown cost contains only `{"basis":"unknown"}`. Skip it when adding
+known amounts and keep a separate count of unknown costs. A cache hit has
+a known amount of `"0"` and a scale of `0`. Every known cost carries a scale.
+
+The 2.3.3 and 2.4.0 documents required `scale` even on unknown costs.
+Strict validators using those documents can reject usage pages, record details
+and productivity receipts. Use the corrected OpenAPI document for these
+responses. The server sends the same cost object as before.
+
 ## Source and regeneration
 
 The runtime Go DTOs remain the source of truth. The operation manifest in

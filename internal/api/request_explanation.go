@@ -20,6 +20,7 @@ func (h *UsageHandler) ExplainRequest(w http.ResponseWriter, r *http.Request) {
 		usageQueryError(w, r, "expected one valid request ID and no query parameters")
 		return
 	}
+	enforcingOnly := enforcingView(w, r)
 	out := usageledger.Explanation{RequestID: root, Exchanges: []usageledger.ExchangeEvidence{}}
 	// Look up the root and then walk children breadth-first. Store filters apply
 	// to every edge; correlation can never widen the caller's visibility.
@@ -55,6 +56,9 @@ func (h *UsageHandler) ExplainRequest(w http.ResponseWriter, r *http.Request) {
 					rec.RedactRouting()
 				}
 				entry := usageledger.ExchangeFacts(rec)
+				if enforcingOnly {
+					entry.Inspection = enforcingHooks(entry.Inspection)
+				}
 				if entry.AttemptID != "" && h.VisibleQuotaState != nil {
 					entry.QuotaState = h.VisibleQuotaState(r, tenant, entry.AttemptID)
 				}

@@ -894,6 +894,34 @@ The Go SDK has `ListHookPolicies`, `GetHookPolicy`, `PutHookPolicy`,
 `DeleteHookPolicy` and `TestHookPolicy`. `aiplex dev` starts with no hook
 policy. See `examples/hooks/`.
 
+## Shadow compatibility and rollback
+
+The v2.3.3 Go, Python and TypeScript SDKs accept responses with shadow
+evidence. The old Go type drops the marker. Use a current reader if you need
+to distinguish individual observations. Removing a shadow policy leaves
+historical results in the ledger.
+
+Strict validators with the v2.3.3 schema reject new keys. Prefer the current
+schema. For a reader that must keep the old inspection shape, send
+`X-AIPlex-Inspection-View: enforcing` on the affected requests, either from
+the reader or its gateway. For example, add the header to
+`GET /api/v1/usage/records/{id}`. In 2.4.1 this omits whole shadow results
+from usage lists, details and explanations, and omits `shadow_hooks` from
+previews. Productivity receipts have no hooks today. The header changes only
+the response. It preserves enforcement, accounting and stored evidence.
+Default responses still include shadow results. The header cannot repair the
+old schema's separate [unknown cost error](control-plane-contract.md#reading-usage-costs).
+
+The v2.3.3 Go SDK drops the policy mode on read. Saving that typed object on
+2.4.0 can activate enforcement. On 2.4.1 an edit to a shadow policy must
+explicitly set `mode: shadow` or `mode: enforce`. Otherwise the server returns
+400 `INVALID_SPEC` without changing the stored revision. Legacy creates and
+edits to enforcing policies can still omit the mode.
+
+Follow the [upgrade and rollback steps](compatibility.md#upgrade-from-233).
+A 2.3.3 server refuses policies containing any mode. Delete shadow policies
+through the newer server before rollback. Never remove just their mode.
+
 ## Provider-side guardrails
 
 AIPlex hooks are separate from provider guardrails (Bedrock `guardrailConfig`,

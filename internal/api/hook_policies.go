@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -62,6 +64,34 @@ func (h *ConnectedHandler) validateHookPolicy(ctx context.Context, tenant, id st
 		}
 	}
 	return nil
+}
+
+// Older typed clients discard mode on read. An implicit mode may only
+// replace a policy already enforcing at the exact revision Store.Put will
+// compare. A create-only Put cannot replace an existing policy.
+func (h *ConnectedHandler) checkHookPolicyReplacement(w http.ResponseWriter, r *http.Request, tenant, id string, raw []byte, expected uint64) bool {
+	var next, previous struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal(raw, &next); err != nil {
+		writeResourceValidationError(w, r, err)
+		return false
+	}
+	if next.Mode != "" {
+		return true // validateHookPolicy already checked the explicit mode.
+	}
+	stored, err := h.Store.Get(r.Context(), tenant, hooks.Kind, id)
+	switch {
+	case errors.Is(err, resources.ErrNotFound), err == nil && stored.Revision != expected:
+		resourceError(w, r, resources.ErrConflict)
+	case err != nil:
+		writeResourceValidationError(w, r, referenceUnavailable(err))
+	case json.Unmarshal(stored.Spec, &previous) != nil || (previous.Mode != "" && previous.Mode != hooks.ModeEnforce):
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "replacing a shadow or unreadable hook policy requires explicit mode: shadow or enforce")
+	default:
+		return true
+	}
+	return false
 }
 
 // HookPolicyTestRequest is the body of POST /api/v1/hooks/policies/{id}/test.

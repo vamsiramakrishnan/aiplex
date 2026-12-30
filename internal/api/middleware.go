@@ -202,7 +202,7 @@ func CORS(allowedOrigins ...string) func(http.Handler) http.Handler {
 				if allow != "*" {
 					// Named Console origins can send revision-checked edits and correlate
 					// managed calls. Keep the development wildcard's request policy intact.
-					headers += ", If-Match, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate"
+					headers += ", If-Match, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate, " + InspectionViewHeader
 				}
 				w.Header().Set("Access-Control-Allow-Headers", headers)
 				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, "+AccessPointRequestIDHeader+", "+UpstreamRequestIDHeader+", "+errorcode.Header+", X-Aiplex-Attempt-ID, Retry-After, ETag")
@@ -332,7 +332,7 @@ func DevelopmentCORS(allowedOrigins ...string) func(http.Handler) http.Handler {
 			if hasSingleOrigin && devOriginAllowed(origins[0], allowedOrigins) && (hostAllowed || hasBearer) {
 				w.Header().Set("Access-Control-Allow-Origin", origins[0])
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				headers := "Authorization, Content-Type, X-Request-Id, Idempotency-Key, X-Aiplex-Funding-Account, X-Aiplex-Operation-Id, MCP-Protocol-Version, If-Match, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate"
+				headers := "Authorization, Content-Type, X-Request-Id, Idempotency-Key, X-Aiplex-Funding-Account, X-Aiplex-Operation-Id, MCP-Protocol-Version, If-Match, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate, " + InspectionViewHeader
 				w.Header().Set("Access-Control-Allow-Headers", headers)
 				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, "+AccessPointRequestIDHeader+", "+UpstreamRequestIDHeader+", "+errorcode.Header+", X-Aiplex-Attempt-ID, Retry-After, ETag")
 				w.Header().Set("Access-Control-Max-Age", "86400")

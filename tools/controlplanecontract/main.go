@@ -131,12 +131,12 @@ var operations = []operation{
 	{ID: "deleteBudget", Method: "delete", Path: "/api/v1/budgets/{id}", Access: "admin", Go: "DeleteBudget", Python: "delete_budget", TypeScript: "deleteBudget", IfMatch: ifMatchRequired},
 	{ID: "getBudgetStatus", Method: "get", Path: "/api/v1/budgets/{id}/status", Access: "authenticated", Response: "BudgetStatus", Go: "GetBudgetStatus", Python: "get_budget_status", TypeScript: "getBudgetStatus", Query: []string{"scope_key", "model", "include_top_spenders", "include_zero_usage_seats", "roster_id"}, Description: "Top spenders and zero-usage seats are summed from the usage ledger, which takes longer the more calls the window holds. Both need the admin role."},
 	{ID: "previewBudget", Method: "post", Path: "/api/v1/budgets/preview", Access: "admin", Response: "BudgetPreview", Request: "BudgetPreviewRequest", Go: "PreviewBudgets", Python: "preview_budget", TypeScript: "previewBudget"},
-	{ID: "queryUsageRecords", Method: "get", Path: "/api/v1/usage/records", Access: "authenticated", Response: "UsagePage", Go: "QueryUsageRecords", Python: "list_usage_records", TypeScript: "listUsageRecords"},
-	{ID: "getUsageRecord", Method: "get", Path: "/api/v1/usage/records/{id}", Access: "authenticated", Response: "UsageRecordDetail", Go: "GetUsageLedgerRecord", Python: "get_usage_record", TypeScript: "getUsageRecord"},
+	{ID: "queryUsageRecords", Method: "get", Headers: []string{api.InspectionViewHeader}, Path: "/api/v1/usage/records", Access: "authenticated", Response: "UsagePage", Go: "QueryUsageRecords", Python: "list_usage_records", TypeScript: "listUsageRecords"},
+	{ID: "getUsageRecord", Method: "get", Headers: []string{api.InspectionViewHeader}, Path: "/api/v1/usage/records/{id}", Access: "authenticated", Response: "UsageRecordDetail", Go: "GetUsageLedgerRecord", Python: "get_usage_record", TypeScript: "getUsageRecord"},
 	{ID: "summarizeUsage", Method: "get", Path: "/api/v1/usage/summary", Access: "authenticated", Response: "UsageSummary", Go: "SummarizeUsage", Python: "usage_summary", TypeScript: "usageSummary"},
-	{ID: "explainRequest", Method: "get", Path: "/api/v1/usage/requests/{id}/explanation", Access: "authenticated", Response: "RequestExplanation", Go: "ExplainRequest", Python: "explain_request", TypeScript: "explainRequest"},
+	{ID: "explainRequest", Method: "get", Headers: []string{api.InspectionViewHeader}, Path: "/api/v1/usage/requests/{id}/explanation", Access: "authenticated", Response: "RequestExplanation", Go: "ExplainRequest", Python: "explain_request", TypeScript: "explainRequest"},
 	{ID: "inspectionCoverage", Method: "get", Path: "/api/v1/inspection/coverage", Access: "authenticated", Response: "InspectionCoverage", Go: "InspectionCoverage", Python: "inspection_coverage", TypeScript: "inspectionCoverage"},
-	{ID: "previewInspection", Method: "get", Path: "/api/v1/inspection/preview", Access: "operator", Response: "InspectionPreview", Go: "PreviewInspection", Python: "preview_inspection", TypeScript: "previewInspection", Query: []string{"surface", "connection", "access_point", "model"}},
+	{ID: "previewInspection", Method: "get", Headers: []string{api.InspectionViewHeader}, Path: "/api/v1/inspection/preview", Access: "operator", Response: "InspectionPreview", Go: "PreviewInspection", Python: "preview_inspection", TypeScript: "previewInspection", Query: []string{"surface", "connection", "access_point", "model"}},
 	{ID: "listCapabilities", Method: "get", Path: "/api/v1/modules/capabilities", Access: "authenticated", Response: "CapabilityList", Go: "ListCapabilities", Python: "list_capabilities", TypeScript: "listCapabilities", Description: "Availability is explanatory metadata, never authorization. Missing or unavailable capability data must not enable an action."},
 	{ID: "listAccessPolicies", Method: "get", Path: "/api/v1/policies/", Access: "operator", Response: "AccessPolicyList", Go: "ListPolicies", Python: "list_policies", TypeScript: "listPolicies", Query: []string{"limit", "cursor"}},
 	{ID: "getAccessPolicy", Method: "get", Path: "/api/v1/policies/{id}", Access: "operator", Response: "AccessPolicyRecord", Go: "GetPolicy", Python: "get_policy", TypeScript: "getPolicy", ETag: true},
@@ -307,8 +307,15 @@ func buildSchemas(root string, filters []string) (object, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		if name == "Simulation" {
+		switch name {
+		case "Simulation":
 			constrainSimulation(schema)
+		case "UsageCost":
+			constrainUsageCost(schema)
+		case "UsageRecord", "UsageRecordDetail":
+			constrainUsageCost(schema.Properties["cost"])
+		case "UsagePage":
+			constrainUsageCost(schema.Properties["records"].Items.Properties["cost"])
 		}
 		schema.Title = name
 		// The schema describes wire shape, not semantic authorization. CEL,
@@ -326,6 +333,17 @@ func buildSchemas(root string, filters []string) (object, error) {
 	addCompositeSchemas(schemas)
 	addEnterpriseCompositeSchemas(schemas)
 	return schemas, nil
+}
+
+// Cost.MarshalJSON emits only basis when unknown. A cache hit worth exactly
+// zero still carries a scale. Runs use null instead of an unknown cost object.
+func constrainUsageCost(s *jsonschema.Schema) {
+	s.Required = []string{"basis"}
+	s.If = &jsonschema.Schema{Properties: map[string]*jsonschema.Schema{
+		"basis": {Const: jsonschema.Ptr[any](usageledger.BasisUnknown)},
+	}}
+	s.Then = &jsonschema.Schema{MaxProperties: jsonschema.Ptr(1)}
+	s.Else = &jsonschema.Schema{Required: []string{"scale"}}
 }
 
 // The simulator always emits lists. A missing list must not look like a
@@ -551,6 +569,8 @@ func extractPathParams(path string) []any {
 
 func headerParam(name string) object {
 	switch name {
+	case api.InspectionViewHeader:
+		return object{"name": name, "in": "header", "required": false, "schema": object{"type": "string", "enum": []string{"enforcing"}}, "description": "Omit shadow hooks and their results from this response only. By default the response includes shadow evidence."}
 	case "If-Match":
 		return object{"name": "If-Match", "in": "header", "required": false, "schema": object{"type": "string", "pattern": "^(?:[0-9]+|\"[0-9]+\")$"}, "description": "Optional uint64 revision (optionally quoted) for optimistic concurrency checks."}
 	case "Idempotency-Key":

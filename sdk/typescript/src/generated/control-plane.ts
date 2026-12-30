@@ -10203,7 +10203,7 @@ export interface components {
             basis: string;
             currency?: string;
             amount?: string;
-            scale: number;
+            scale?: number;
             exact?: string;
             price_id?: string;
             backfilled_at?: null | string;
@@ -10428,7 +10428,7 @@ export interface components {
                     basis: string;
                     currency?: string;
                     amount?: string;
-                    scale: number;
+                    scale?: number;
                     exact?: string;
                     price_id?: string;
                     backfilled_at?: null | string;
@@ -10717,7 +10717,7 @@ export interface components {
                 basis: string;
                 currency?: string;
                 amount?: string;
-                scale: number;
+                scale?: number;
                 exact?: string;
                 price_id?: string;
                 backfilled_at?: null | string;
@@ -11003,7 +11003,7 @@ export interface components {
                 basis: string;
                 currency?: string;
                 amount?: string;
-                scale: number;
+                scale?: number;
                 exact?: string;
                 price_id?: string;
                 backfilled_at?: null | string;
@@ -14917,7 +14917,10 @@ export interface operations {
                 access_point?: string;
                 model?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Omit shadow hooks and their results from this response only. By default the response includes shadow evidence. */
+                "X-AIPlex-Inspection-View"?: "enforcing";
+            };
             path?: never;
             cookie?: never;
         };
@@ -18129,7 +18132,10 @@ export interface operations {
     recordUsageProductivity: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Omit shadow hooks and their results from this response only. By default the response includes shadow evidence. */
+                "X-AIPlex-Inspection-View"?: "enforcing";
+            };
             path?: never;
             cookie?: never;
         };
@@ -18198,7 +18204,10 @@ export interface operations {
                 limit?: number;
                 cursor?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Omit shadow hooks and their results from this response only. By default the response includes shadow evidence. */
+                "X-AIPlex-Inspection-View"?: "enforcing";
+            };
             path?: never;
             cookie?: never;
         };
@@ -18227,7 +18236,10 @@ export interface operations {
     getUsageRecord: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Omit shadow hooks and their results from this response only. By default the response includes shadow evidence. */
+                "X-AIPlex-Inspection-View"?: "enforcing";
+            };
             path: {
                 /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
                 id: string;
@@ -18259,7 +18271,10 @@ export interface operations {
     explainRequest: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Omit shadow hooks and their results from this response only. By default the response includes shadow evidence. */
+                "X-AIPlex-Inspection-View"?: "enforcing";
+            };
             path: {
                 /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
                 id: string;
