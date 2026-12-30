@@ -168,6 +168,13 @@ func loopbackOrigin(raw string) bool {
 // the value of the policy the invoker's HTTP client enforces.
 func AllowLoopbackHTTP(allow bool) Option { return func(v *Invoker) { v.allowLoopback = allow } }
 
+// WithA2AMessageMethods lets an A2A invoker also carry the A2A 0.3 message
+// methods: message/send for the send operation and message/stream for
+// send-subscribe. Without it they are refused. The host has to check the context
+// ID of such a call itself, and keep the owners of the IDs the agent answers with:
+// Action carries only the task ID that the message names.
+func WithA2AMessageMethods() Option { return func(v *Invoker) { v.a2aMessages = true } }
+
 type Action struct {
 	Context                                              contracts.RequestContext
 	ConnectionID, ProviderResource, Operation, SessionID string
@@ -206,6 +213,7 @@ type Invoker struct {
 	execution  ExecutionPreparer
 
 	allowLoopback bool
+	a2aMessages   bool
 }
 
 func NewInvoker(c Connection, a Authorizer, client *http.Client, credentials Authenticator, options ...Option) (*Invoker, error) {
@@ -262,7 +270,7 @@ func (v *Invoker) Invoke(ctx context.Context, request contracts.RequestContext, 
 		}
 		in.SessionID = scopedSession(request.TenantID, sessionOwner, v.connection.ID, logicalSession)
 	}
-	rpc, e := a2aRequest(v.connection.Provider, in)
+	rpc, e := a2aRequest(v.connection.Provider, in, v.a2aMessages)
 	if e != nil {
 		return nil, e
 	}

@@ -529,6 +529,37 @@ func (h *ConnectedHandler) checkAgentTask(ctx context.Context, a cloudagents.Act
 	return quotaStatus(http.StatusServiceUnavailable, "TASK_STORE_UNAVAILABLE", "the owner of task "+a.TaskID+" could not be read or stored; try again later")
 }
 
+// checkAgentContext is checkAgentTask for the ID of an A2A context (conversation).
+// An agent continues a context for whoever sends its ID, so it has one owner too.
+func (h *ConnectedHandler) checkAgentContext(ctx context.Context, a cloudagents.Action, contextID, endpoint string) error {
+	if contextID == "" {
+		return nil
+	}
+	contexts := a2aprotocol.NewResourceTaskStore(h.Store, a2aprotocol.WithTaskClock(h.now), a2aprotocol.WithContextOwners())
+	caller := a2aprotocol.TaskOwner{
+		TaskID: contextID, TenantID: a.Context.TenantID, PrincipalID: a.Context.PrincipalID, ActorID: a.Context.ActorID,
+		ConnectionID: a.ConnectionID, Endpoint: endpoint,
+	}
+	sends := a.Operation == cloudagents.A2AOperationSend || a.Operation == cloudagents.A2AOperationSendSubscribe
+	var err error
+	if sends && a.Dispatch {
+		err = contexts.Bind(ctx, caller)
+	} else {
+		err = contexts.VerifyOwner(ctx, caller)
+	}
+	switch {
+	case err == nil, sends && errors.Is(err, a2aprotocol.ErrTaskNotFound):
+		return nil
+	case errors.Is(err, a2aprotocol.ErrTaskForbidden):
+		emitPolicyDenialAlert(h.alertSink(), caller.TenantID, "a2a-context", a.ConnectionID, "context_forbidden")
+		return quotaStatus(http.StatusForbidden, "CONTEXT_FORBIDDEN", "context "+contextID+" at this agent belongs to another caller; start a new conversation")
+	case errors.Is(err, a2aprotocol.ErrTaskNotFound):
+		return quotaStatus(http.StatusNotFound, "CONTEXT_NOT_FOUND", "AIPlex does not know who started context "+contextID+" at this agent; if it is yours, send to it once more")
+	}
+	log.Error().Err(err).Str("tenant", caller.TenantID).Str("connection", a.ConnectionID).Msg("the owner of an A2A context could not be read or stored")
+	return quotaStatus(http.StatusServiceUnavailable, "CONTEXT_STORE_UNAVAILABLE", "the owner of context "+contextID+" could not be read or stored; try again later")
+}
+
 func (h *ConnectedHandler) dispatchAgentInvocation(w http.ResponseWriter, r *http.Request, invoker *cloudagents.Invoker, setup agentInvocationSetup, usage *usageCapture) {
 	invokeCtx, cancel := context.WithTimeout(r.Context(), agentCallLimit)
 	defer cancel()

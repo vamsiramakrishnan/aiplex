@@ -219,3 +219,32 @@ func TestTaskOfTwoCallersAtTheSameTime(t *testing.T) {
 		}
 	}
 }
+
+// One ID can name a task of one caller and a context of another, and the tenants stay apart.
+func TestContextOwnersAreApartFromTaskOwners(t *testing.T) {
+	ctx := context.Background()
+	records := resources.NewMemoryStore()
+	tasks := NewResourceTaskStore(records)
+	contexts := NewResourceTaskStore(records, WithContextOwners())
+	as := func(tenant, caller string) TaskOwner {
+		return TaskOwner{TaskID: "x", TenantID: tenant, PrincipalID: caller, ConnectionID: "c1", Endpoint: "https://agent.example"}
+	}
+	alice, bob := as("acme", "alice"), as("acme", "bob")
+	if err := tasks.Bind(ctx, alice); err != nil {
+		t.Fatalf("alice binds the task: %v", err)
+	}
+	if err := contexts.Bind(ctx, bob); err != nil {
+		t.Fatalf("bob binds the context: %v", err)
+	}
+	if err := tasks.VerifyOwner(ctx, bob); !errors.Is(err, ErrTaskForbidden) {
+		t.Errorf("bob reads the task of alice: %v, want %v", err, ErrTaskForbidden)
+	}
+	if err := contexts.VerifyOwner(ctx, alice); !errors.Is(err, ErrTaskForbidden) {
+		t.Errorf("alice reads the context of bob: %v, want %v", err, ErrTaskForbidden)
+	}
+	for name, store := range map[string]*ResourceTaskStore{"task": tasks, "context": contexts} {
+		if err := store.VerifyOwner(ctx, as("other", "alice")); !errors.Is(err, ErrTaskNotFound) {
+			t.Errorf("another tenant reads the %s: %v, want %v", name, err, ErrTaskNotFound)
+		}
+	}
+}

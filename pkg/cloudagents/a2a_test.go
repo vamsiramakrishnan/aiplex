@@ -309,3 +309,74 @@ func TestProviderA2AInvokeOperationsStreamingAndSmugglingPrevention(t *testing.T
 		t.Fatalf("authorization bypass on A2A: err=%v credCalls=%d hits=%d", err, deniedCalls, hits.Load())
 	}
 }
+
+func TestA2AMessageMethodsNeedTheOption(t *testing.T) {
+	var gotBody []byte
+	var hits atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		gotBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":"1","result":{"kind":"message","role":"agent","messageId":"m2","parts":[]}}`)
+	}))
+	defer server.Close()
+
+	c := baseConnection(ProviderA2A, server.URL)
+	c.ResourceID = "research-agent"
+	var actions []Action
+	authorizer := AuthorizeFunc(func(_ context.Context, a Action) error {
+		actions = append(actions, a)
+		return nil
+	})
+	creds := BearerCredentials{Token: func(context.Context) (string, error) { return "a2a-token", nil }}
+	plain, err := NewInvoker(c, authorizer, server.Client(), creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withMessages, err := NewInvoker(c, authorizer, server.Client(), creds, WithA2AMessageMethods())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := func(method string) []byte {
+		return []byte(`{ "jsonrpc":"2.0", "id":"1", "method":"` + method + `", "params":{"message":{"role":"user","messageId":"m1","taskId":"t-7","contextId":"c-7","parts":[{"kind":"text","text":"hi"}]}} }`)
+	}
+	refused := func(inv *Invoker, operation, method string) {
+		t.Helper()
+		_, err := inv.Invoke(context.Background(), requestContext(), Invocation{Operation: operation, Payload: payload(method)})
+		var status *execution.StatusError
+		if !errors.As(err, &status) || status.Status != http.StatusBadRequest || status.Code != "INVALID_INVOCATION" {
+			t.Fatalf("%s under %s: err = %v, want 400 INVALID_INVOCATION", method, operation, err)
+		}
+		if len(actions) != 0 || hits.Load() != 0 {
+			t.Fatalf("%s under %s: refused call reached authorizer (%d) or upstream (%d)", method, operation, len(actions), hits.Load())
+		}
+	}
+
+	refused(plain, A2AOperationSend, "message/send")
+	refused(plain, A2AOperationSendSubscribe, "message/stream")
+	refused(withMessages, A2AOperationSendSubscribe, "message/send")
+	refused(withMessages, A2AOperationSend, "message/stream")
+	for _, operation := range []string{A2AOperationGet, A2AOperationCancel} {
+		refused(withMessages, operation, "message/send")
+		refused(withMessages, operation, "message/stream")
+	}
+
+	for _, tc := range []struct{ operation, method string }{
+		{A2AOperationSend, "message/send"},
+		{A2AOperationSendSubscribe, "message/stream"},
+	} {
+		actions = nil
+		resp, err := withMessages.Invoke(context.Background(), requestContext(), Invocation{Operation: tc.operation, Payload: payload(tc.method)})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.method, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(gotBody) != string(payload(tc.method)) {
+			t.Fatalf("%s: upstream body = %s", tc.method, gotBody)
+		}
+		if len(actions) != 2 || actions[0].TaskID != "t-7" || actions[1].TaskID != "t-7" || actions[0].Dispatch || !actions[1].Dispatch {
+			t.Fatalf("%s: actions = %+v", tc.method, actions)
+		}
+	}
+}

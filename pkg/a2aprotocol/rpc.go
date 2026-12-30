@@ -56,6 +56,7 @@ type Request struct {
 	ID            json.RawMessage `json:"id"`
 	Method        string          `json:"method"`
 	TaskID        string          `json:"task_id"`
+	ContextID     string          `json:"context_id,omitempty"`
 	Streaming     bool            `json:"streaming"`
 	Params        json.RawMessage `json:"params"`
 	Body          []byte          `json:"-"`
@@ -168,6 +169,13 @@ type StreamOptions struct {
 	MaxDuration time.Duration
 	RequestID   json.RawMessage
 	Now         func() time.Time
+	// Messages applies the A2A 0.3 message/stream end rules: a message ends
+	// the stream, and so does a task in input-required without a final flag.
+	Messages bool
+	// OnResult, when set, sees the result of every event that carries one, in
+	// stream order, before the event is accepted. An error it returns ends the
+	// validation and is returned unchanged.
+	OnResult func(json.RawMessage) error
 }
 
 // ValidateTaskStream validates a bounded, finite A2A SSE stream from r without
@@ -224,7 +232,7 @@ func ValidateTaskStreamContext(ctx context.Context, r io.Reader, opts StreamOpti
 	// The total byte budget bounds every line and event too.
 	bound := int(min(opts.MaxBytes, int64(math.MaxInt32)))
 	decoder := sse.NewDecoder(sse.Options{MaxLineBytes: bound, MaxEventBytes: bound, Field: checkA2ASSEField}, func(ev sse.Event) error {
-		return validateA2ASSEEvent(ev, wantID, &seenID, &terminal, &eventCount, opts.MaxEvents)
+		return validateA2ASSEEvent(ev, wantID, &seenID, &terminal, &eventCount, opts.MaxEvents, opts.Messages, opts.OnResult)
 	})
 
 	for {
@@ -340,7 +348,7 @@ func checkA2ASSEField(name, value []byte) error {
 
 // validateA2ASSEEvent checks one dispatched event. An event with empty data
 // is not counted.
-func validateA2ASSEEvent(ev sse.Event, wantID string, seenID *string, terminal *bool, eventCount *int, maxEvents int) error {
+func validateA2ASSEEvent(ev sse.Event, wantID string, seenID *string, terminal *bool, eventCount *int, maxEvents int, messages bool, onResult func(json.RawMessage) error) error {
 	if len(ev.Data) == 0 {
 		return nil
 	}
@@ -354,7 +362,7 @@ func validateA2ASSEEvent(ev sse.Event, wantID string, seenID *string, terminal *
 	if ev.Type != "" && ev.Type != "message" {
 		return fmt.Errorf("%w: unsupported SSE event type %q", ErrStreamInvalid, ev.Type)
 	}
-	isTerminal, err := validateA2ASSEData(ev.Data, wantID, seenID)
+	isTerminal, err := validateA2ASSEData(ev.Data, wantID, seenID, messages, onResult)
 	if err != nil {
 		return err
 	}
@@ -364,7 +372,7 @@ func validateA2ASSEEvent(ev sse.Event, wantID string, seenID *string, terminal *
 	return nil
 }
 
-func validateA2ASSEData(data []byte, wantID string, seenID *string) (bool, error) {
+func validateA2ASSEData(data []byte, wantID string, seenID *string, messages bool, onResult func(json.RawMessage) error) (bool, error) {
 	msg, err := validateA2ASSEEnvelope(data, wantID, seenID)
 	if err != nil {
 		return false, err
@@ -377,7 +385,12 @@ func validateA2ASSEData(data []byte, wantID string, seenID *string) (bool, error
 	if hasError {
 		return true, validateA2ASSEError(rawError)
 	}
-	return a2aSSEResultIsTerminal(rawResult)
+	if onResult != nil {
+		if err := onResult(rawResult); err != nil {
+			return false, err
+		}
+	}
+	return a2aSSEResultIsTerminal(rawResult, messages)
 }
 
 // validateA2ASSEEnvelope checks the JSON-RPC members, version and id of one
@@ -446,9 +459,11 @@ func validateA2ASSEError(rawError json.RawMessage) error {
 	return nil
 }
 
-// a2aSSEResultIsTerminal reports whether a result ends the stream: an explicit
-// final flag wins; without one, a terminal task state ends it.
-func a2aSSEResultIsTerminal(rawResult json.RawMessage) (bool, error) {
+// a2aSSEResultIsTerminal reports whether a result ends the stream: a true final
+// flag ends it, and without a final flag a terminal task state does. With
+// messages set, an A2A 0.3 message ends it too, and so does input-required on
+// an A2A 0.3 task without a final flag.
+func a2aSSEResultIsTerminal(rawResult json.RawMessage, messages bool) (bool, error) {
 	trimmedResult := bytes.TrimSpace(rawResult)
 	if len(trimmedResult) == 0 || trimmedResult[0] != '{' {
 		return false, fmt.Errorf("%w: result must be a JSON object", ErrStreamInvalid)
@@ -468,6 +483,15 @@ func a2aSSEResultIsTerminal(rawResult json.RawMessage) (bool, error) {
 		if f {
 			return true, nil
 		}
+	}
+
+	// A result without a readable kind is judged by final and state alone.
+	var kind string
+	if !messages || json.Unmarshal(resMap["kind"], &kind) != nil {
+		kind = ""
+	}
+	if kind == "message" {
+		return true, nil
 	}
 
 	rawStatus, ok := resMap["status"]
@@ -494,6 +518,8 @@ func a2aSSEResultIsTerminal(rawResult json.RawMessage) (bool, error) {
 		switch state {
 		case "completed", "failed", "canceled", "rejected":
 			return true, nil
+		case "input-required":
+			return kind == "task", nil
 		}
 	}
 	return false, nil

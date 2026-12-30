@@ -765,7 +765,7 @@ func (c *usageCapture) finish() {
 	if code != "" && record.Status != usageledger.StatusOK {
 		record.ErrorClass = code
 	}
-	if record.ErrorClass == "task_forbidden" {
+	if record.ErrorClass == "task_forbidden" || record.ErrorClass == "context_forbidden" {
 		// Version 2.2.0 does not know this class. A replica of it would count the refusal
 		// against the agent that the digest names, and lock it after five callers.
 		record.ResourceDigest = ""
