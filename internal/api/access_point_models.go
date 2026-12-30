@@ -719,6 +719,21 @@ func bodyModel(data []byte) (string, error) {
 	return *probe.Model, nil
 }
 
+// decodeRequestBody is bodyModel for the router: it also returns the body's
+// decoded top level, which statefulBody reads.
+func decodeRequestBody(data []byte) (string, requestBody, error) {
+	if err := modelapi.ValidateJSON(data); err != nil {
+		return "", requestBody{}, fmt.Errorf("request body must be one unambiguous JSON object")
+	}
+	body := requestBody{data: data}
+	body.fields, _ = body.fieldsOf(data)
+	name := body.model()
+	if name == "" {
+		return "", requestBody{}, fmt.Errorf("request body must name a model")
+	}
+	return name, body, nil
+}
+
 // rewriteBodyModel replaces the value of the request's top-level "model"
 // string with model and leaves every other byte of the body (key order,
 // whitespace, unknown fields, escapes, numbers, nested "model" keys) exactly
@@ -875,6 +890,7 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 		}
 		var name, method string
 		var bodyHasModel bool
+		var top requestBody
 		switch {
 		case protocol == WireGenAI:
 			match := genaiClientPath.FindStringSubmatch(local)
@@ -921,14 +937,14 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 					name, err = accessPointMultipartName(data, r.Header.Get("Content-Type"))
 				}
 			} else {
-				name, err = bodyModel(data)
+				name, top, err = decodeRequestBody(data)
 			}
 		case deployment != "":
 			// Azure deployment routes name the model in the path.
 			name = deployment
 			bodyHasModel, err = deploymentBodyModel(data, deployment)
 		default:
-			name, err = bodyModel(data)
+			name, top, err = decodeRequestBody(data)
 		}
 		if err != nil {
 			fail(w, r, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
@@ -940,7 +956,7 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 				entry = &ap.Models[i]
 			}
 		}
-		h.dispatchAccessPointModel(w, r, tenant, ap, call, fail, entry, accessPointClientRequest{protocol: protocol, local: local, deployment: deployment, azure: azure, data: data, name: name, method: method, bodyHasModel: bodyHasModel})
+		h.dispatchAccessPointModel(w, r, tenant, ap, call, fail, entry, accessPointClientRequest{protocol: protocol, local: local, deployment: deployment, azure: azure, data: data, name: name, method: method, bodyHasModel: bodyHasModel, top: top})
 	}
 }
 
@@ -1081,6 +1097,8 @@ type accessPointClientRequest struct {
 	method       string // GenAI or Bedrock method from the path
 	bodyHasModel bool
 	bridge       string // opt-in cross-protocol bridge name
+	// top is data as already decoded, until the route has read it.
+	top requestBody
 }
 
 // backendFailure is a refusal raised while building a backend request.
