@@ -16,6 +16,7 @@ The clients API registers developer clients, such as coding CLIs and desktop app
 | PUT | `/api/v1/clients/registrations/{id}` | Create or replace a registration | `admin` or `deployer` outside development mode |
 | DELETE | `/api/v1/clients/registrations/{id}` | Delete a registration | `admin` or `deployer` outside development mode |
 | POST | `/api/v1/clients/registrations/{id}/plan` | Render the configuration plan for a saved registration | `admin` or `deployer` outside development mode |
+| POST | `/api/v1/clients/registrations/{id}/verification` | Judge one earlier request from the usage ledger and store the result for the registration | `admin` or `deployer` outside development mode |
 | GET | `/api/v1/clients/destinations` | List the tenant's client destinations | `admin` or `deployer` outside development mode; the tenant comes from the verified identity |
 | GET | `/api/v1/clients/destinations/{id}` | Read one client destination | `admin` or `deployer` outside development mode; the tenant comes from the verified identity |
 | PUT | `/api/v1/clients/destinations/{id}` | Create or replace a client destination | `admin` or `deployer` outside development mode |
@@ -281,7 +282,8 @@ Renders the configuration plan for a saved registration. The request has no body
 | `registration_id` | string | Identifier of the registration |
 | `profile_id` | string | Profile used for the plan |
 | `version` | string | Plan format version. Always `v1`. |
-| `support_status` | string | Support status of the plan, `configured-unverified` for a rendered plan |
+| `support_status` | string | `configured-unverified` for a rendered plan. `verified` only while the stored verification matches the current registration and access point revisions (see the verification section below) |
+| `verification` | object | Omitted when no verification is stored, and when the plan has a group projection in the request. The latest stored verification: `status`, `reason` (omitted when empty), `checked_at`, `request_id`, `registration_revision`, `access_point_id`, `access_point_revision`. A status of `failed` leaves `support_status` at `configured-unverified`. |
 | `network_profile_ref` | string | Omitted when empty |
 | `commands` | array of array of string | Omitted when empty. Commands the operator reviews. |
 | `version_requirements` | array of string | Omitted when empty |
@@ -324,6 +326,86 @@ curl -sS -X POST "$AIPLEX_URL/api/v1/clients/registrations/dev/plan" \
   "sources": []
 }
 ```
+
+## POST `/api/v1/clients/registrations/{id}/verification`
+
+Judges one earlier model request from the tenant's usage ledger and stores the result for the registration. The request body names the request and the registration's current revision. The API refuses any other revision. It does not check that the request was served under that revision:
+
+```json
+{
+  "request_id": "req-example",
+  "registration_revision": 3
+}
+```
+
+A request id up to 15 minutes old can be verified against registration or access point revisions saved after the request ran.
+
+Both fields are required. Unknown fields, including `tenant`, are rejected with `400 INVALID_REQUEST`. The tenant comes from the verified identity only. The handler reads the ledger record for the request id in that tenant. It needs one managed LLM record with status `ok`, the registration's access point and the registration id as its client id, all on the same record. The client id is the `azp` claim of the token that sent the request, copied as is. A public OAuth client id is attribution, not a security boundary.
+
+The registration must be a gateway or gateway-bridge registration whose `destination_ref` names an access point in the tenant. The request id must be a valid request id. Records from other sources, such as reported or egress telemetry, are not judged. A record older than 15 minutes is not judged. A record dated more than one minute after the check is not accepted either.
+
+Outcomes:
+
+- A matching record is stored as `status: "verified"`.
+- A matching request id with a different client id is stored as `failed` with `reason: "wrong_client"`. A token without an `azp` also fails this way.
+- A client id that matches but a different access point is stored as `failed` with `reason: "wrong_access_point"`.
+- Any other unsuccessful record is stored as `failed` with `reason: "request_not_successful"`.
+
+A failed result answers `200`. It replaces an earlier verified result. The latest result wins. Nothing is stored when the request cannot be judged. A verification shows that one request reached the access point, not that the installed client sent it. The ClientPlex guide in the repository's `docs/clientplex.md` lists the limits.
+
+The verification is stored as resource kind `client-verification`, with the registration id as its id. It holds no token and no ledger record.
+
+### Response fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | string | `verified` or `failed` |
+| `reason` | string | Omitted when `verified`. Otherwise `wrong_client`, `wrong_access_point` or `request_not_successful` |
+| `checked_at` | string | RFC 3339 time of the check |
+| `request_id` | string | The request id that was judged |
+| `registration_revision` | integer | Registration revision at the check |
+| `access_point_id` | string | Access point the registration pointed to |
+| `access_point_revision` | integer | Access point revision at the check |
+
+### Status codes and errors
+
+| Status | Code | When |
+|---|---|---|
+| 200 | none | Result stored, `verified` or `failed` |
+| 400 | `INVALID_REQUEST` | Body is not valid JSON, has an unknown field, the request id is invalid, or `registration_revision` is zero |
+| 401 | `UNAUTHENTICATED` | No verified identity outside development mode |
+| 403 | `ROLE_REQUIRED` | Caller lacks `admin` or `deployer` outside development mode |
+| 403 | `TENANT_REQUIRED` | No trusted tenant binding |
+| 404 | `NOT_FOUND` | No registration with this identifier in the tenant |
+| 409 | `REVISION_CONFLICT` | `registration_revision` is not the current revision, or the stored verification changed during the write |
+| 409 | `VERIFICATION_UNSUPPORTED` | Direct mode, a destination that is not an access point, or a saved registration that cannot be verified |
+| 409 | `VERIFICATION_REQUEST_NOT_FOUND` | No managed LLM record for the request id in the tenant, or the page of records is incomplete and does not prove success |
+| 409 | `VERIFICATION_REQUEST_TOO_OLD` | The matching records finished more than 15 minutes ago, or more than one minute after the check |
+| 500 | `CLIENT_STORE_ERROR` | Stored registration cannot be read |
+| 503 | `TENANT_UNAVAILABLE` | The tenant resolver is not configured |
+| 503 | `VERIFICATION_UNAVAILABLE` | The usage ledger or the verification or access point store is not available |
+
+### Example
+
+```bash
+curl -sS -X POST "$AIPLEX_URL/api/v1/clients/registrations/cursor-team/verification" \
+  -H "Authorization: Bearer $AIPLEX_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"request_id":"req-example","registration_revision":3}'
+```
+
+```json
+{
+  "status": "verified",
+  "checked_at": "2026-01-01T12:00:00Z",
+  "request_id": "req-example",
+  "registration_revision": 3,
+  "access_point_id": "models",
+  "access_point_revision": 2
+}
+```
+
+The `aiplex clients verify` command sends the model request and then calls this route. See the ClientPlex guide for its steps.
 
 ## Client destinations
 

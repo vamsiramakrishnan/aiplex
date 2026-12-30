@@ -202,3 +202,55 @@ func TestGenericRehearsalAttributesResponseDenial(t *testing.T) {
 		})
 	}
 }
+
+func TestPartialDeliveryDenyIsNotEnforced(t *testing.T) {
+	named := &ContentPolicyRule{Hook: "dlp/armor", PolicyRevision: 7, Phase: "response", Rule: "sdp_match"}
+	for name, rule := range map[string]*ContentPolicyRule{"generic": nil, "named": named} {
+		for _, partial := range []bool{true, false} {
+			rules := []string{"sdp_match"}
+			if partial {
+				rules = append(rules, usageledger.HookRulePartialDelivery)
+			}
+			record := hookRec("a", usageledger.StatusDenied, hres("dlp/armor", "redact", "response", usageledger.HookDeny, 7, rules...))
+			record.Attempts = []usageledger.Attempt{{Outcome: "refused"}}
+			got := ClassifyExchange(EvidenceContentPolicy, "t", "eng", "p", "req", rule, []usageledger.Record{record})
+			if !partial {
+				if got.Outcome != OutcomeEnforced {
+					t.Errorf("%s without the rule: %+v", name, got)
+				}
+			} else if got.Outcome != OutcomeUnverified || got.Reason != ReasonPartialDelivery || got.Claim != "" || got.Hook != "" {
+				t.Errorf("%s partial delivery: %+v", name, got)
+			}
+		}
+	}
+}
+
+func TestShadowResultsNeverEnforced(t *testing.T) {
+	named := &ContentPolicyRule{Hook: "dlp/armor", PolicyRevision: 7, Phase: "request", Rule: "sdp_match"}
+	// What a shadow hook records, and a deny it never records but must not count.
+	written := hres("dlp/armor", "model_armor", "request", usageledger.HookAllow, 7, "would_deny", "sdp_match")
+	adversarial := hres("dlp/armor", "model_armor", "request", usageledger.HookDeny, 7, "sdp_match")
+	classify := func(rule *ContentPolicyRule, status string, res usageledger.HookResult) ExchangeVerdict {
+		return ClassifyExchange(EvidenceContentPolicy, "t", "eng", "p", "req", rule, []usageledger.Record{hookRec("a", status, res)})
+	}
+	for name, res := range map[string]usageledger.HookResult{"as written": written, "adversarial deny": adversarial} {
+		res.Shadow = true
+		for _, status := range []string{usageledger.StatusOK, usageledger.StatusDenied} {
+			wantOutcome, wantReason := OutcomeNotEnforced, ReasonPolicyNotEnforced
+			if status == usageledger.StatusDenied {
+				wantOutcome, wantReason = OutcomeUnverified, ReasonExchangeNotCompleted
+			}
+			if got := classify(nil, status, res); got.Outcome != wantOutcome || got.Reason != wantReason || got.Claim != "" || got.Hook != "" {
+				t.Errorf("%s generic %s: %+v", name, status, got)
+			}
+			if got := classify(named, status, res); got.Outcome != OutcomeUnverified || got.Reason != ReasonHookResultMissing || got.Claim != "" || got.Hook != "" {
+				t.Errorf("%s named %s: %+v", name, status, got)
+			}
+		}
+	}
+	for _, rule := range []*ContentPolicyRule{nil, named} {
+		if got := classify(rule, usageledger.StatusDenied, adversarial); got.Outcome != OutcomeEnforced {
+			t.Errorf("enforcing result (named %v): %+v", rule != nil, got)
+		}
+	}
+}

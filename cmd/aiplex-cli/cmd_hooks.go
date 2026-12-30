@@ -94,12 +94,12 @@ func hookPoliciesListCmd() *cobra.Command {
 				fmt.Println("Create one with: aiplex hooks policies set -f policy.yaml (see examples/hooks/)")
 				return nil
 			}
-			t := newTable(keyCol("ID"), col("SCOPE"), col("HOOKS"), wideCol("PLANES"), col("STREAMING"), wideCol("NON-TEXT"), wideCol("REVISION"))
+			t := newTable(keyCol("ID"), col("SCOPE"), col("MODE"), col("HOOKS"), wideCol("PLANES"), col("STREAMING"), wideCol("NON-TEXT"), wideCol("REVISION"))
 			for _, p := range policies {
 				planes := strings.Join(p.Policy.Planes, ",")
-				t.add(p.ID, hookScopeLabel(p.Policy.Scope), hookList(p.Policy), hookDefault(planes, "all"), hookDefault(p.Policy.Streaming, "deny"), hookDefault(p.Policy.NonText, "allow"), strconv.FormatUint(p.Revision, 10))
+				t.add(p.ID, hookScopeLabel(p.Policy.Scope), hookDefault(p.Policy.Mode, "enforce"), hookList(p.Policy), hookDefault(planes, "all"), hookDefault(p.Policy.Streaming, "deny"), hookDefault(p.Policy.NonText, "allow"), strconv.FormatUint(p.Revision, 10))
 			}
-			t.render(os.Stdout)
+			t.render(cmd.OutOrStdout())
 			return nil
 		},
 	}
@@ -126,6 +126,7 @@ func hookPoliciesGetCmd() *cobra.Command {
 				fmt.Printf("  Description: %s\n", p.Description)
 			}
 			fmt.Printf("  Scope:       %s\n", hookScopeLabel(p.Scope))
+			fmt.Printf("  Mode:        %s\n", hookDefault(p.Mode, "enforce"))
 			fmt.Printf("  Planes:      %s\n", hookDefault(strings.Join(p.Planes, ","), "all"))
 			fmt.Printf("  Streaming:   %s\n", hookDefault(p.Streaming, "deny"))
 			fmt.Printf("  Non-text:    %s\n", hookDefault(p.NonText, "allow"))

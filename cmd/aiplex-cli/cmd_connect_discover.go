@@ -197,25 +197,32 @@ func checkConnectRequest(ctx context.Context, api *aiplex.Client, ap, requestID 
 	return v.Reason, nil
 }
 
-// Summarize the exact plan used for --write. A plan with only a printed
-// fragment (e.g. no branchyard.toml) cannot prove that a file is current.
-func reportConnectPlan(cmd *cobra.Command, api *aiplex.Client, ap, client string, plan *harness.Plan, flags *connectWriteFlags) error {
-	type file struct {
-		Path   string `json:"path"`
-		Action string `json:"action"`
-	}
-	files := make([]file, 0, len(plan.Changes))
-	state := "current"
+type connectFile struct {
+	Path   string `json:"path"`
+	Action string `json:"action"`
+}
+
+// connectPlanState reports the files a plan covers and whether they are current.
+// A plan with no changes is "manual": nothing on disk can prove it is current.
+func connectPlanState(plan *harness.Plan) (state string, files []connectFile) {
+	files = make([]connectFile, 0, len(plan.Changes))
+	state = "current"
 	if len(plan.Changes) == 0 {
 		state = "manual"
 	}
 	for _, change := range plan.Changes {
-		action := connectAction(change)
-		files = append(files, file{change.Path, action})
+		files = append(files, connectFile{change.Path, connectAction(change)})
 		if change.Changed() {
 			state = "changes_required"
 		}
 	}
+	return state, files
+}
+
+// Summarize the exact plan used for --write. A plan with only a printed
+// fragment (e.g. no branchyard.toml) cannot prove that a file is current.
+func reportConnectPlan(cmd *cobra.Command, api *aiplex.Client, ap, client string, plan *harness.Plan, flags *connectWriteFlags) error {
+	state, files := connectPlanState(plan)
 	report := map[string]any{"access_point": ap, "client": client, "state": state, "files": files, "manual_steps": len(plan.Remaining)}
 	var request string
 	if flags.requestID != "" {

@@ -74,6 +74,12 @@ jobs:
             target: FuzzLiveServerMessage
           - package: ./pkg/modelapi
             target: FuzzValidateJSONMatchesTheDecoder
+          - package: ./pkg/a2aprotocol
+            target: FuzzParseGatewayRequest
+          - package: ./pkg/a2aprotocol
+            target: FuzzParseRequest
+          - package: ./pkg/a2aprotocol
+            target: FuzzTaskStreamChunking
           - package: ./internal/auth
             target: FuzzJWKSVerify
           - package: ./pkg/retry

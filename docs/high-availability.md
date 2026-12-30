@@ -169,7 +169,7 @@ When the database cannot count, each replica applies the limit on its own, as wi
 
 ### Provider outages
 
-When a provider keeps failing, each replica stops sending it calls for a while: the [circuit breaker](reliability-and-routing.md#circuit-breakers) of the backend opens after consecutive failures, five by default (`5xx`, broken connections and streams). A routed model moves on to its next backend. A model with one backend refuses with `503 NO_BACKEND_AVAILABLE` and the time until the next probe as `Retry-After`, before quota admission and before anything is sent ([models with one backend](reliability-and-routing.md#models-with-one-backend), `AIPLEX_UPSTREAM_BREAKER_FAILURES`). Breakers are per replica and in memory: with ten replicas up to fifty failed calls reach the provider before all of them refuse, and a restarted replica starts with closed breakers. `aiplex_routing_breakers` shows the open breakers of each replica.
+When a provider keeps failing, each replica stops sending it calls for a while: the [circuit breaker](reliability-and-routing.md#circuit-breakers) of the backend opens after consecutive failures, five by default (`5xx`, broken connections and streams). A routed model moves on to its next backend. A model with one backend refuses with `503 NO_BACKEND_AVAILABLE` and the time until the next probe as `Retry-After`, before quota admission and before anything is sent ([models with one backend](reliability-and-routing.md#models-with-one-backend), `AIPLEX_UPSTREAM_BREAKER_FAILURES`). By default, breakers are per replica and in memory: with ten replicas up to fifty failed calls reach the provider before all of them refuse, and a restarted replica starts with closed breakers. `AIPLEX_BREAKER_BACKEND=store` shares open deadlines between replicas and across restarts, see [shared circuit breakers](reliability-and-routing.md#shared-circuit-breakers). `aiplex_routing_breakers` shows the open breakers of each replica.
 
 ## Load shedding
 
@@ -315,7 +315,7 @@ A headless Service alone does not help, because AIPlex connects to the first add
 
 ## Not covered yet
 
-- Circuit breakers are per replica. Replicas do not tell each other that a provider fails, and an outage is not detected for all of them at once.
+- Circuit breakers are per replica by default. With `AIPLEX_BREAKER_BACKEND=store` a replica that opens a breaker writes its deadline to PostgreSQL or SQLite, and the others refuse until then. Failure counts and probes stay per replica, and the sharing has not been measured in a cluster. See [shared circuit breakers](reliability-and-routing.md#shared-circuit-breakers).
 - Load shedding is a fixed per-replica limit, not adaptive concurrency: it does not lower the limit when latency rises. The limits and the in-flight autoscaling example have not been load-tested.
 - `values.schema.json` checks types and unknown keys. Range checks that already had a precise template message (replica counts, pool sizes, booleans the templates check with their own message) stay in the templates.
 - The Console has no disruption budget or autoscaling.

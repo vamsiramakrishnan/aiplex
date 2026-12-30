@@ -864,7 +864,8 @@ attempt that ends as unknown after a failure does not: the record keeps the clas
 | `model_not_found` | A caller the access point admitted asked for a model it does not offer (HTTP 404, status `error`). See [access points](access-points.md). |
 | Quota reason codes | QuotaPlex refused the exchange before the provider was called. |
 | `hook_denied` | A [hook policy](request-hooks.md) denied the exchange. A request denial or a response policy that refuses an unsupported stream can occur before dispatch. When a hook withholds a provider response, the ledger still records observed provider usage. Status `denied`, HTTP 403. |
-| `task_forbidden`, `task_not_found`, `task_store_unavailable` | A call for an [A2A task](a2a-skills-audit.md#open-a2a-protocol-gateway-well-knownagentjson-and-a2aagent) was refused before the agent saw it: another caller started the task (HTTP 403), AIPlex does not know who did (404), or its owner could not be read or stored (503). A `task_forbidden` record has no `resource_digest`. |
+| `task_forbidden`, `task_not_found`, `task_store_unavailable` | A call for an [A2A task](a2a-skills-audit.md#open-a2a-protocol-gateway-well-knownagentjson-and-a2aagent) was refused: another caller started the task (HTTP 403), AIPlex does not know who did (404), or its owner could not be read or stored (503). A `task_forbidden` record has no `resource_digest`. A refusal of the request comes before the agent sees it. `task_forbidden`, `context_forbidden` and the `*_store_unavailable` classes are also recorded when the agent did run and its answer to `message/send` or `message/stream` was withheld because it names an ID of another caller, or an owner could not be read or stored. An answer to `message/send` that is JSON but cannot be read as a response is recorded as `a2a_answer_unowned`. |
+| `context_forbidden`, `context_not_found`, `context_store_unavailable` | The same for an A2A context ID: another caller owns it (HTTP 403), AIPlex does not know who started it (404), or its owner could not be read or stored (503). A `context_forbidden` record has no `resource_digest`. `task_forbidden`, `context_forbidden` and the `*_store_unavailable` classes are also recorded when the agent did run and its answer to `message/send` or `message/stream` was withheld because it names an ID of another caller, or an owner could not be read or stored. An answer to `message/send` that is JSON but cannot be read as a response is recorded as `a2a_answer_unowned`. |
 | `tool_policy_denied` | A [policy rule](tool-policy-rules.md) on a tool call refused it: a matching `deny` rule, or no `allow` rule matched. Refused before quota, hooks and the upstream call. Status `denied`, HTTP 403. The record's `tool_policy_rule` names the rule (empty for the default deny). |
 | `tool_policy_error` | A policy rule on a tool call could not be evaluated (or the arguments were over the evaluation limit) and the call was refused. Status `denied`, HTTP 403. `tool_policy_rule` names the rule that failed. |
 | `hook_unavailable` | A request hook could not decide (timeout, unreachable or invalid sidecar) and is not `fail_open`. Status `error`, HTTP 503. |
@@ -1178,10 +1179,97 @@ the last 24 hours. The delegation count is every delegation recorded, with no ti
 `aiplex status -o json` prints the stats object unchanged, `daily_cost_usd` included. This output is checked by
 tests against a stub API and was run against `aiplex dev`; it has not been run against a deployed API.
 
+### Daily usage check
+
+`aiplex llm check-usage` checks that each model surface still reports token usage. It sends one
+small request per surface through an access point, then reads the ledger record for that request
+by its `X-Aiplex-Request-Id`. The server's own usage parsers decide what is recorded. The CLI reads
+no usage fields itself.
+
+These are real, billable provider requests. Each one is a single `max_output_tokens` (or
+`max_tokens`) of 16 and draws on the surface's quota and budget. Nothing is sent unless you pass
+`--send-billable-requests`. Without it the command exits with a usage error before it looks up the
+access points or makes any network call. The flag has no environment variable, config key or short
+form, so a job must name it on the command line.
+
+```sh
+aiplex llm check-usage --send-billable-requests --access-point team
+aiplex llm check-usage --send-billable-requests --access-point team --surface openai-chat --max-requests 5
+```
+
+- `--access-point` is required and repeatable. There is no default that means all access points.
+  A named access point that is not saved is an error, and nothing is sent.
+- `--surface` is repeatable. Without it, every saved model surface is checked. Use it to narrow the
+  set, so a daily job checks the surfaces it owns and does not fail on the others.
+- `--max-requests` (default 25, range 1 to 500) is a bound. If the plan has more requests than this,
+  the command fails before it sends anything.
+- Each planned request is sent once. The command never retries a request, and never sends it again
+  when the ledger has no record for it.
+- The token is sent only to the target URL. Redirects are refused. The token and the request body
+  are never printed. A non-2xx answer is reported as its HTTP status and the AIPlex error code only.
+
+Each surface gets one status:
+
+| Status | Meaning |
+| --- | --- |
+| `ok` | The record has input tokens and, except for embeddings, output tokens. Nothing bounds the usage. |
+| `unknown` | The record exists but a counter is missing, or `usage_bound` is set. The detail names what is missing. A missing counter is never shown as `0`. |
+| `failed` | The provider answered with a non-2xx status, or no ledger record was found for the request. |
+| `not_checked` | The surface has no usable model entry in the access point, or uses a protocol the check does not cover. |
+
+A surface is `not_checked` when its only model entries are routed, cached, bridged or use a `backends`
+list, because the command cannot tell which surface answered. Streaming, WebSocket (Realtime and Live),
+media, moderation, rerank and batch surfaces are not checked. The command uses the first usable entry
+in access point and model order, one per surface.
+
+The command prints a table with the columns `SURFACE`, `ACCESS-POINT`, `MODEL`, `STATUS`, `REQUEST-ID`
+and `DETAIL`. `-o json` and `-o yaml` print the same rows as structured output.
+
+Exit codes: `0` only when every selected surface is `ok`. `1` when any selected surface is `unknown`,
+`failed` or `not_checked`. `2` for bad flags, a missing `--send-billable-requests` or `--access-point`,
+a `--surface` that is not saved, or more planned requests than `--max-requests`; nothing was sent.
+`3` when the API rejects the token (401) or the token is not permitted to list access points or model
+surfaces (403), which is what a token without an operator role gets; nothing was sent. `4` when a named access point is
+not saved; nothing was sent. `6` when the API could not be reached while listing access points or model
+surfaces; a probe that gets no answer is reported as `failed` and the exit code is `1`.
+
+The check keeps no state, so it works with any number of replicas. The tenant is the token's tenant.
+The token needs three things:
+
+- An operator role (`admin` or `deployer`). The command reads the full access point records and the
+  saved model surfaces before it sends anything. Without an operator role it stops before any request
+  is sent.
+- A caller kind that the access point admits.
+- Permission to read its usage records. Otherwise the ledger lookup fails and the surface is `failed`.
+
+This is a privileged token. Keep it in a secret store for the cron job or CI job. Use `--token` or
+`AIPLEX_TOKEN`; the command has no separate identity option.
+
+A daily cron entry, with the token and URL in the job's environment and not in the file:
+
+```cron
+15 7 * * *  AIPLEX_URL=https://aiplex.example.com aiplex llm check-usage --send-billable-requests --access-point team --surface openai-chat --max-requests 5
+```
+
+A CI step, run on a schedule. Store the token in the CI secret store as `AIPLEX_TOKEN`. Never write
+the token value into the workflow file:
+
+```yaml
+- name: Check that model surfaces still report usage
+  env:
+    AIPLEX_URL: https://aiplex.example.com
+    AIPLEX_TOKEN: ${{ secrets.AIPLEX_TOKEN }}
+  run: aiplex llm check-usage --send-billable-requests --access-point team --surface openai-chat --max-requests 5
+```
+
+This check is tested with a fake server only. It has not been run against live providers, and the
+exit codes and statuses above are what the tests assert, not what a live provider returns.
+
 ## Limits
 
 - Tool and agent records carry no token counts. Only model exchanges install a
   usage observer, so `usage` is `null` for them.
+- A shared agent's model calls are recorded as children of the agent's record, with `parent_request_id`, under the caller's budget. Native and external agent exchanges have one record with unknown usage, and their inner calls are not recorded here. See [what an agent spends inside](a2a-skills-audit.md#what-an-agent-spends-inside).
 - A cache write reported without its TTL breakdown is charged at the `cache_write_tokens` rate
   under a price that rates no TTL, so a one-hour or 12-hour write among it is undercharged (see
   [per-TTL cache writes](#prices)). The catalogue imports no 12-hour rate, because its pinned

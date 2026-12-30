@@ -1264,6 +1264,8 @@ func fleetReasonText(code string) string {
 		return "the named hook errored or was skipped, so it made no decision"
 	case fleet.ReasonMultipleAttempts:
 		return "a response-phase denial on an exchange with more than one attempt cannot be attributed to the hook; rehearse again with a single attempt"
+	case fleet.ReasonPartialDelivery:
+		return "the response was refused after part of it had already reached the caller, so it does not count as enforced"
 	case fleet.ReasonExchangeAmbiguous:
 		return "more than one managed model record at the access point matches this request ID, so none is chosen"
 	case fleet.ReasonDigestPending:

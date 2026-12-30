@@ -13,6 +13,9 @@ const (
 	HookDecisionNone = "none"
 	// MaxHookResults bounds the results one record carries.
 	MaxHookResults = 64
+	// HookRulePartialDelivery marks a response refusal made after part of the
+	// response had already been delivered, so nothing was withheld as a whole.
+	HookRulePartialDelivery = "partial_delivery"
 )
 
 // HookSummary records what request hooks decided on an exchange. It never
@@ -49,6 +52,9 @@ type HookResult struct {
 	Rules          []HookRuleCount `json:"rules,omitempty"`
 	DurationMS     int64           `json:"duration_ms"`
 	FailOpenUsed   bool            `json:"fail_open_used,omitempty"`
+	// Shadow marks what a shadow-mode hook would have decided. It never counts
+	// toward the summary decision, the fail-open flag or a withheld response.
+	Shadow bool `json:"shadow,omitempty"`
 }
 
 // HookRuleCount is a rule identifier and how many times it matched.
@@ -60,8 +66,16 @@ type HookRuleCount struct {
 var hookRank = map[string]int{HookSkipped: 1, HookAllow: 2, HookTransform: 3, HookError: 4, HookDeny: 5}
 
 func (r HookResult) withholdsResponse() bool {
+	if r.Shadow {
+		return false
+	}
 	if r.Phase != "response" {
 		return false
+	}
+	for _, rule := range r.Rules {
+		if rule.ID == HookRulePartialDelivery {
+			return false
+		}
 	}
 	switch r.Decision {
 	case HookDeny:
@@ -103,6 +117,10 @@ func (s *HookSummary) observe(decision string, failOpen bool) {
 }
 
 func (r HookResult) retentionRank() int {
+	// Shadow results are evicted first and never displace an enforcing one.
+	if r.Shadow {
+		return 0
+	}
 	// Withholding a provider error is recorded as skipped because the body
 	// was never scanned, but the disposition matters as much as a refusal.
 	if r.withholdsResponse() {
@@ -115,7 +133,9 @@ func (r HookResult) retentionRank() int {
 // keep higher-priority evidence (e.g. a late denial), in observation order.
 // Ties retain the earlier observations.
 func (s *HookSummary) Add(r HookResult) {
-	s.observe(r.Decision, r.FailOpenUsed)
+	if !r.Shadow {
+		s.observe(r.Decision, r.FailOpenUsed)
+	}
 	if withheld := r.withholdsResponse(); s.ResponseWithheld == nil || withheld && !*s.ResponseWithheld {
 		s.ResponseWithheld = &withheld
 	}
@@ -161,7 +181,9 @@ func (s *HookSummary) Summarize() {
 		s.Decision, s.FailOpenUsed = "", false
 	}
 	for _, r := range s.Results {
-		s.observe(r.Decision, r.FailOpenUsed)
+		if !r.Shadow {
+			s.observe(r.Decision, r.FailOpenUsed)
+		}
 	}
 }
 

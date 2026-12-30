@@ -21,11 +21,11 @@ var errHandshake = errors.New("upstream MCP session could not be established")
 // operationSession runs after authorization and admission but before claiming
 // dispatch. A failed handshake cannot have sent the user's tool invocation.
 // All phases share the pinned transport, authority checks and caller deadline.
-func (g *Gateway) operationSession(ctx context.Context, w http.ResponseWriter, incoming string) (string, func(), bool) {
+func (g *Gateway) operationSession(ctx context.Context, w http.ResponseWriter, incoming string, sampling bool) (string, func(), bool) {
 	if g.connection.Mode != IsolatedSession {
 		return incoming, func() {}, true
 	}
-	id, err := g.initialize(ctx)
+	id, err := g.initialize(ctx, sampling)
 	if err == nil {
 		err = g.notifyInitialized(ctx, id)
 	}
@@ -64,9 +64,14 @@ func (g *Gateway) operationSession(ctx context.Context, w http.ResponseWriter, i
 
 // initialize returns an unambiguous server-issued ID even on a malformed
 // InitializeResult so the caller can still release the short-lived session.
-func (g *Gateway) initialize(ctx context.Context) (string, error) {
+// The sampling capability is declared only when sampling is true.
+func (g *Gateway) initialize(ctx context.Context, sampling bool) (string, error) {
+	capabilities := `{}`
+	if sampling {
+		capabilities = `{"sampling":{}}`
+	}
 	rpcID := json.RawMessage(`"` + rand.Text() + `"`)
-	body := []byte(`{"jsonrpc":"2.0","id":` + string(rpcID) + `,"method":"initialize","params":{"protocolVersion":"` + isolatedProtocolVersion + `","capabilities":{},"clientInfo":{"name":"aiplex","version":"1"}}}`)
+	body := []byte(`{"jsonrpc":"2.0","id":` + string(rpcID) + `,"method":"initialize","params":{"protocolVersion":"` + isolatedProtocolVersion + `","capabilities":` + capabilities + `,"clientInfo":{"name":"aiplex","version":"1"}}}`)
 	credential, resp, failure := g.sendWithSession(ctx, http.MethodPost, body, false, "")
 	if failure != nil {
 		return "", failure.err

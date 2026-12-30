@@ -741,7 +741,7 @@ func ClassifyMutation(method, path string) (resourceKind, resourceID, action str
 					switch sub {
 					case "test", "verify", "plan", "preview", "simulate", "validate", "render", "import":
 						action = sub
-					case "purge", "return", "apply", "approve", "deny", "revoke", "execute", "observe", "invalidate", "redrive", "reconcile", "cancel", "signal", "compensate", "compact", "feedback":
+					case "purge", "return", "apply", "approve", "deny", "revoke", "execute", "observe", "invalidate", "redrive", "reconcile", "cancel", "signal", "compensate", "compact", "feedback", "accept":
 						action = sub
 					case "adjustments:bulk":
 						action = "bulk"

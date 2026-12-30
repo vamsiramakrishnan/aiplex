@@ -82,6 +82,7 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(get, "/api/v1/integrations/mdm/catalog", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/modules", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/inspection/preview", api.RouteOperator),
+		tenantRule(get, "/api/v1/inspection/routes", api.RouteOperator),
 		tenantRule(get, "/api/v1/inspection/coverage", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/modules/capabilities", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/agents/identity-presets", api.RouteAuthenticated),
@@ -223,6 +224,9 @@ var routeRules = func() []api.RouteRule {
 		gateway(tenantRule(post, "/api/v1/mcp/connections/{id}/invoke", api.RouteAuthenticated)),
 		// Policy-rule dry run: describes the connection's rules, so operators only.
 		tenantRule(post, "/api/v1/mcp/connections/{id}/rules/test", api.RouteOperator),
+		// Schema drift quarantine: operators read it, only admins accept a new digest.
+		tenantRule(get, "/api/v1/mcp/connections/{id}/schema-quarantine", api.RouteOperator),
+		tenantRule(post, "/api/v1/mcp/connections/{id}/schema-quarantine/accept", api.RouteAdmin),
 		tenantRule([]string{http.MethodGet, http.MethodPost, http.MethodDelete}, "/api/v1/mcp/connections/{id}/authorization", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/mcp/connections/{id}/authorization/complete", api.RouteAuthenticated),
 		gateway(tenantRule(post, "/api/v1/iam/native/bindings/{id}/read", api.RouteAuthenticated)),
@@ -299,6 +303,7 @@ var routeRules = func() []api.RouteRule {
 		tenantPrefix(nil, "/api/v1/llm/surfaces", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/a2a/connections", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/mcp/", api.RouteOperator),
+		tenantRule(post, "/api/v1/clients/registrations/{id}/verification", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/clients/", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/network/", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/quota/", api.RouteOperator),

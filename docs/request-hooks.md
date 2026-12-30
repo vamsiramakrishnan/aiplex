@@ -60,8 +60,9 @@ applies: tenant policies first, then access point, then model surface or tool
 connection; within a scope, in policy id order. A narrower scope cannot remove
 or weaken a broader policy's hooks: there is no removal syntax, a policy must
 list at least one hook, and `streaming` and `non_text` take the most restrictive
-value across all matching policies (`deny` over `buffer` over
-`passthrough_uninspected`; `deny` over `allow`). A tenant policy's default
+value across all matching policies (`deny` over `buffer` over `incremental` over
+`passthrough_uninspected`; `deny` over `allow`). Among matching `incremental`
+policies the largest `hold_back_bytes` applies. A tenant policy's default
 `streaming: deny` therefore holds even if an access-point policy says `buffer`.
 
 Hooks run in order. The first `deny` wins and later hooks do not run. A
@@ -109,7 +110,8 @@ match). Overlapping masks keep the earliest, longest match.
 | `google_api_key` | `[GOOGLE_API_KEY]` | `AIza` followed by 35 characters. |
 
 Operator rules use `pattern` (RE2 syntax only: no backreferences or lookaround)
-and an optional `placeholder` (default `[RULE_ID]`).
+and an optional `placeholder` (default `[RULE_ID]`). The rule id
+`partial_delivery` is reserved.
 
 **Card numbers.** One number in ten passes the Luhn check by chance, so the
 `credit_card` rule also reads how a number begins and how it is written. One space
@@ -515,8 +517,77 @@ When a response hook applies and the request streams (`stream: true`, or a
 | `deny` (default) | Refused before the request is sent: HTTP 403 `hook_denied` with a message asking for a non-streaming request. |
 | `buffer` | OpenAI Chat SSE, Anthropic Messages SSE, OpenAI Responses SSE and Gemini `streamGenerateContent` (SSE or JSON array) only. The whole stream is read (bounded by the 8 MiB body limit) through the same usage observers as an unbuffered stream, so metering is unchanged. A stream that breaks off is not shown to the hooks: the caller gets the [`502` or `504`](access-points.md#response-headers) of an answer that broke off. The response hooks see the assembled text of each choice or block; the stream is then re-emitted with every event in place. A transformed part's full text goes into its first fragment and the later fragments become empty strings. Time to first token becomes the time to the whole response. Any other streamed format is refused (Bedrock ConverseStream, for one). Responses and Gemini streams have extra rules: see below. |
 | `passthrough_uninspected` | The stream is relayed unchanged and uninspected; the response hooks are recorded as `skipped` with rule `streaming_passthrough`. |
+| `incremental` | OpenAI Chat Completions SSE and Anthropic Messages SSE (`text/event-stream`) only. AIPlex forwards events as they arrive and holds back the newest text. Response hooks must be deny-only. The settings `hold_back_bytes` (default 1024, from 256 to 8192) sets how much text is held. See [Incremental inspection](#incremental-inspection). |
 
 Request hooks run on streaming requests as on any other.
+
+### Incremental inspection
+
+`streaming: incremental` lets a client see a stream before it ends. It is a
+bound, not a proof that no secret reaches the caller.
+
+- **Release.** AIPlex forwards each SSE event as it arrives, except that it holds
+  any event whose text ends within the last W bytes of text seen. W is
+  `hold_back_bytes`. The response hooks run over all text seen each time W/2 new
+  bytes arrive, and once more at the end of the stream.
+- **The bound.** Before an event that carries part of a deny match of at most W
+  bytes is released, a check has seen the whole match and at least one byte
+  after it. This is a bound, not a proof. It does not hold for:
+  - matches longer than W (PEM blocks, long regex hits);
+  - matches split across choices or tool calls;
+  - rules whose result depends on text further ahead;
+  - a rule that matches a prefix (`\b`, `$`), which can deny early.
+  In these cases part of the match can reach the caller before the deny.
+- **Latency.** An event is released only after about W bytes of text follow it.
+  The added delay is therefore about W bytes of generated text. This has not been
+  measured.
+- **Cost.** Each check rescans all the text seen so far. The cost grows with the
+  square of the text length. This has not been measured.
+- **Deny-only hooks.** Every response-phase hook must be a `redact` hook with only
+  `deny` rules, or a `size_limit` hook. Its `on_uninspectable` must be `deny`.
+  `mask` rules are refused (use `buffer` for masking). `http` hooks are refused,
+  because they are the only type with `fail_open` and their per-window calls are
+  out of scope. `model_armor` response hooks are refused for the same reason.
+  Request-phase hooks are not affected.
+- **Wires.** Only OpenAI Chat Completions and Anthropic Messages SSE. OpenAI
+  Responses, Gemini, Bedrock and MCP streams are refused. A response of another
+  media type, or one wrapped in an envelope, is buffered and inspected whole
+  instead.
+- **Refusal before any byte.** The caller gets an ordinary HTTP 403 (deny) or 503
+  (error). No stream bytes are sent.
+- **Refusal after bytes.** The caller gets the protocol's error event, and then
+  the connection is aborted. The upstream is still read to the end unless the
+  caller disconnects, so metering is the same as `buffer`.
+- **Fail closed.** A hook error, a hook timeout, an event that does not parse, a
+  stream that ends inside an event, a transform, more than 128 KiB of text or
+  more than 1 MiB of held events all refuse the stream. Bound failures report the
+  rule `inspect_limit`. Events with no inspected text (Anthropic thinking deltas,
+  pings, `message_start`, role-only chunks) are held too, until enough text
+  follows them, and they count toward the 1 MiB limit of held events. So a
+  stream that starts with long reasoning sends nothing to the caller until text
+  arrives. If the held events pass 1 MiB first, it is refused with HTTP 403
+  (rule `inspect_limit`) before any byte. Use `buffer` for such streams.
+- **128 KiB.** A stream with more than 128 KiB of text is cut with an error event.
+  Bytes already sent stay sent, so this is a partial delivery. A stream longer
+  than that cannot finish under this mode.
+- **Records.** A refusal after any byte was delivered carries the rule
+  `partial_delivery` on the refusing result. The record does not say `withheld`,
+  because the caller received part of the answer. Fleet does not count such a
+  denial as `enforced`; it reports `unverified` with `PARTIAL_DELIVERY`.
+- **Precedence.** When policies match, `buffer` is stricter than `incremental`,
+  which is stricter than `passthrough_uninspected`. Among `incremental` policies
+  the largest `hold_back_bytes` wins. Setting `hold_back_bytes` at all, the default
+  value 1024 included, requires `streaming: incremental`; a policy that sets it
+  with another `streaming` value is refused.
+- **State.** Each stream keeps its held text in memory only. Nothing is shared
+  between streams, so replicas work. Non-streamed responses are unchanged.
+- **Egress callout.** The egress callout does not read `streaming`. It keeps
+  buffering whole responses.
+- **Rollback.** Older binaries refuse a policy that uses `incremental` or
+  `hold_back_bytes`, because they fail closed. Change the policy back before
+  rolling back the binary.
+- **Not validated.** This mode has not been validated against live providers or
+  SDKs.
 
 ### Buffered streams that repeat content
 
@@ -696,6 +767,97 @@ content or matched text; a test plants a marker in a prompt and in a tool
 argument and checks it appears in no record, span, log line, metric label or
 error body, masked or denied.
 
+## Shadow mode
+
+A hook policy with `mode: shadow` runs its hooks and records what they would have
+done, without changing any traffic. `mode: enforce` is the default. Any other value
+is refused at save. Older binaries refuse a policy that has a `mode` field.
+
+```yaml
+id: pii-guard-trial
+description: See how often the email rule would deny before enforcing it.
+scope: {kind: tenant}
+mode: shadow
+hooks:
+  - id: redact
+    type: redact
+    phases: [request, response]
+    redact:
+      rules:
+        - {id: email, builtin: email, action: mask}
+```
+
+- **Separate from enforcement.** Shadow hooks are kept apart from enforcing hooks.
+  A shadow policy is skipped before the streaming, `hold_back_bytes`, `non_text`,
+  WebSocket refusal, error withholding and coverage rules are applied, so it cannot
+  change any of them. An enforcing `incremental` policy keeps its hold-back size
+  whatever a shadow policy in the same scope says. A dry run of a shadow policy
+  still shows its decisions.
+- **Cannot change traffic.** A shadow run returns only ledger results. It returns
+  no outcome and no body. A shadow response hook gets a copy of a body that is
+  already whole in memory and has no return value. A shadow policy never makes
+  AIPlex buffer or inspect a response it would otherwise relay.
+- **One hook at a time, on the original content.** Each shadow hook runs alone on
+  the caller's original content, not on the output of an enforcing hook. Each one
+  writes one result to the receipt with `shadow: true`. The decision is `allow`
+  or `skipped`. The first rule is one of these markers, followed by the hook's own
+  rules:
+  - `would_deny`: the hook would have denied. The decision is `allow`.
+  - `would_transform`: the hook would have replaced text. The decision is `allow`.
+    The replacement text is not shown.
+  - `would_error`: the hook would have failed, for example an unreachable `http`
+    sidecar without `fail_open`, or a service that fails open. The decision is
+    `skipped`.
+  - A body that cannot be inspected is recorded as `would_deny` followed by rule
+    `uninspectable` (decision `allow`), because `on_uninspectable` defaults to
+    `deny`; when the hook sets `on_uninspectable: allow` it is recorded as
+    `skipped` with rule `uninspectable` and no marker.
+- **Failures never refuse.** A shadow hook cannot deny, error or transform a
+  request or response. A shadow policy that does not decode still fails closed,
+  like any stored policy.
+- **Request phase.** Shadow request hooks run on the caller's original body. They
+  also run when enforcement refuses the request. On a routed model they run once per
+  exchange, on the first attempt's body as sent to the backend.
+- **Response phase.** A shadow response hook runs when the body is whole in memory
+  anyway: a non-streamed JSON response, or a stream that an enforcing policy already
+  buffers. Otherwise it is recorded as `skipped` with rule `shadow_not_read`. That
+  covers a relayed stream and an `incremental` stream. A raw body (not JSON and not a
+  stream) is recorded as `shadow_not_read` only when it is relayed. That is when the
+  exchange has no quota lease and the call does not create a resource. Otherwise the
+  body is read whole and the shadow hooks run on it. It is then recorded as an
+  uninspectable body, as described above (`would_deny` + `uninspectable` by default;
+  `skipped` + `uninspectable` with `on_uninspectable: allow`). A provider error or a
+  refused request has no response result.
+- **Not run on some paths.** Shadow hooks are ignored by the egress callout and
+  `ext_proc` paths, which read only enforcing hooks. On a cache hit, shadow response
+  hooks run on the cached answer only when an enforcing response hook already inspects
+  it. Otherwise the cache hit has no shadow response result.
+- **Cost.** Shadow hooks run synchronously before delivery and add their run time.
+  Each is bounded by its `timeout_ms`, so the worst case is the sum of them. There
+  is no time budget across shadow hooks. `http` and `model_armor` shadow hooks send
+  the content to the sidecar or Google's API, as enforcing hooks do.
+- **The record.** A shadow result never changes the record's hook decision, its
+  fail-open flag or `delivery=withheld`. A record whose only results are shadow
+  results has hook decision `none` in the filters. Shadow results count toward the
+  64-result receipt cap. They are dropped first and never evict an enforcing result.
+- **Metric.** `aiplex.hooks.decisions` uses the existing decision label with the
+  values `would_deny`, `would_transform` and `would_error`.
+- **Reading the result.** `aiplex requests explain` shows a shadow result as
+  `shadow` followed by its decision, for example `shadow allow would_deny (1)`. In
+  `-o json` the result has `shadow: true`. The hooks column of the `aiplex usage`
+  list leaves shadow rules out. The Console request explanation (Inspection column)
+  does not mark shadow results yet. A shadow result appears there like an enforcing
+  one, so read `shadow: true` in `aiplex requests explain -o json`.
+- **Preview and listing.** The coverage preview has a `shadow_hooks` list, separate
+  from `hooks`. `aiplex hooks policies list` has a MODE column, and the detail output
+  has a `Mode` line. Policies without a `mode` read as `enforce`. The Console's
+  policy list does not show the mode yet.
+- **Fleet.** Fleet ignores shadow results when it judges a
+  [content-policy rehearsal](fleet-rollouts.md#content-policy-rehearsal). It refuses a
+  rollout that names a shadow policy, with reason `policy_is_shadow`.
+- **Not validated.** Shadow mode has not been run against live scanners, Model
+  Armor or any other live service. Its latency has not been measured.
+
 ## API and CLI
 
 | Route | Who | Purpose |
@@ -755,6 +917,11 @@ token cost cannot be bounded before dispatch.
   original prompt.
 - `buffer` holds the whole response in memory (up to 8 MiB) and removes
   streaming's latency benefit.
+- `incremental` holds back up to `hold_back_bytes` of text, and a deny can still
+  reach the caller in part when a match is longer than that, is split across
+  choices or tool calls, or depends on text further ahead. Streams over 128 KiB
+  of text are cut after a partial delivery. Neither the latency nor the cost of
+  rescanning has been measured. Live providers and SDKs have not been tested.
 - Masking a tool argument string inside a JSON-encoded argument string (OpenAI
   `function.arguments`) replaces text inside that JSON; an operator pattern that
   matches quotes can make it invalid JSON.

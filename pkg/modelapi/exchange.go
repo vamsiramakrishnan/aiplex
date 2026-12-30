@@ -116,10 +116,12 @@ func (x *exchange) answer(inspect bool, store CacheStore) {
 		return
 	}
 	if x.streams() {
+		x.observe(nil, false)
 		x.endBroken(x.relayEvents())
 		return
 	}
 	if x.run == nil && !x.examined() {
+		x.observe(nil, false)
 		x.endBroken(x.relayRaw())
 		return
 	}
@@ -128,6 +130,7 @@ func (x *exchange) answer(inspect bool, store CacheStore) {
 		x.endBroken(broken)
 		return
 	}
+	x.observe(data, true)
 	if x.isJSON() {
 		x.keep(store, data)
 		if shouldUnwrapEnvelopeResponse(x.r.Context(), x.g.surface) {

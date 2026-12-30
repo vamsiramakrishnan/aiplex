@@ -17,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // ClientPlanRequest optionally projects access-point policies for one or more
@@ -36,10 +37,19 @@ type ClientHandler struct {
 	tenant       func(*http.Request) (string, error)
 	profiles     *clientplex.Registry
 	destinations clientplex.DestinationResolver
+	ledger       usageledger.Store
+	now          func() time.Time // the clock Verify reads; nil means time.Now
 }
 
 func NewClientHandler(store resources.Store, tenant func(*http.Request) (string, error), destinations clientplex.DestinationResolver) *ClientHandler {
 	return &ClientHandler{store: store, tenant: tenant, destinations: destinations, profiles: clientplex.NewBuiltinRegistry()}
+}
+
+// WithLedger sets the usage ledger that Verify reads. Without it, verification
+// is unavailable.
+func (h *ClientHandler) WithLedger(l usageledger.Store) *ClientHandler {
+	h.ledger = l
+	return h
 }
 
 func (h *ClientHandler) tenantID(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -298,6 +308,9 @@ func (h *ClientHandler) Plan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan.Warnings = append(plan.Warnings, policyWarnings...)
+	if len(groups) == 0 {
+		h.stampVerification(r.Context(), tenant, record, registration, &plan)
+	}
 	JSON(w, http.StatusOK, plan)
 }
 func (h *ClientHandler) failure(w http.ResponseWriter, r *http.Request, e error) {

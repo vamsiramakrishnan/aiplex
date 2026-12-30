@@ -117,6 +117,7 @@ var notCopied = []MigrateExclusion{
 	{What: "module_resources of kind " + excludedPendingStateKind, Reason: "sign-ins in progress. The person starts again"},
 	{What: "aiplex_nonces already expired", Reason: "no longer checked"},
 	{What: "aiplex_caller_windows", Reason: "one-minute request counters. They restart from zero"},
+	{What: "aiplex_breaker_states", Reason: "open circuit breakers. Replicas find outages again"},
 	{What: "module_resource_fingerprints", Reason: "the target writes its own"},
 	{What: "aiplex_schema_versions", Reason: "each database keeps its own"},
 }

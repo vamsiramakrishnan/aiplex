@@ -14850,6 +14850,68 @@
               ],
               "additionalProperties": false
             }
+          },
+          "shadow_hooks": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "policy_revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                },
+                "scope": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                "phases": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "on_uninspectable": {
+                  "type": "string"
+                },
+                "fail_open": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "type",
+                "policy_revision",
+                "scope",
+                "phases",
+                "on_uninspectable",
+                "fail_open"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "title": "InspectionPreview",
@@ -25801,6 +25863,9 @@
                           },
                           "fail_open_used": {
                             "type": "boolean"
+                          },
+                          "shadow": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -31619,6 +31684,9 @@
                           },
                           "fail_open_used": {
                             "type": "boolean"
+                          },
+                          "shadow": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -32678,6 +32746,9 @@
                     },
                     "fail_open_used": {
                       "type": "boolean"
+                    },
+                    "shadow": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -33723,6 +33794,9 @@
                       "format": "int64"
                     },
                     "fail_open_used": {
+                      "type": "boolean"
+                    },
+                    "shadow": {
                       "type": "boolean"
                     }
                   },

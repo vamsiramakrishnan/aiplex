@@ -10,6 +10,24 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/sse"
 )
 
+// errServerRequest reports a stream that carries a request from the server.
+var errServerRequest = errors.New("tool server sent a request")
+
+// checkSSEField refuses SSE fields that MCP streams do not use.
+func checkSSEField(name, value []byte) error {
+	switch string(name) {
+	case "data", "event":
+	case "id":
+		if bytes.IndexByte(value, 0) >= 0 {
+			return fmt.Errorf("invalid SSE identifier")
+		}
+	case "retry": // A reconnect hint never authorizes replay.
+	default:
+		return fmt.Errorf("unsupported SSE field")
+	}
+	return nil
+}
+
 // validateStreamResponse accepts a bounded, finite SSE response for one tools/call.
 // It does not resume disconnected streams or accept server-initiated RPCs. The
 // complete native bytes are released only after the terminal call is acknowledged.
@@ -31,19 +49,7 @@ func streamTerminal(body []byte, wanted json.RawMessage) ([]byte, error) {
 	decoder := sse.NewDecoder(sse.Options{
 		MaxLineBytes:  len(body),
 		MaxEventBytes: len(body),
-		Field: func(name, value []byte) error {
-			switch string(name) {
-			case "data", "event":
-			case "id":
-				if bytes.IndexByte(value, 0) >= 0 {
-					return fmt.Errorf("invalid SSE identifier")
-				}
-			case "retry": // A reconnect hint never authorizes replay.
-			default:
-				return fmt.Errorf("unsupported SSE field")
-			}
-			return nil
-		},
+		Field:         checkSSEField,
 	}, func(ev sse.Event) error {
 		data := ev.Data
 		if len(data) == 0 {
@@ -62,7 +68,11 @@ func streamTerminal(body []byte, wanted json.RawMessage) ([]byte, error) {
 		if json.Unmarshal(data, &message) != nil {
 			return fmt.Errorf("invalid MCP SSE object")
 		}
-		if _, response := message["id"]; response {
+		_, hasID := message["id"]
+		if _, hasMethod := message["method"]; hasID && hasMethod {
+			return errServerRequest
+		}
+		if hasID {
 			if ValidateResponse(data, wanted) != nil {
 				return fmt.Errorf("tool SSE response does not match call")
 			}

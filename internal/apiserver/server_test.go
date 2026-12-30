@@ -110,6 +110,30 @@ func TestAuditProbeDetailNamesWhereTheAuditLogIsKept(t *testing.T) {
 	}
 }
 
+// A server that cannot share breakers must not start as if it did.
+func TestSharedBreakersNeedASQLStore(t *testing.T) {
+	for _, tc := range []struct{ storage, breakers, refused string }{
+		{storage: "sqlite", breakers: "store"},
+		{storage: "sqlite", breakers: "memory"},
+		{storage: "memory", breakers: "memory"},
+		{storage: "memory", breakers: "store", refused: "this server uses memory"},
+	} {
+		s := &server{}
+		cfg := &config.Config{StorageBackend: tc.storage, SQLitePath: filepath.Join(t.TempDir(), "aiplex.db"), BreakerBackend: tc.breakers}
+		st, err := openServerStorage(t.Context(), cfg, serverOptions{}, s)
+		t.Cleanup(s.close)
+		if tc.refused != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.refused) {
+				t.Errorf("%+v: err=%v", tc, err)
+			}
+			continue
+		}
+		if err != nil || (st.breakers != nil) != (tc.breakers == "store") {
+			t.Errorf("%+v: shared breakers %v, err=%v", tc, st.breakers, err)
+		}
+	}
+}
+
 // A server that cannot share the limit must not start as if it did.
 func TestSharedCallerRateLimitNeedsASQLStore(t *testing.T) {
 	for _, tc := range []struct{ storage, limits, refused string }{

@@ -95,3 +95,13 @@ PUT /api/v1/budgets/{id} the `refusal_message` request property's maxLength was 
 # Additive optional field: why there is no delegated session at the provider.
 GET /api/v1/identity/oauth-profiles/{id}/status added the optional property `reason` to the response with the `200` status
 POST /api/v1/identity/oauth-profiles/{id}/callback added the optional property `reason` to the response with the `200` status
+#
+# Shadow hook policies (2.4.0): a hook result gains `shadow`, and an inspection preview gains
+# `shadow_hooks`. Both are omitted unless a policy with mode: shadow applies, so no response
+# changes for a tenant without one. The Go, Python and TypeScript SDKs of earlier releases read
+# hook results field by field and ignore keys they do not know.
+GET /api/v1/inspection/preview added the optional property `shadow_hooks` to the response with the `200` status
+POST /api/v1/usage/productivity added the optional property `hooks/results/items/shadow` to the response with the `201` status
+GET /api/v1/usage/records added the optional property `records/items/hooks/results/items/shadow` to the response with the `200` status
+GET /api/v1/usage/records/{id} added the optional property `hooks/results/items/shadow` to the response with the `200` status
+GET /api/v1/usage/requests/{id}/explanation added the optional property `exchanges/items/inspection/results/items/shadow` to the response with the `200` status

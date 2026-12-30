@@ -22,7 +22,7 @@ import (
 // notMetrics are names in the guides that start with aiplex_ and are not on
 // /metrics: SQL tables, wire fields, variables of other tools and the Cloud
 // Billing labels AIPlex sets on Vertex AI calls.
-var notMetrics = regexp.MustCompile(`^aiplex_(caller_windows|rate_limits|schema_versions|nonces|instance_id|steps|base_url|memory__.*|surface|access_point|tenant)$`)
+var notMetrics = regexp.MustCompile(`^aiplex_(caller_windows|breaker_states|rate_limits|schema_versions|nonces|instance_id|steps|base_url|memory__.*|surface|access_point|tenant)$`)
 
 // notLabels are lower-case words in the metric tables that name something else:
 // a usage bound, and a field of a provider limit.

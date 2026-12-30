@@ -308,8 +308,11 @@ outcome still determines whether the request may move to another backend.
 For example, with `retry: {}`, `fallback.disabled: true` and a failure threshold
 of one, a 503 opens the breaker and AIPlex returns that 503 to the caller.
 
-**Breakers are in memory, per API process.** Replicas do not share them, and a
-restart closes every breaker. When every backend is skipped, the caller gets 503
+**Breakers are in memory, per API process, by default.** Replicas do not share
+them unless `AIPLEX_BREAKER_BACKEND=store` is set (see below). With the default
+`memory`, a restart closes every breaker. With `store`, a restarted replica opens
+again from a stored deadline that has not passed yet, but its failure counts
+start at zero. When every backend is skipped, the caller gets 503
 `NO_BACKEND_AVAILABLE` in the caller's protocol. Its `Retry-After` is the time
 until the first of the skipped breakers lets a probe through, in whole seconds
 rounded up, and `1` when a probe is under way or no breaker was the reason.
@@ -317,6 +320,46 @@ rounded up, and `1` when a probe is under way or no breaker was the reason.
 `GET /api/v1/access-points/{id}/routing` (operators; CLI `aiplex access-points
 routing <id>`) shows each backend's state, consecutive failures, when it will
 half-open, and its last eight outcomes, for the process that answered.
+
+### Shared circuit breakers
+
+`AIPLEX_BREAKER_BACKEND` (default `memory`) decides who learns that a breaker
+opened. With `store`, a replica that opens a breaker, for a routed backend or a
+single-backend model, writes the time the breaker stays open until to the SQL
+store (table `aiplex_breaker_states`). Before each breaker-guarded attempt, the
+other replicas read that row and refuse until then, without sending their own
+failures first. The store is PostgreSQL or SQLite only. The API does not start
+with `store` on the memory or Firestore storage backends.
+
+What is shared and what is not:
+
+- Only the open deadline is shared. Failure counts and half-open probes stay per
+  replica. Each replica sends its own probe after the cooldown, so a recovering
+  provider sees one probe per replica, not one for the deployment.
+- A successful probe closes that replica's breaker and deletes the row, so
+  replicas that have not read the row yet do not open from it. A replica that
+  already took the deadline stays open until its own deadline (at most the
+  policy's longest cooldown) and then sends its own probe. If the delete is lost,
+  a replica that had not read the row can still open until the old deadline.
+- Replicas compare the deadline with their own clocks.
+- A row keeps a backend off for at most the policy's longest cooldown, counted
+  from the first time that replica reads the row. Later reads of the same row do
+  not extend it. Without this limit a bad clock or a bad write could keep a
+  backend off for ever, because no replica would probe it.
+- Rows are deleted when they are closed and swept an hour after their deadline.
+- Each attempt costs one primary-key read in the database. The added latency
+  was not measured.
+- The store call has a 250 ms bound. A slow or failing store is counted in
+  `aiplex_routing_breaker_shared_fallbacks_total` with reason `timeout` or
+  `store_error`, and the replica uses its own breaker. After a timeout or error
+  the replica makes no store calls for 5 s. The replica never treats a backend as
+  healthy because the store is down. The breaker is not a security control.
+- The routing admin view and route simulation show the state of the replica that
+  answered, not the shared state.
+- The response cache stays per replica.
+
+Not validated under load, with clock skew, or in a real cluster. The PostgreSQL
+tests run only with `AIPLEX_TEST_POSTGRES_DSN` set.
 
 ### Models with one backend
 
@@ -362,10 +405,14 @@ a minute per breaker; `lines_left_out` counts the lines that were not written.
 
 Limits:
 
-- Like the breakers of routed models, it is per replica. With several replicas
-  each one opens its own breaker, so up to five failed calls per replica reach
-  the provider before all of them refuse, and each replica sends its own probes.
-  A restart closes it.
+- By default, like the breakers of routed models, it is per replica. With several
+  replicas each one opens its own breaker, so up to five failed calls per replica
+  reach the provider before all of them refuse, and each replica sends its own
+  probes. With `AIPLEX_BREAKER_BACKEND=store` a replica that opens the breaker
+  shares the deadline, see [shared circuit breakers](#shared-circuit-breakers).
+  With the default `memory`, a restart closes it. With `store`, a restarted
+  replica opens again from a stored deadline that has not passed yet, but its
+  failure count starts at zero.
 - A breaker belongs to one model of one access point. Two access points that use
   the same surface open separately.
 - It counts consecutive failures. A provider that fails only some of the calls,

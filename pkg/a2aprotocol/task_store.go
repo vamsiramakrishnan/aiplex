@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	KindTaskOwner = "a2a-task-owner"
+	KindTaskOwner    = "a2a-task-owner"
+	KindContextOwner = "a2a-context-owner"
 
 	maxCoordinateBytes = 512
 	maxBindAttempts    = 10
@@ -73,6 +74,7 @@ func (o TaskOwner) validate() error {
 type ResourceTaskStore struct {
 	store resources.Store
 	clock func() time.Time
+	kind  string // the resource kind of the records
 }
 
 // storedTask is the record of one task ID. Version 2.2.0 knows one owner per task ID:
@@ -97,9 +99,15 @@ func WithTaskClock(clock func() time.Time) TaskStoreOption {
 	return func(s *ResourceTaskStore) { s.clock = clock }
 }
 
+// WithContextOwners makes the store keep who started an A2A context instead of a task.
+// The context ID travels in TaskOwner.TaskID. The records are apart from those of tasks.
+func WithContextOwners() TaskStoreOption {
+	return func(s *ResourceTaskStore) { s.kind = KindContextOwner }
+}
+
 // NewResourceTaskStore returns a ResourceTaskStore over store.
 func NewResourceTaskStore(store resources.Store, opts ...TaskStoreOption) *ResourceTaskStore {
-	s := &ResourceTaskStore{store: store, clock: time.Now}
+	s := &ResourceTaskStore{store: store, clock: time.Now, kind: KindTaskOwner}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -131,7 +139,7 @@ func (s *ResourceTaskStore) Bind(ctx context.Context, caller TaskOwner) error {
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrTaskInvalid, err)
 		}
-		_, err = s.store.Put(ctx, resources.Record{TenantID: caller.TenantID, Kind: KindTaskOwner, ID: caller.TaskID, Spec: spec}, revision)
+		_, err = s.store.Put(ctx, resources.Record{TenantID: caller.TenantID, Kind: s.kind, ID: caller.TaskID, Spec: spec}, revision)
 		if !errors.Is(err, resources.ErrConflict) {
 			return err
 		}
@@ -156,7 +164,7 @@ func (s *ResourceTaskStore) load(ctx context.Context, caller TaskOwner) (task st
 	if err = caller.validate(); err != nil {
 		return task, 0, err
 	}
-	rec, err := s.store.Get(ctx, caller.TenantID, KindTaskOwner, caller.TaskID)
+	rec, err := s.store.Get(ctx, caller.TenantID, s.kind, caller.TaskID)
 	if errors.Is(err, resources.ErrNotFound) {
 		return task, 0, ErrTaskNotFound
 	}

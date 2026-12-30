@@ -475,7 +475,7 @@ func liveUsageCounters(raw json.RawMessage) (map[string]int64, error) {
 	counters := map[string]int64{}
 	for native, target := range map[string]string{"promptTokenCount": "input_tokens", "cachedContentTokenCount": "cached_tokens", "responseTokenCount": "output_tokens", "candidatesTokenCount": "output_tokens", "thoughtsTokenCount": "thought_tokens", "toolUsePromptTokenCount": "tool_use_tokens", "totalTokenCount": "total_tokens"} {
 		value := fields[native]
-		if value == nil {
+		if value == nil || string(bytes.TrimSpace(value)) == "null" {
 			continue
 		}
 		var n int64

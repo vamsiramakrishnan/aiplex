@@ -23,7 +23,7 @@ can observe and the decisions that prevent it.
 | Requirement | Customer outcome | Failure to prevent | Primary contracts |
 | --- | --- | --- | --- |
 | `connect` | Use a team route with an existing client and undo the change. | An edited config or a working tool connection is mistaken for a governed model or voice session. | `onboarding.context`, `onboarding.files`, `onboarding.team`, `voice.native`, `fleet.rollout` |
-| `identity` | Carry the verified tenant, person and actor through every handoff. | A suspended user, unverified group or different device inherits access. | `tenant.lifecycle`, `identity.federation`, `identity.membership`, `edge.enrollment`, `agent.delegation`, `request.ownership` |
+| `identity` | Carry the verified tenant, person and actor through every handoff. | A suspended user, unverified group or different device inherits access. | `tenant.lifecycle`, `identity.federation`, `identity.membership`, `edge.enrollment`, `agent.delegation`, `agent.protocol`, `request.ownership` |
 | `credentials` | Keep credentials on the server and retire them when their work ends. | An outage revives a revoked grant or each refresh leaves another billable copy. | `session.refresh`, `session.record`, `session.storage`, `session.recovery`, `tools.lifetime` |
 | `authorize` | Use only approved tools, models, skills, memory and agents. | A new protocol, delegated call or changed artifact bypasses review. | `policy.decision`, `policy.content`, `batch.models`, `tools.discovery`, `tools.dispatch`, `tools.compose`, `catalog.publish`, `trust.quarantine`, `workspace.evidence`, `edge.forward` |
 | `allocate` | Share capacity across workloads while preserving individual limits. | Concurrent admits overdraw a budget or a retried approval creates credit twice. | `budget.authority`, `budget.grant`, `budget.edit`, `budget.batch`, `budget.refusal`, `quota.capacity`, `rate.caller`, `task.verification`, `sandbox.release` |
@@ -408,6 +408,14 @@ Reject cyclic chains. Bind each child to its admitted parent and charge
 shared limits at the same decision. Preserve partial child outcomes when a
 later step fails. Check authority again before provider dispatch. Deliver
 A2A events incrementally and enforce task termination.
+
+### `agent.protocol` Speak A2A without giving a task to another caller
+
+Read each request one strict way, checked against a plain decoder, and refuse
+a bad request or another caller's task before any credential or dispatch.
+Judge a stream the same however its bytes are split. Keep task ownership across
+a restart on SQLite; other stores are not restart-tested. AIPlex stores only who
+owns a task, not its state or result, which stay with the agent.
 
 ### `tools.discovery` Advertise only the tools actually discovered
 

@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	lru "github.com/hashicorp/golang-lru/v2"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // RedactConfig lists pattern rules. This is deterministic pattern matching:
@@ -136,6 +138,11 @@ func compileRedact(cfg RedactConfig) ([]compiledRule, error) {
 	for i, r := range cfg.Rules {
 		if !identifier.MatchString(r.ID) || seen[r.ID] {
 			return nil, fmt.Errorf("redact.rules[%d].id must be a unique lowercase identifier", i)
+		}
+		// Rule ids are copied into results, where this one says that part of a
+		// response was already delivered.
+		if r.ID == usageledger.HookRulePartialDelivery {
+			return nil, fmt.Errorf("redact.rules[%d].id %q is reserved", i, r.ID)
 		}
 		seen[r.ID] = true
 		if r.Action != ActionMask && r.Action != ActionDeny {

@@ -43,6 +43,20 @@ describe('Hooks screen: list', () => {
     expect(within(screen.getByLabelText('Limits')).getByText(/setting decides/)).toBeInTheDocument()
   })
 
+  it('shows the mode of a shadow policy', async () => {
+    vi.mocked(api.listHookPolicies).mockResolvedValue([{ id: 'trial', revision: 1, spec: { id: 'trial', scope: { kind: 'tenant' }, mode: 'shadow', hooks: [] } }])
+    show()
+    const row = (await screen.findByLabelText('Edit trial')).closest('tr')!
+    expect(within(row).getByText('shadow')).toBeInTheDocument()
+    expect(within(row).queryByText('enforce')).not.toBeInTheDocument()
+  })
+
+  it('shows enforce for a policy without a mode', async () => {
+    show()
+    const row = (await screen.findByLabelText('Edit pii-guard')).closest('tr')!
+    expect(within(row).getByText('enforce')).toBeInTheDocument()
+  })
+
   it('shows an empty list as empty', async () => {
     vi.mocked(api.listHookPolicies).mockResolvedValue([])
     show()

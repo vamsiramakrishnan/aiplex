@@ -72,13 +72,15 @@ Examples:
   aiplex mcp connections test local-tools
 
 Available Commands:
-  list        List MCP tool connections
-  get         Show one MCP tool connection
-  create      Add an MCP tool connection from flags (or -f for a full spec)
-  delete      Delete an MCP tool connection
-  test        Send a real tools/list through the gateway and print the tools
-  call        Call one tool through the gateway and print the result
-  rules       Policy rules on a connection's tool calls
+  list          List MCP tool connections
+  get           Show one MCP tool connection
+  create        Add an MCP tool connection from flags (or -f for a full spec)
+  delete        Delete an MCP tool connection
+  test          Send a real tools/list through the gateway and print the tools
+  call          Call one tool through the gateway and print the result
+  rules         Policy rules on a connection's tool calls
+  schema        Show the tools quarantined because their schema drifted
+  accept-schema Accept a schema digest for a quarantined tool (administrator)
 
 Flags:
   -h, --help[=true|false]   help for connections
@@ -617,6 +619,75 @@ Flags:
       --rules-file string             Candidate rules (JSON or YAML) used instead of the saved ones
       --time string                   request.time as RFC 3339 (default: now)
       --tool string                   Tool name of the sample call
+
+Global Flags:
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex mcp connections schema`
+
+```text
+With schema_pin in enforce mode, a tools/list that sees a changed tool schema
+quarantines the tool: its calls are refused until an administrator accepts a
+digest with accept-schema.
+
+Usage:
+  aiplex mcp connections schema <id> [flags]
+
+Examples:
+  aiplex mcp connections schema docs
+  aiplex mcp connections schema docs -o json
+
+Flags:
+  -h, --help[=true|false]   help for schema
+
+Global Flags:
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex mcp connections accept-schema`
+
+```text
+Accept a schema digest for a quarantined tool (administrator)
+
+Usage:
+  aiplex mcp connections accept-schema <id> <tool> --digest sha256:<hex> [flags]
+
+Examples:
+  aiplex mcp connections accept-schema docs search --digest sha256:<hex> --yes
+
+Flags:
+      --digest string       Digest to pin: the observed one, or the current pin to keep it (required)
+  -h, --help[=true|false]   help for accept-schema
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

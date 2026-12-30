@@ -353,6 +353,15 @@ CONTRACTS = {
         ),
         "cmd/aiplex-cli": ("TestApprovalDetailShowsTheJustification",),
     },
+    "agent.protocol": {
+        "pkg/a2aprotocol": (
+            "FuzzParseRequest", "FuzzTaskStreamChunking", "TestParseRequestValidAndRejections",
+            "TestTaskIDSpelledTwiceHasOneReading",
+        ),
+        "internal/api": (
+            "TestA2ATaskOwnerSurvivesRestart", "TestA2AGateway_JSONRPCValidationAndTaskOwnership",
+        ),
+    },
     "agent.delegation": {
         "pkg/a2aprotocol": (
             "TestValidateTaskStreamBoundsAndTermination", "TestBuildAccessPointCardDeterministicAndClean",

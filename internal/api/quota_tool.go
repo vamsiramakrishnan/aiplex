@@ -233,15 +233,7 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, 503, "TOOL_CONFIGURATION_UNAVAILABLE", "tool execution prerequisites are unavailable")
 		return
 	}
-	if connection.SchemaPin != nil {
-		opts.SchemaPin = connection.SchemaPin.Clone()
-		opts.OnSchemaDrift = func(ctx context.Context, _ toolexec.Connection, drifts []toolexec.SchemaDrift) {
-			sink := h.alertSink()
-			for _, d := range drifts {
-				emitToolSchemaDriftAlert(sink, tenant, id, d.ToolName, d.Kind)
-			}
-		}
-	}
+	h.installSchemaPin(tenant, connection, &opts)
 	if h.MCPSessions != nil {
 		opts.Sessions = h.MCPSessions
 		opts.Now = h.now
@@ -310,6 +302,9 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	defer answer.finish(r, usage)
 	w = answer
 	if !isNonCallPrimitive {
+		if operation == toolexec.MethodToolsCall {
+			h.installSampling(r, connection, &opts)
+		}
 		gateway, err := toolexec.NewGateway(config, opts)
 		if err != nil {
 			Error(w, r, 503, "TOOL_EXECUTION_UNAVAILABLE", "managed tool execution is unavailable")

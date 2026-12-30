@@ -14,7 +14,8 @@ lists the operations and their metering class. Where the two differ, the matrix 
 Wire formats and usage fields are in the reference pages linked below. The surface model
 is in [model surfaces](model-surfaces.md). The metering contracts are in
 [model metering profiles](model-metering-profiles.md). Provider batch jobs are described in
-[model batches](model-batches.md).
+[model batches](model-batches.md). To check that each saved surface still reports token usage, run
+[`aiplex llm check-usage`](usage-ledger.md#daily-usage-check). It sends real, billable requests.
 
 ## Operations
 

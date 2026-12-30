@@ -216,6 +216,9 @@ type AccessPointOptions struct {
 	// UpstreamBreaker is the circuit breaker of the models with one backend
 	// (access_point_breaker.go). The zero value turns it off.
 	UpstreamBreaker UpstreamBreakerOptions
+	// SharedBreakers passes open circuit breakers, of routed and single-backend
+	// models, between replicas. Nil keeps breakers per replica.
+	SharedBreakers SharedBreakerStore
 }
 
 var (

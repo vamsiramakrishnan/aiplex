@@ -324,7 +324,8 @@ func TestFleetEvidenceRendersTheClaimAndEveryReason(t *testing.T) {
 	// Every reason code has a plain explanation in device get and status.
 	reasons := []string{fleet.ReasonHookResultMissing, fleet.ReasonUnrelatedDeny, fleet.ReasonPolicyRevisionUnknown, fleet.ReasonPolicyRevisionMismatch,
 		fleet.ReasonHookNotDecided, fleet.ReasonMultipleAttempts, fleet.ReasonExchangeAmbiguous, fleet.ReasonExchangeNotFound, fleet.ReasonExchangeNotManaged,
-		fleet.ReasonWrongPlane, fleet.ReasonWrongAccessPoint, fleet.ReasonExchangeNotCompleted, fleet.ReasonPolicyNotEnforced}
+		fleet.ReasonWrongPlane, fleet.ReasonWrongAccessPoint, fleet.ReasonExchangeNotCompleted, fleet.ReasonPolicyNotEnforced,
+		fleet.ReasonPartialDelivery}
 	for _, reason := range reasons {
 		if fleetReasonText(reason) == "" {
 			t.Fatalf("reason %s has no explanation", reason)

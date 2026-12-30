@@ -46,10 +46,13 @@ type breaker struct {
 	gen      uint64
 	recent   []RecentOutcome
 	touched  time.Time
+	// adopted is the last deadline from another replica this breaker has
+	// taken into account.
+	adopted time.Time
 }
 
 // Breakers holds the circuit breakers of one process. State is in memory
-// only: it is not shared between replicas and is lost on restart.
+// only and is lost on restart. Adopt is the only input from other replicas.
 type Breakers struct {
 	mu   sync.Mutex
 	m    map[string]*breaker
@@ -163,6 +166,35 @@ func (s *Breakers) Allow(key string, e Effective) Admission {
 		return Admission{Allowed: true, Probe: true, State: StateHalfOpen, gen: b.gen}
 	}
 	return Admission{Allowed: true, State: StateClosed, gen: b.gen}
+}
+
+// Adopt takes over another replica's open deadline for key: the breaker stays
+// open until then, for at most the policy's longest cooldown from now. It never
+// shortens an open breaker or interrupts a running probe. A deadline value
+// counts once, so one far in the future cannot keep being renewed. OnTransition
+// and OnChange are not called: the caller would publish the deadline again.
+func (s *Breakers) Adopt(key string, e Effective, until time.Time) {
+	if !e.Breaker {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	wait := min(until.Sub(now), max(e.BreakerOpen, e.BreakerMaxOpen))
+	if wait <= 0 {
+		return
+	}
+	b := s.get(key)
+	if until.Equal(b.adopted) || (b.state == StateHalfOpen && b.probing) {
+		return
+	}
+	// Remembered even when the breaker already stays open long enough:
+	// applying it on a later read would restart the cap.
+	b.adopted = until
+	if b.state == StateOpen && !b.opened.Add(b.openFor).Before(now.Add(wait)) {
+		return
+	}
+	b.state, b.opened, b.openFor, b.gen = StateOpen, now, wait, s.nextGen()
 }
 
 // Record reports an attempt's outcome. A breaker failure counts towards the

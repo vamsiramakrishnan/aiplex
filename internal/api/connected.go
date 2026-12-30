@@ -54,6 +54,7 @@ type ToolConnection struct {
 	Auth      *toolcredential.Auth      `json:"auth,omitempty"`
 	Tools     *toolexec.ToolPolicy      `json:"tools,omitempty"`
 	SchemaPin *toolexec.SchemaPinPolicy `json:"schema_pin,omitempty"`
+	Sampling  *ToolSampling             `json:"sampling,omitempty"`
 	// Provenance records the MCP Registry entry the connection was imported
 	// from. It is informational and never read by authorization or dispatch.
 	Provenance *mcpregistry.Provenance `json:"provenance,omitempty"`
@@ -102,7 +103,8 @@ type ConnectedHandler struct {
 	CapacityGate *providerlimits.Gate
 	// Breakers are the circuit breakers of routed access-point models, and
 	// ResponseCache their exact-match response cache. Both are per process
-	// (created on first use); nothing is shared between replicas.
+	// (created on first use). Only the time until which a breaker is open is
+	// shared between replicas, and only with AccessPoint.SharedBreakers.
 	Breakers      *routing.Breakers
 	ResponseCache routing.CacheStore
 	Alerts        alerts.EventSink
@@ -114,6 +116,7 @@ type ConnectedHandler struct {
 	capacityMu          sync.Mutex
 	routeMu             sync.Mutex
 	observedBreakers    *routing.Breakers
+	sharedBreakers      *sharedBreakers // guarded by routeMu; nil without a shared store
 	toolCredentialsMu   sync.Mutex
 	toolAnnotationClock func() time.Time
 	toolDiscoveries     sync.Map // toolDiscoveryKey -> *toolDiscovery; in-flight only

@@ -256,6 +256,7 @@ func extendWorkloadConnectedModules(available map[string]*httpModule, h *api.Con
 		m.mount = func(r chi.Router) {
 			catalog(r)
 			r.Get("/inspection/preview", h.PreviewInspection)
+			r.Get("/inspection/routes", h.InspectionRoutes)
 		}
 	}
 	// Contributions remain attached to their owning Plex; invocation does not
@@ -332,6 +333,8 @@ func extendToolAndInfraModules(available map[string]*httpModule, h *api.Connecte
 			r.Post("/{id}/registration", h.RegisterTool)
 			r.Post("/{id}/invoke", h.NativeTool)
 			r.Post("/{id}/rules/test", h.TestToolRules)
+			r.Get("/{id}/schema-quarantine", h.GetSchemaQuarantine)
+			r.Post("/{id}/schema-quarantine/accept", h.AcceptSchemaDigest)
 			r.Post("/{id}/authorization", h.StartToolAuthorization)
 			r.Post("/{id}/authorization/complete", h.CompleteToolAuthorization)
 			r.Get("/{id}/authorization", h.GetToolAuthorization)
@@ -346,6 +349,7 @@ func extendToolAndInfraModules(available map[string]*httpModule, h *api.Connecte
 			r.Put("/registrations/{id}", clients.Put)
 			r.Delete("/registrations/{id}", clients.Delete)
 			r.Post("/registrations/{id}/plan", clients.Plan)
+			r.Post("/registrations/{id}/verification", clients.Verify)
 			r.Route("/destinations", func(r chi.Router) { resourceRoutes(r, h, "client-destination") })
 		})
 	}}

@@ -175,20 +175,37 @@ func validA2AResource(resourceID string) bool {
 }
 
 // a2aRequest returns the JSON-RPC request of an A2A call. The card and the calls of
-// other providers have none.
-func a2aRequest(provider Provider, in Invocation) (a2aprotocol.Request, error) {
+// other providers have none. The message methods are accepted only when messages is
+// set (WithA2AMessageMethods).
+func a2aRequest(provider Provider, in Invocation, messages bool) (a2aprotocol.Request, error) {
 	method, ok := A2AExpectedRPCMethod(in.Operation)
 	if provider != ProviderA2A || !ok {
 		return a2aprotocol.Request{}, nil
 	}
-	request, err := a2aprotocol.ParseRequest(in.Payload)
-	if err == nil && request.Method != method {
+	parse := a2aprotocol.ParseRequest
+	if messages {
+		parse = a2aprotocol.ParseGatewayRequest
+	}
+	request, err := parse(in.Payload)
+	if err == nil && request.Method != method && !(messages && a2aMessageMatches(in.Operation, request.Method)) {
 		err = fmt.Errorf("A2A payload method %q does not match operation %q", request.Method, in.Operation)
 	}
 	if err != nil {
 		return a2aprotocol.Request{}, &execution.StatusError{Status: http.StatusBadRequest, Code: "INVALID_INVOCATION", Message: err.Error()}
 	}
 	return request, nil
+}
+
+// a2aMessageMatches reports whether an A2A 0.3 message method belongs to
+// operation. No message method belongs to get or cancel.
+func a2aMessageMatches(operation, method string) bool {
+	switch operation {
+	case A2AOperationSend:
+		return method == a2aprotocol.MethodMessageSend
+	case A2AOperationSendSubscribe:
+		return method == a2aprotocol.MethodMessageStream
+	}
+	return false
 }
 
 func buildA2AInvocation(c Connection, in Invocation, allowLoopback bool) (method, targetURL string, payload []byte, defaultAccept string, err error) {

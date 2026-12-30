@@ -621,6 +621,20 @@ Who ended the call decides about its place in the limits on open calls:
   its place, like the calls of a lost replica. A caller at the limit gets
   `429 QUOTA_CONCURRENCY_EXHAUSTED`, even if it no longer waits for any of its calls.
 
+AIPlex does not support MCP tasks. It ignores `params.task` on `/ap/{id}/mcp`. If a tool
+server returns a task handle anyway, no handle is delivered. On `POST /ap/{id}/mcp` the caller
+gets a JSON-RPC error with code `UPSTREAM_TASK_UNSUPPORTED` (HTTP `200`,
+`error.data.http_status` `502`, `dispatch: responded`). On
+`POST /api/v1/mcp/connections/{id}/invoke` the answer is HTTP `502 UPSTREAM_TASK_UNSUPPORTED`.
+The work may still run at the tool server. The attempt stays `unknown` with its
+full hold and its place in the limits on open calls. It ends only by a
+[reviewed reconciliation](quotaplex-administration.md#reviewed-terminal-reconciliation) or,
+if `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` is set, after that time. That setting is off by
+default, so until then such calls can use up a budget or a concurrency limit. AIPlex has no
+polling and no cancel for them. It does not detect job ids inside ordinary tool results.
+This is not the same as [verified tasks](mcp-task.md). Not validated against a live MCP
+server that creates tasks.
+
 Two settings let such attempts end by age. Both are off by default and take a Go
 duration from `1m` to `720h`:
 

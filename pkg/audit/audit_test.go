@@ -36,6 +36,7 @@ func TestClassifyMutation(t *testing.T) {
 		{http.MethodPost, "/api/v1/fleet/receipts", "", "", "", true},
 		{http.MethodPut, "/api/v1/llm/surfaces/vertex-us", "model_surface", "vertex-us", "upsert", false},
 		{http.MethodPost, "/api/v1/mcp/connections/github/rules/test", "tool_connection", "github", "test", false},
+		{http.MethodPost, "/api/v1/mcp/connections/gh/schema-quarantine/accept", "tool_connection", "gh", "accept", false},
 		{http.MethodPut, "/api/v1/hooks/policies/pii-guard", "hook_policy", "pii-guard", "upsert", false},
 		{http.MethodPost, "/api/v1/hooks/policies/pii-guard/test", "hook_policy", "pii-guard", "test", false},
 		{http.MethodPut, "/api/v1/policies/interns-no-opus", "access_policy", "interns-no-opus", "upsert", false},

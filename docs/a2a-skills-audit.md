@@ -199,6 +199,23 @@ durable workflow resumption or remote worker cancellation in this synchronous AP
 
 ---
 
+## What an agent spends inside
+
+A shared agent makes its model calls as the caller who invoked it. The calls use that caller's access point, policy and budget, not the agent owner's.
+
+- One invocation writes one parent record for the agent. Each model call, delegate call and child call the agent makes writes its own record. Each child has `parent_request_id` set to the parent's request ID.
+- To list the children of a call, run `aiplex usage records --parent-request-id <id>`.
+- A child keeps the caller's tenant, principal, actor, caller kind and access point. It has its own request ID.
+- The caller's `X-Aiplex-Funding-Account` header is passed to the child. The quota plan reads it as the funding account. A name that conflicts with the funding account configured on the operation's quota binding is refused with `QUOTA_FUNDING_DENIED`. A name that is not an eligible funding account for the caller is refused with `QUOTA_FUNDING_UNAVAILABLE`. In both cases the model is not called.
+- A usage record has no payer field. It does not show the funding account either. The record's `quota_attempt_id` names the quota attempt that chose the account.
+- Skills are records of their own. A shared agent's `tool_refs` only describe tools. The agent runs no tools.
+
+Native and external agents write one record per exchange. Token usage is always unknown. Cost is unknown unless a quota or an operator price applies to the exchange itself. The inner model and tool calls of such an agent are not seen by AIPlex. They are not limited by AIPlex and are not in any total. A per-request price covers only the exchange. A delegation `max_cost_usd` refuses opaque agents (see [managed shared skills, shared agents, and earned trust](#managed-shared-skills-shared-agents-and-earned-trust)).
+
+Calls that a native agent makes back through an AIPlex access point with its own credential are recorded as that credential's calls. They are not linked to the parent exchange.
+
+---
+
 ## Open A2A protocol gateway (`/.well-known/agent.json` and `/a2a/{agent}`)
 
 In addition to AIPlex's proprietary `/ap/{id}/agents/{agent}/invoke` route, each access point exposes the open Agent-to-Agent (A2A) protocol discovery and JSON-RPC 2.0 gateway (`pkg/a2aprotocol`, `internal/api/a2a_protocol.go`):
@@ -215,4 +232,49 @@ In addition to AIPlex's proprietary `/ap/{id}/agents/{agent}/invoke` route, each
 - **Governance, telemetry, and alerts**: every A2A request passes `RequireExecutionAdmission`, `a2a:agent:{id}:{op}` scope checks, `agent-connection-acl` sharing, `min_agent_trust_tier` / `agent_rules` / quarantine checks, and compiled `AccessPolicy`. Usage writes `plane=a2aplex` records, and denials or quarantines emit content-free `policy.denial` / `trust.quarantined` alerts.
 
 **Validation note**: Agent Card assembly/parsing, strict JSON-RPC 2.0 request/stream validation, `ProviderA2A` execution, `ResourceTaskStore` CAS isolation, and access-point A2A gateway flows are tested hermetically against mock A2A servers and loopbacks (`pkg/a2aprotocol`, `internal/api/a2a_protocol_test.go`, `internal/api/wave2a_cohesion_test.go`). Live external third-party A2A servers were not invoked in CI.
+
+### A2A 0.3 clients
+
+The gateway speaks A2A protocol version 0.3.0. The spec is at <https://raw.githubusercontent.com/a2aproject/A2A/v0.3.0/docs/specification.md>.
+
+Methods accepted on `POST /ap/{id}/a2a/{agent}`:
+
+- `message/send` sends one message and gets one answer.
+- `message/stream` sends one message and gets a stream of events.
+- `tasks/get` and `tasks/cancel` work on a task the caller owns.
+- `tasks/send` and `tasks/sendSubscribe` keep working as before.
+
+A2A 1.0 method names (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `ListTasks`, `SubscribeToTask`) are refused. On `message/send` and `message/stream`, an `A2A-Version` header or query value other than `0.3` or `0.3.<digits>` is refused with `400 A2A_VERSION_NOT_SUPPORTED`. The `tasks/*` methods do not check it. A message method without that header is accepted as 0.3.
+
+Client libraries, from the SDK sources (not tested here):
+
+- The Python `a2a-sdk` 1.x and `google-adk` pick the 0.3 wire from the agent card. A card with `protocolVersion: "0.3.0"` is enough.
+- `@a2a-js/sdk` 1.x needs `legacyCompat` enabled to use 0.3.
+
+The agent card for one agent is `GET /ap/{id}/a2a/{agent}/.well-known/agent-card.json`. It needs the caller's token, like every `/ap` route. It holds no endpoint, credential or identity reference. A hidden, quarantined or unknown agent gets the same `404 AGENT_NOT_FOUND`. The card is served only for an agent in the access point's listing, which holds at most 64 agents (connected agents first). An agent past that limit gets `404 AGENT_NOT_FOUND` on its card, although `POST /a2a/{agent}` still serves it.
+
+The access-point card `GET /ap/{id}/.well-known/agent.json` is a listing of the agents. Its `url` is not a JSON-RPC endpoint. Send messages to the per-agent URL above.
+
+Rules that apply to 0.3 messages:
+
+- A task ID and a context ID belong to the first caller that binds them. The owner is the tenant, the principal and the actor. A call from anybody else is refused with `403 TASK_FORBIDDEN` or `403 CONTEXT_FORBIDDEN`.
+- The gateway checks the IDs in the agent's answer before it sends the answer. If the answer names an ID that another caller owns, the answer is withheld with the status of that refusal (`403`, or `503` when the owner cannot be read) and the agent's text is not returned. A stream is checked the same way before any event is sent.
+- IDs must match `[A-Za-z0-9._-]{1,128}`. Other IDs are refused. For example, ADK context IDs such as `ADK/app/user/session` are refused.
+- The `tenant` member is refused. The tenant comes only from the verified token.
+- On `message/send` and `message/stream`, these are refused: `configuration.pushNotificationConfig`, `referenceTaskIds`, and any member that the gateway does not list as allowed. Push notifications are not supported.
+- `message.taskId` is accepted for a connected agent. For a shared agent it is refused, because a shared agent keeps no tasks.
+- A shared agent answers `message/send` with one `Message` (`kind: "message"`, `role: "agent"`). It accepts text parts only, and each message is one fresh run. It keeps no task and no conversation. Its `contextId` is only echoed when the caller sent one, and it is owned as above.
+- A stream from the agent is read to the end and validated before the first byte is sent. A stream that does not validate is refused.
+
+Out of scope for now:
+
+- A2A 1.0.
+- `tasks/resubscribe`, and the `tasks/pushNotificationConfig/*` methods.
+- Push notifications.
+- The authenticated extended card (`agent/getAuthenticatedExtendedCard`).
+- The gRPC and REST bindings.
+- Security schemes on the card.
+- Upstream card discovery at `/.well-known/agent-card.json`. Upstream discovery still uses `/.well-known/agent.json`.
+
+Validation note: the 0.3 message path is tested hermetically against mock A2A agents. It has not been validated against a real A2A SDK or a real agent.
 

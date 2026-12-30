@@ -315,6 +315,8 @@ hook-policy hooks.size_limit.max_chars
 hook-policy hooks.size_limit.max_parts
 hook-policy hooks.timeout_ms
 hook-policy hooks.type
+hook-policy hold_back_bytes 2.4.0
+hook-policy mode 2.4.0
 hook-policy id
 hook-policy non_text
 hook-policy planes

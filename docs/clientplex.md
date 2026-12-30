@@ -15,6 +15,7 @@ profile to a principal, a cloud project or a tenant-owned destination reference.
 - `GET /api/v1/clients/registrations`
 - `GET|PUT|DELETE /api/v1/clients/registrations/{id}`
 - `POST /api/v1/clients/registrations/{id}/plan`
+- `POST /api/v1/clients/registrations/{id}/verification`
 
 The module stores `client-registration` records through `pkg/resources.Store`.
 Tenant selection comes from the host's verified context, never the request body.
@@ -31,10 +32,25 @@ file ([harness onboarding](harness-onboarding.md)); ClientPlex plans never do.
 The Console provides profile discovery, revision-aware registration editing and
 plan review. The SDK and `aiplex clients` commands use the same API.
 
-### Plan coverage is not a connection attestation
+### Plan support status and coverage
 
-Plans retain `support_status: "configured-unverified"` and include an additive
-`coverage` object:
+A plan is `support_status: "configured-unverified"` unless a stored client
+verification proves one request with the registration's token. Then it is
+`support_status: "verified"` and `coverage.client_verification` is `observed`.
+That upgrade needs all of these:
+
+- the stored verification has status `verified`;
+- its `registration_revision` equals the registration's current revision;
+- its `access_point_revision` equals the current revision of the access point
+  named by `destination_ref`;
+- the plan has no group projection in the request.
+
+Any other case, including a failed verification, a store error or a missing
+access point, leaves the plan `configured-unverified`. Unless the request has a group
+projection, the plan then carries a `verification` object with the latest
+result, or a warning when that result cannot be read. See [Verify a client](#verify-a-client).
+
+Plans always include an additive `coverage` object:
 
 ```json
 {
@@ -46,14 +62,119 @@ Plans retain `support_status: "configured-unverified"` and include an additive
 ```
 
 `model_routing` is `direct-provider` for a direct registration and `gateway-plan`
-for a gateway registration. The remaining fields describe what this planner
+for a gateway registration. `client_verification` is `observed` only while the
+verification above matches. The remaining fields describe what this planner
 has not established, even for a managed registration or a destination marked
 `configured`. They are not admission inputs, readiness checks or security
 attestations. Installing artifacts, connecting MCP, or receiving reported
-telemetry does not promote these states. Verify a real model request and its
-managed AIPlex usage separately; network bypass and required-inspection failure
-tests are separate controls. The Go SDK exposes the object as
+telemetry does not promote these states. Network bypass and required-inspection
+failure tests are separate controls. The Go SDK exposes the object as
 `ClientTrafficCoverage` within `ClientConnectionPlan`.
+
+## Verify a client
+
+`aiplex clients verify <registration-id>` checks that a client's token reaches
+the registration's access point and that AIPlex records the request. It sends
+one small model request, then asks the API to judge it from the usage ledger.
+The request is billable.
+
+```bash
+aiplex clients verify cursor-team --credential-env CURSOR_AIPLEX_TOKEN
+aiplex clients verify cursor-team --credential-context <context-name> --model <model-id>
+```
+
+The client's token comes from `--credential-env` (a variable that holds it) or
+`--credential-context` (a CLI context that holds it). Pass exactly one. The
+operator credential for the API comes from `--token`, `AIPLEX_TOKEN` or the
+context, as usual. The CLI never runs the registration's `token_helper`, and
+never reads the variable named by its `credential_env` by itself. There is no
+other fallback. The model comes from `--model`, else the registration's
+`model_id`; the command does not guess one.
+
+The steps are:
+
+1. The CLI sends one request to the access point with the client's token. It
+   refuses a credential that would go to a non-HTTPS URL, unless the host is
+   loopback. It does not follow redirects, and it sends no retry.
+2. The response carries `X-Aiplex-Request-Id`. Without it, the command stops
+   with "nothing was verified".
+3. The CLI posts that request id and the registration's current revision to
+   `POST /api/v1/clients/registrations/{id}/verification`. It repeats only this
+   call, every 250 ms for up to 10 s, while the request is not yet in the
+   ledger. Ledger writes complete asynchronously. The model request is never
+   sent again.
+4. The API reads its own ledger in the caller's tenant. It needs one managed
+   LLM record with status `ok`, that request id, that access point and that
+   client id, all on the same record. The client id is the token's `azp`.
+
+The protocols the CLI can request are `anthropic-messages`, `openai-responses`,
+`openai-chat` and `google-genai`. Other protocols, and `direct` mode, are
+refused before anything is sent.
+
+### What a verification proves
+
+Proves: one request with a token whose `azp` is this registration reached this
+access point and succeeded, as recorded in the tenant's usage ledger.
+
+Does not prove: that the installed client sent it, that its config files are
+right, that other processes do not use AIPlex, that bypass is blocked, or that
+later access-policy, IAM or destination changes still allow calls.
+
+It also does not prove which revisions served the request. Both revisions are
+bound when the verification is posted, not when the request was served. The API
+cannot tell whether the request was made before or after the latest registration
+or access point change, because stored resources carry no change time. So a
+request id up to 15 minutes old can be verified against a revision that was
+saved after the request ran. After a change, send a new request with
+`aiplex clients verify`.
+
+### Fail-closed cases
+
+The API stores nothing and answers `409` in these cases:
+
+- `VERIFICATION_UNSUPPORTED`: the registration is in direct mode, its
+  destination is not an access point, or its saved document cannot be verified.
+- `REVISION_CONFLICT`: `registration_revision` is not the current revision.
+- `VERIFICATION_REQUEST_NOT_FOUND`: no ledger record of a managed LLM request
+  with that id exists in the tenant, or the page of records is incomplete and
+  does not prove success.
+- `VERIFICATION_REQUEST_TOO_OLD`: the only matching records finished more than
+  15 minutes ago. Send a new request. A record dated more than one minute after
+  the check is not accepted either.
+
+No usage ledger configured answers `503 VERIFICATION_UNAVAILABLE`.
+
+A ledger record that matches the request id but has a different client id or
+access point, or did not succeed, is stored as `failed` with reason
+`wrong_client`, `wrong_access_point` or `request_not_successful` respectively.
+A token with no `azp`, or an `azp` other than the registration id, therefore
+fails with `wrong_client`.
+
+### Stored state
+
+- The result is stored as resource kind `client-verification`, tenant scoped,
+  with the registration id as its id. It holds the status, reason, check time,
+  request id, both revisions and the access point id. It holds no token and no
+  ledger record.
+- The latest result wins. A later failure replaces an earlier success.
+- The state is shared by replicas to the same degree as other `resources.Store`
+  records.
+- `aiplex export` does not include these records. They are derived state.
+- Deleting a registration does not delete its verification record. The record
+  cannot match again, because revisions are not reused.
+
+### Client identity is attribution
+
+The ledger's client id is the `azp` claim of the verified token, copied as is.
+AIPlex does not limit it to registered clients, so the API compares it with the
+registration id. A public OAuth client id is attribution, not a security
+boundary: any caller that holds a token for that client can send its `azp`. Do
+not treat a verification as proof of which program holds the token.
+
+### Not validated
+
+Verification has not been validated against a live identity provider or a real
+client. The tests use mock upstreams and an in-memory ledger.
 
 ## Client contracts
 
@@ -270,8 +391,10 @@ access merely by appearing in profile discovery.
   first; the `400` says so.
 
 Boundaries are unchanged: ClientPlex writes no workstation files, installs
-nothing, issues no credentials and never runs a helper. Every plan is
-`configured-unverified`, and plans hold references, never secret values.
+nothing, issues no credentials and never runs a helper. A plan is
+`configured-unverified` unless a matching client verification exists (see
+[Verify a client](#verify-a-client)), and plans hold references, never secret
+values.
 
 ## Claude apps gateway server artifacts
 

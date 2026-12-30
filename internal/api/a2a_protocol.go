@@ -66,6 +66,7 @@ type A2AGatewayDeps struct {
 	CheckAgentTrustAndRules       func(ctx context.Context, caller sharing.Caller, agentName, connLabel, version, digest string, sum trust.Summary, rawArgs []byte, ap *AccessPoint) (bool, string, string, string)
 	EvaluateDirectAgentPolicy     func(ctx context.Context, r *http.Request, tenant, connID, agentName, op, provider string, sum trust.Summary, rawArgs []byte, usage *usageCapture) error
 	CheckTask                     func(ctx context.Context, a cloudagents.Action, endpoint string) error
+	CheckContext                  func(ctx context.Context, a cloudagents.Action, contextID, endpoint string) error
 
 	ListSharedAgents       func(ctx context.Context, tenant string, caller sharing.Caller, ap *AccessPoint, agentRules *toolpolicy.Set) ([]SharedAgentView, error)
 	ResolveAgentConnection func(ctx context.Context, tenant, ref string) (cloudagents.Connection, error)
@@ -116,6 +117,7 @@ func NewA2AGatewayHandler(connected *ConnectedHandler) *A2AGatewayHandler {
 		CheckAgentTrustAndRules:   connected.checkAgentTrustAndLocalRules,
 		EvaluateDirectAgentPolicy: connected.evaluateDirectAgentAccessPolicy,
 		CheckTask:                 connected.checkAgentTask,
+		CheckContext:              connected.checkAgentContext,
 		ResolveAgentConnection:    connected.accessPointAgentConnection,
 		BeginUsage:                connected.beginUsage,
 		ExecutionPreparer:         connected.AgentExecutionPreparer,
@@ -151,6 +153,7 @@ func (h *A2AGatewayHandler) MountAP(r chi.Router) {
 		return
 	}
 	r.Get("/.well-known/agent.json", h.GetAgentCard)
+	r.Get("/a2a/{agent}/.well-known/agent-card.json", h.GetAgentCardV03)
 	r.Post("/a2a/{agent}", h.HandleA2A)
 }
 
@@ -166,9 +169,28 @@ func (h *A2AGatewayHandler) GetAgentCard(w http.ResponseWriter, r *http.Request)
 		Error(w, r, http.StatusServiceUnavailable, "DRAINING", "server is draining")
 		return
 	}
-	tenant, ap, call, ok := h.deps.AdmitAccessPoint(w, r)
+	ap, skills, ok := h.visibleA2ASkills(w, r)
 	if !ok {
 		return
+	}
+
+	allowLoopback := h.allowLoopback()
+	publicURL := h.resolvePublicURL(r, allowLoopback)
+	card, err := a2aprotocol.BuildAccessPointCardWith(publicURL, ap.ID, skills, allowLoopback)
+	if err != nil {
+		Error(w, r, http.StatusInternalServerError, "A2A_CARD_INVALID", "failed to assemble valid AgentCard")
+		return
+	}
+	JSON(w, http.StatusOK, card)
+}
+
+// visibleA2ASkills admits the access point and lists the agents this caller may
+// see there, connected ones first. When ok is false it has already written the
+// error response.
+func (h *A2AGatewayHandler) visibleA2ASkills(w http.ResponseWriter, r *http.Request) (ap AccessPoint, skills []a2aprotocol.AgentSkill, ok bool) {
+	tenant, ap, call, admitted := h.deps.AdmitAccessPoint(w, r)
+	if !admitted {
+		return ap, nil, false
 	}
 	if call != nil {
 		r = r.WithContext(withAccessPointCall(r.Context(), call))
@@ -176,99 +198,53 @@ func (h *A2AGatewayHandler) GetAgentCard(w http.ResponseWriter, r *http.Request)
 	caller, err := h.deps.SharingCaller(r, tenant)
 	if err != nil {
 		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
-		return
+		return ap, nil, false
 	}
 	compiledPolicies, err := h.compiledPolicies(r.Context(), tenant)
 	if err != nil {
 		Error(w, r, http.StatusServiceUnavailable, "ACCESS_POLICY_UNAVAILABLE", "access policy could not be evaluated; the request was refused")
-		return
+		return ap, nil, false
 	}
 	agentRules, err := toolpolicy.CompileCached(ap.AgentRules)
 	if err != nil {
 		Error(w, r, http.StatusServiceUnavailable, "POLICY_UNAVAILABLE", "agent policy could not be compiled; the request was refused")
-		return
+		return ap, nil, false
 	}
 	var tpCaller toolpolicy.Caller
 	var tpCallerErr error
 	if agentRules.Len() > 0 {
 		if h.deps.ToolPolicyCaller == nil {
 			Error(w, r, http.StatusServiceUnavailable, "POLICY_UNAVAILABLE", "agent policy caller resolver unavailable")
-			return
+			return ap, nil, false
 		}
 		tpCaller, tpCallerErr = h.deps.ToolPolicyCaller(r.Context(), tenant)
 		if tpCallerErr != nil {
 			Error(w, r, http.StatusForbidden, "POLICY_DENIED", "caller identity insufficient for agent policy")
-			return
+			return ap, nil, false
 		}
 	}
 
-	now := h.now()
-	skills := make([]a2aprotocol.AgentSkill, 0, len(ap.Agents))
+	viewer := a2aCardViewer{
+		tenant:       tenant,
+		ap:           &ap,
+		caller:       caller,
+		policyCaller: tpCaller,
+		agentRules:   agentRules,
+		policies:     compiledPolicies,
+		now:          h.now(),
+	}
+	skills = make([]a2aprotocol.AgentSkill, 0, len(ap.Agents))
 	seenIDs := make(map[string]struct{})
 
 	for _, entry := range ap.Agents {
 		if len(skills) >= a2aprotocol.MaxCardSkills {
 			break
 		}
-		if entry.Name == "" || entry.ConnectionRef == "" || h.deps.ResolveAgentConnection == nil {
+		skill, visible := h.connectionA2ASkill(r.Context(), viewer, entry.Name, entry.ConnectionRef)
+		if !visible {
 			continue
 		}
-		conn, err := h.deps.ResolveAgentConnection(r.Context(), tenant, entry.ConnectionRef)
-		if err != nil || conn.ID == "" || conn.TenantID != tenant {
-			continue
-		}
-		digest := h.connectionDigest(r.Context(), tenant, conn)
-		if h.deps.AuthorizeAgentConnectionShare != nil {
-			allowed, shareErr := h.deps.AuthorizeAgentConnectionShare(r.Context(), caller, tenant, conn.ID, digest)
-			if shareErr != nil || !allowed {
-				continue
-			}
-		}
-		sum, trustErr := h.evalConnTrust(r.Context(), tenant, conn.ID, digest)
-		if trustErr != nil || sum.Quarantined {
-			continue
-		}
-		if ap.MinAgentTrustTier != "" && !trust.MeetTier(sum.Tier, ap.MinAgentTrustTier) {
-			continue
-		}
-		if agentRules.Len() > 0 {
-			facts := toolpolicy.Facts{
-				ToolName:        entry.Name,
-				ToolConnection:  conn.ID,
-				Caller:          tpCaller,
-				AccessPointID:   ap.ID,
-				Time:            now.UTC(),
-				AccessPointTags: ap.Labels,
-			}
-			if agentRules.Hidden(r.Context(), facts) {
-				continue
-			}
-		}
-		if len(compiledPolicies) > 0 {
-			var tf accesspolicy.TrustFacts
-			if ptr := accessPolicyTrustFacts(sum); ptr != nil {
-				tf = *ptr
-			}
-			if !agentVisibleCompiledByAccessPolicy(r.Context(), compiledPolicies, tenant, caller, accesspolicy.AgentFacts{
-				ID:       conn.ID,
-				Name:     entry.Name,
-				TenantID: tenant,
-				Protocol: string(conn.Provider),
-				Trust:    tf,
-			}, &ap, now) {
-				continue
-			}
-		}
-		tags := a2aSafeSkillTags([]string{
-			"kind:connection",
-			"provider:" + string(conn.Provider),
-		})
-		skills = append(skills, a2aprotocol.AgentSkill{
-			ID:          entry.Name,
-			Name:        entry.Name,
-			Description: fmt.Sprintf("Managed %s agent endpoint", conn.Provider),
-			Tags:        tags,
-		})
+		skills = append(skills, skill)
 		seenIDs[entry.Name] = struct{}{}
 	}
 
@@ -276,7 +252,7 @@ func (h *A2AGatewayHandler) GetAgentCard(w http.ResponseWriter, r *http.Request)
 		views, err := h.deps.ListSharedAgents(r.Context(), tenant, caller, &ap, agentRules)
 		if err != nil {
 			writeAgentPlexError(w, r, err)
-			return
+			return ap, nil, false
 		}
 		for _, v := range views {
 			if len(skills) >= a2aprotocol.MaxCardSkills {
@@ -302,15 +278,83 @@ func (h *A2AGatewayHandler) GetAgentCard(w http.ResponseWriter, r *http.Request)
 			seenIDs[v.ID] = struct{}{}
 		}
 	}
+	return ap, skills, true
+}
 
-	allowLoopback := h.allowLoopback()
-	publicURL := h.resolvePublicURL(r, allowLoopback)
-	card, err := a2aprotocol.BuildAccessPointCardWith(publicURL, ap.ID, skills, allowLoopback)
-	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "A2A_CARD_INVALID", "failed to assemble valid AgentCard")
-		return
+// a2aCardViewer is what decides which connected agents one caller sees at one
+// access point.
+type a2aCardViewer struct {
+	tenant       string
+	ap           *AccessPoint
+	caller       sharing.Caller
+	policyCaller toolpolicy.Caller
+	agentRules   *toolpolicy.Set
+	policies     []*accesspolicy.CompiledPolicy
+	now          time.Time
+}
+
+// connectionA2ASkill returns the skill for the connected agent an access point
+// lists as name, or false when the viewer may not see it.
+func (h *A2AGatewayHandler) connectionA2ASkill(ctx context.Context, v a2aCardViewer, name, ref string) (a2aprotocol.AgentSkill, bool) {
+	if name == "" || ref == "" || h.deps.ResolveAgentConnection == nil {
+		return a2aprotocol.AgentSkill{}, false
 	}
-	JSON(w, http.StatusOK, card)
+	conn, err := h.deps.ResolveAgentConnection(ctx, v.tenant, ref)
+	if err != nil || conn.ID == "" || conn.TenantID != v.tenant {
+		return a2aprotocol.AgentSkill{}, false
+	}
+	digest := h.connectionDigest(ctx, v.tenant, conn)
+	if h.deps.AuthorizeAgentConnectionShare != nil {
+		allowed, shareErr := h.deps.AuthorizeAgentConnectionShare(ctx, v.caller, v.tenant, conn.ID, digest)
+		if shareErr != nil || !allowed {
+			return a2aprotocol.AgentSkill{}, false
+		}
+	}
+	sum, trustErr := h.evalConnTrust(ctx, v.tenant, conn.ID, digest)
+	if trustErr != nil || sum.Quarantined {
+		return a2aprotocol.AgentSkill{}, false
+	}
+	if v.ap.MinAgentTrustTier != "" && !trust.MeetTier(sum.Tier, v.ap.MinAgentTrustTier) {
+		return a2aprotocol.AgentSkill{}, false
+	}
+	if v.agentRules.Len() > 0 {
+		facts := toolpolicy.Facts{
+			ToolName:        name,
+			ToolConnection:  conn.ID,
+			Caller:          v.policyCaller,
+			AccessPointID:   v.ap.ID,
+			Time:            v.now.UTC(),
+			AccessPointTags: v.ap.Labels,
+		}
+		if v.agentRules.Hidden(ctx, facts) {
+			return a2aprotocol.AgentSkill{}, false
+		}
+	}
+	if len(v.policies) > 0 {
+		var tf accesspolicy.TrustFacts
+		if ptr := accessPolicyTrustFacts(sum); ptr != nil {
+			tf = *ptr
+		}
+		if !agentVisibleCompiledByAccessPolicy(ctx, v.policies, v.tenant, v.caller, accesspolicy.AgentFacts{
+			ID:       conn.ID,
+			Name:     name,
+			TenantID: v.tenant,
+			Protocol: string(conn.Provider),
+			Trust:    tf,
+		}, v.ap, v.now) {
+			return a2aprotocol.AgentSkill{}, false
+		}
+	}
+	tags := a2aSafeSkillTags([]string{
+		"kind:connection",
+		"provider:" + string(conn.Provider),
+	})
+	return a2aprotocol.AgentSkill{
+		ID:          name,
+		Name:        name,
+		Description: fmt.Sprintf("Managed %s agent endpoint", conn.Provider),
+		Tags:        tags,
+	}, true
 }
 
 // HandleA2A executes POST /ap/{apid}/a2a/{agent} using strict JSON-RPC 2.0
@@ -323,7 +367,7 @@ func (h *A2AGatewayHandler) HandleA2A(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusServiceUnavailable, "DRAINING", "server is draining")
 		return
 	}
-	if h.deps.AdmitAccessPoint == nil || h.deps.CheckTask == nil || h.deps.SharingCaller == nil || h.deps.TrustedContext == nil {
+	if h.deps.AdmitAccessPoint == nil || h.deps.CheckTask == nil || h.deps.CheckContext == nil || h.deps.SharingCaller == nil || h.deps.TrustedContext == nil {
 		Error(w, r, http.StatusServiceUnavailable, "A2A_UNAVAILABLE", "A2A gateway dependencies unavailable")
 		return
 	}
@@ -359,9 +403,13 @@ func (h *A2AGatewayHandler) HandleA2A(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "unable to read request body")
 		return
 	}
-	rpcReq, err := a2aprotocol.ParseRequest(rawBody)
+	rpcReq, err := a2aprotocol.ParseGatewayRequest(rawBody)
 	if err != nil {
 		Error(w, r, http.StatusBadRequest, "INVALID_A2A_REQUEST", err.Error())
+		return
+	}
+	if rpcReq.IsMessage() && !a2aVersionAccepted(r) {
+		Error(w, r, http.StatusBadRequest, "A2A_VERSION_NOT_SUPPORTED", "this gateway speaks A2A 0.3")
 		return
 	}
 
@@ -544,6 +592,9 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 		}
 		// Last, so that only a caller who may make the call learns that a task exists.
 		err := h.deps.CheckTask(actx, action, conn.Endpoint)
+		if err == nil {
+			err = h.deps.CheckContext(actx, action, rpcReq.ContextID, conn.Endpoint)
+		}
 		if err != nil {
 			usage.markNotSent()
 		}
@@ -566,6 +617,7 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 
 	options := []cloudagents.Option{
 		cloudagents.AllowLoopbackHTTP(h.allowLoopback()),
+		cloudagents.WithA2AMessageMethods(),
 	}
 	if h.deps.ExecutionPreparer != nil && usage != nil {
 		options = append(options, cloudagents.WithExecutionPreparer(usage.agentPreparer(h.deps.ExecutionPreparer(w, r, rec, conn))))
@@ -650,13 +702,19 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 		var buf boundedCaptureBuffer
 		buf.limit = maxBytes
 
-		streamErr := a2aprotocol.ValidateTaskStreamContext(dispatchCtx, io.TeeReader(bodyReader, &buf), a2aprotocol.StreamOptions{
+		opts := a2aprotocol.StreamOptions{
 			MaxBytes:    maxBytes,
 			MaxEvents:   maxEvents,
 			MaxDuration: maxDur,
 			RequestID:   rpcReq.ID,
 			Now:         h.now,
-		})
+		}
+		var refs a2aprotocol.Refs // what a message/stream answer names
+		if rpcReq.IsMessage() {
+			opts.Messages = true
+			opts.OnResult = collectA2ARefs(&refs)
+		}
+		streamErr := a2aprotocol.ValidateTaskStreamContext(dispatchCtx, io.TeeReader(bodyReader, &buf), opts)
 		if errors.Is(streamErr, a2aprotocol.ErrStreamDurationExceeded) {
 			limit = maxDur
 			streamErr = &execution.UpstreamError{Phase: execution.PhaseBody, TimedOut: true, CallLimit: true, Status: resp.StatusCode, Elapsed: maxDur, Err: streamErr}
@@ -671,6 +729,13 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 			}
 			refuseAnswer(streamErr, "a2a_stream_invalid", "A2A_STREAM_INVALID", streamErr.Error())
 			return
+		}
+		// The stream is held whole, so its IDs are bound before any of it is written.
+		if rpcReq.IsMessage() {
+			if err := h.bindA2ARefs(r.Context(), trustedCtx, conn.ID, conn.Endpoint, op, refs); err != nil {
+				refuseAnswer(err, "a2a_answer_unowned", "A2A_STREAM_INVALID", "upstream A2A stream was withheld")
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -699,6 +764,12 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 	if !json.Valid(respBytes) {
 		refuseAnswer(nil, "a2a_invalid_json", "A2A_INVALID_RESPONSE", "upstream A2A response is not valid JSON")
 		return
+	}
+	if rpcReq.IsMessage() {
+		if err := h.bindA2AAnswer(r.Context(), trustedCtx, conn.ID, conn.Endpoint, op, rpcReq.ID, respBytes); err != nil {
+			refuseAnswer(err, "a2a_answer_unowned", "A2A_INVALID_RESPONSE", "upstream A2A answer was withheld")
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -742,6 +813,10 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 	}
 	if found == nil {
 		Error(w, r, http.StatusNotFound, "AGENT_NOT_FOUND", "agent not found")
+		return
+	}
+	if rpcReq.IsMessage() {
+		h.sharedAgentMessage(w, r, tenant, identity, caller, ap, call, agentID, rpcReq, op, isStream)
 		return
 	}
 
@@ -880,7 +955,7 @@ func (h *A2AGatewayHandler) writeAgentPolicyOrExecutionError(
 	}
 	var statusErr *execution.StatusError
 	if errors.As(err, &statusErr) {
-		if statusErr.Status == http.StatusForbidden && statusErr.Code != "APPROVAL_REQUIRED" && statusErr.Code != "ACCESS_POLICY_DENIED" && statusErr.Code != "TASK_FORBIDDEN" {
+		if statusErr.Status == http.StatusForbidden && statusErr.Code != "APPROVAL_REQUIRED" && statusErr.Code != "ACCESS_POLICY_DENIED" && statusErr.Code != "TASK_FORBIDDEN" && statusErr.Code != "CONTEXT_FORBIDDEN" {
 			h.emitPolicyAlert(r.Context(), tenant, alerts.EventPolicyDenial, resKind, resID, statusErr.Code)
 		}
 		writeQuotaFailure(w, r, err)
@@ -1014,9 +1089,9 @@ func (h *A2AGatewayHandler) dispatchTimeout(streaming bool) time.Duration {
 
 func a2aMethodToOperation(method string) string {
 	switch method {
-	case a2aprotocol.MethodTasksSend:
+	case a2aprotocol.MethodTasksSend, a2aprotocol.MethodMessageSend:
 		return cloudagents.A2AOperationSend
-	case a2aprotocol.MethodTasksSendSubscribe:
+	case a2aprotocol.MethodTasksSendSubscribe, a2aprotocol.MethodMessageStream:
 		return cloudagents.A2AOperationSendSubscribe
 	case a2aprotocol.MethodTasksGet:
 		return cloudagents.A2AOperationGet

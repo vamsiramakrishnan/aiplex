@@ -288,13 +288,15 @@ func initServerHandlersAndModules(
 	elevations := elevation.NewStore(st.resources)
 	memPlex := memplex.NewService(st.resources, memplex.WithHook(api.DefaultMemPlexHook()))
 
+	apOptions := accessPointOptions(cfg, st.store)
+	apOptions.SharedBreakers = st.breakers
 	connectedH, clientH, err := connectedHandlers(connectedDeps{
 		Store:         st.resources,
 		Secrets:       infra.sm,
 		Config:        cfg,
 		Tenants:       tenantsRes,
 		ResolveAccess: infra.wifValidator.SyncUserScopes,
-		AccessPoint:   accessPointOptions(cfg, st.store),
+		AccessPoint:   apOptions,
 		Drain:         s.drain,
 		Alerts:        alertsSink,
 		MCPSessions:   toolexec.NewResourceSessionStore(st.resources),
@@ -322,6 +324,7 @@ func initServerHandlersAndModules(
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("usage ledger configuration failed: %w", err)
 	}
+	clientH.WithLedger(usageH.Ledger)
 	otlpH, err := configureUsageTelemetry(st.store, cfg, usageH, connectedH, s)
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("usage telemetry configuration failed: %w", err)

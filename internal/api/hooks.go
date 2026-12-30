@@ -197,6 +197,21 @@ func (x *hookExchange) skipResponse(ctx context.Context, reason string) {
 	x.record(ctx, out)
 }
 
+// shadow runs the shadow hooks of a phase and records what they would have
+// done. It returns nothing and never records a refusal or an error class, so a
+// shadow hook cannot change the exchange.
+func (x *hookExchange) shadow(ctx context.Context, phase string, content *hooks.Content, extractErr error) {
+	x.recordShadow(ctx, hooks.RunShadow(ctx, x.h.hookRuntime(x.tenant), x.resolved, x.meta, phase, content, extractErr))
+}
+
+// recordShadow keeps shadow results in the ledger summary and the metrics.
+func (x *hookExchange) recordShadow(ctx context.Context, results []usageledger.HookResult) {
+	for _, result := range results {
+		telemetry.Metrics().RecordHook(ctx, result.Type, result.Phase, hooks.ShadowDecision(result), float64(result.DurationMS)/1000)
+	}
+	x.usage.hookResults(results, 0)
+}
+
 // refuseAll records a refusal decided before any hook ran (streaming,
 // WebSocket sessions) against every applicable hook.
 func (x *hookExchange) refuse(ctx context.Context, phase, rule, message string) *modelapi.HookRefusal {
@@ -216,6 +231,18 @@ type modelHooks struct {
 	// request hooks then run once per exchange, with the policies of every
 	// backend's surface (access_point_routing.go).
 	route *routeExchange
+	// incremental is set when the response stream of the current attempt
+	// can be inspected while it is forwarded.
+	incremental bool
+	// shadowFormat is the wire format of the current attempt for shadow
+	// hooks, which also run when no enforcing hook applies.
+	shadowFormat string
+	// shadowRequestDone is set once the request shadow hooks of an exchange
+	// that is not routed have run.
+	shadowRequestDone bool
+	// shadowResponseDone is set once the answer has been shown to the
+	// response shadow hooks, or recorded as not read by them.
+	shadowResponseDone bool
 }
 
 func (h *ConnectedHandler) installModelHooks(r *http.Request, tenant, surfaceID string, opts *modelapi.Options, usage *usageCapture) {
@@ -305,14 +332,90 @@ func streamingRequest(op modelapi.Operation, body []byte) bool {
 	return json.Unmarshal(body, &probe) == nil && probe.Stream != nil && *probe.Stream
 }
 
-func (m *modelHooks) Request(ctx context.Context, x modelapi.HookExchange, body []byte) ([]byte, bool, error) {
+func (m *modelHooks) Request(ctx context.Context, x modelapi.HookExchange, body []byte) (out []byte, inspect bool, err error) {
 	if m.route != nil && len(body) > 0 && x.Operation.Transport != modelapi.WebSocket && x.Metadata.Transport != modelapi.WebSocket {
-		return m.routedRequest(ctx, x, body, func() ([]byte, bool, error) { return m.request(ctx, x, body) })
+		out, inspect, err = m.routedRequest(ctx, x, body, func() ([]byte, bool, error) { return m.request(ctx, x, body) })
+	} else {
+		out, inspect, err = m.request(ctx, x, body)
 	}
-	return m.request(ctx, x, body)
+	m.shadowRequest(ctx, x, body)
+	return out, inspect, err
+}
+
+// shadowResponse runs the response shadow hooks, once, on the answer as the
+// provider sent it. An answer that is not whole (a relayed or incrementally
+// inspected stream, a raw body) is recorded as not read. It returns nothing:
+// a shadow hook never changes the answer or how it is delivered.
+func (m *modelHooks) shadowResponse(ctx context.Context, mediaType string, body []byte, whole bool) {
+	if !m.wantsShadowResponse() {
+		return
+	}
+	m.shadowResponseDone = true
+	if !whole {
+		m.recordShadow(ctx, hooks.ShadowSkipped(m.resolved, hooks.PhaseResponse, "shadow_not_read"))
+		return
+	}
+	content, err := hooks.ExtractResponse(m.shadowFormat, mediaType, body)
+	if err != nil {
+		content = nil
+	}
+	m.shadow(ctx, hooks.PhaseResponse, content, err)
+}
+
+func (m *modelHooks) wantsShadowResponse() bool {
+	return !m.shadowResponseDone && m.loaded && m.resolved.ShadowHasPhase(hooks.PhaseResponse)
+}
+
+// WantsResponse and ObserveResponse show the response shadow hooks an answer
+// that no enforcing hook inspects (modelapi.ResponseObserver).
+func (m *modelHooks) WantsResponse(context.Context, modelapi.HookExchange) bool {
+	return m.wantsShadowResponse()
+}
+
+func (m *modelHooks) ObserveResponse(ctx context.Context, _ modelapi.HookExchange, mediaType string, body []byte, whole bool) {
+	m.shadowResponse(ctx, mediaType, body, whole)
+}
+
+// shadowRequest runs the request shadow hooks on the body as it arrived, once
+// per exchange, whether or not enforcement refused the request. A routed
+// exchange uses the body of the first attempt that loaded the policies.
+func (m *modelHooks) shadowRequest(ctx context.Context, x modelapi.HookExchange, body []byte) {
+	if !m.loaded || len(m.resolved.Shadow) == 0 || x.Metadata.Transport == modelapi.WebSocket || x.Operation.Transport == modelapi.WebSocket {
+		return
+	}
+	m.meta.Operation, m.meta.Provider, m.meta.Model = x.Operation.ID, x.Surface.ProviderID(), x.Metadata.Model
+	// Set before the body check: an operation without a body still has an
+	// answer for the response shadow hooks.
+	m.shadowFormat = modelHookFormat(x.Surface, x.Operation, body)
+	if len(body) == 0 || !m.claimShadowRequest() {
+		return
+	}
+	var content *hooks.Content
+	err := hooks.ErrUninspectable
+	if m.shadowFormat != "" {
+		content, err = hooks.ExtractRequest(m.shadowFormat, body)
+	}
+	m.shadow(ctx, hooks.PhaseRequest, content, err)
+}
+
+// claimShadowRequest reports whether this call is the one that runs the
+// request shadow hooks of the exchange.
+func (m *modelHooks) claimShadowRequest() bool {
+	done := &m.shadowRequestDone
+	if m.route != nil {
+		m.route.mu.Lock()
+		defer m.route.mu.Unlock()
+		done = &m.route.shadowDone
+	}
+	if *done {
+		return false
+	}
+	*done = true
+	return true
 }
 
 func (m *modelHooks) planResponseInspection(ctx context.Context) (bool, error) {
+	m.incremental = false // decided again for every routed attempt
 	if !m.resolved.HasPhase(hooks.PhaseResponse) {
 		return false, nil
 	}
@@ -320,6 +423,14 @@ func (m *modelHooks) planResponseInspection(ctx context.Context) (bool, error) {
 	case m.streaming && m.resolved.Streaming == hooks.StreamingPassthrough:
 		m.skipResponse(ctx, "streaming_passthrough")
 		return false, nil
+	case m.streaming && m.resolved.Streaming == hooks.StreamingIncremental:
+		// The hooks of every matched policy must allow it, not only the
+		// hooks of the policies that asked for it.
+		if !hooks.IncrementalCapable(m.resolved, m.format) {
+			return false, m.refuse(ctx, hooks.PhaseResponse, "streaming_unsupported", hooks.MessageStreaming)
+		}
+		m.incremental = true
+		return true, nil
 	case m.streaming && m.resolved.Streaming == hooks.StreamingBuffer && hooks.StreamBufferable(m.format):
 		return true, nil
 	case m.streaming && m.resolved.Streaming == hooks.StreamingBuffer:
@@ -377,6 +488,7 @@ func (m *modelHooks) request(ctx context.Context, x modelapi.HookExchange, body 
 }
 
 func (m *modelHooks) Response(ctx context.Context, x modelapi.HookExchange, mediaType string, body []byte) ([]byte, error) {
+	m.shadowResponse(ctx, mediaType, body, true)
 	content, err := hooks.ExtractResponse(m.format, mediaType, body)
 	if err != nil {
 		content = nil
@@ -390,6 +502,58 @@ func (m *modelHooks) Response(ctx context.Context, x modelapi.HookExchange, medi
 		return out.Body, nil
 	}
 	return body, nil
+}
+
+// StreamInspector inspects an SSE answer while it is forwarded. It is nil
+// unless the request was planned for that; modelapi then reads the whole
+// answer and calls Response.
+func (m *modelHooks) StreamInspector(ctx context.Context, _ modelapi.HookExchange, mediaType string) modelapi.StreamInspector {
+	if !m.incremental || mediaType != "text/event-stream" {
+		return nil
+	}
+	m.shadowResponse(ctx, mediaType, nil, false)
+	return &modelStreamInspector{m: m, inner: hooks.NewIncremental(m.h.hookRuntime(m.tenant), m.resolved, m.meta, m.format)}
+}
+
+// modelStreamInspector records the outcome of an incremental inspection in the
+// ledger, once per stream.
+type modelStreamInspector struct {
+	m     *modelHooks
+	inner *hooks.Incremental
+	done  bool
+}
+
+func (s *modelStreamInspector) record(ctx context.Context, out hooks.Outcome) {
+	if !s.done {
+		s.done = true
+		s.m.record(ctx, out)
+	}
+}
+
+func (s *modelStreamInspector) Push(ctx context.Context, chunk []byte) ([]byte, error) {
+	release, refused := s.inner.Push(ctx, chunk)
+	if refused != nil {
+		s.record(ctx, *refused)
+		return nil, refusal(*refused)
+	}
+	return release, nil
+}
+
+func (s *modelStreamInspector) Close(ctx context.Context) ([]byte, error) {
+	release, out := s.inner.Close(ctx)
+	s.record(ctx, out)
+	if out.Refused() {
+		return nil, refusal(out)
+	}
+	return release, nil
+}
+
+// Abort records that a stream which broke off was not inspected to its end.
+func (s *modelStreamInspector) Abort(ctx context.Context) {
+	if !s.done {
+		s.done = true
+		s.m.skipResponse(ctx, "stream_incomplete")
+	}
 }
 
 // WithholdErrorResponse opts strict Model Armor response policies into safe
@@ -429,6 +593,12 @@ func (h *ConnectedHandler) installToolHooks(r *http.Request, tenant, connectionI
 		if err := x.load(ctx, hooks.Target{Plane: hooks.PlaneTools, ToolConnection: connectionID}); err != nil {
 			return nil, &toolexec.Denial{Status: http.StatusServiceUnavailable, Code: toolexec.RPCForbidden, Reason: "hook_policy_unavailable", Message: "hook policies are unavailable; the call was refused"}
 		}
+		if len(x.resolved.Shadow) > 0 {
+			// Before enforcement, on the arguments as received.
+			x.meta.Tool = request.Name
+			content, err := hooks.ExtractRequest(hooks.FormatMCPToolCall, request.Body)
+			x.shadow(ctx, hooks.PhaseRequest, content, err)
+		}
 		if len(x.resolved.Hooks) == 0 {
 			return request.Body, nil
 		}
@@ -449,6 +619,14 @@ func (h *ConnectedHandler) installToolHooks(r *http.Request, tenant, connectionI
 		return request.Body, nil
 	}
 	opts.InspectResponse = func(ctx context.Context, request toolexec.Request, mediaType string, body []byte) ([]byte, error) {
+		if x.loaded && x.resolved.ShadowHasPhase(hooks.PhaseResponse) {
+			// On the result as the tool sent it, whether or not it is inspected.
+			content, err := hooks.ExtractResponse(hooks.FormatMCPToolCall, mediaType, body)
+			if err != nil {
+				content = nil
+			}
+			x.shadow(ctx, hooks.PhaseResponse, content, err)
+		}
 		if !inspectResponse {
 			return body, nil
 		}

@@ -348,6 +348,8 @@ A content-policy rehearsal is looked up the same way, and then judged on the hoo
 
 A rehearsal sends a request that a managed hook is meant to deny, and reports its request ID. The evidence comes from the hook results in the managed usage ledger record for that request, the same results that [InspectionPlex shows as `inspection`](inspection-and-request-evidence.md#follow-a-managed-exchange). Fleet checks the retained hook ID (`policy/hook`), phase, decision, rule counts and execution-time `policy_revision`. The ledger receipt contains metadata. Historical and synthetic results can lack a revision.
 
+A shadow policy never counts as a rehearsal. Fleet drops results marked `shadow` before it judges a record, so a `would_deny` in a shadow result does not verify a claim. Fleet also refuses a rollout that names a shadow policy, with reason `policy_is_shadow` (HTTP 409, `FLEET_CONTENT_POLICY_UNKNOWN`). Name an enforcing policy. See [Shadow mode](request-hooks.md#shadow-mode).
+
 There are two kinds of claim.
 
 **Generic.** A rollout with no `content_policy` accepts a denial attributable to a configured hook. The evidence is enforced with the claim `hook_denied` and the ID of the first hook whose denial can be attributed to the exchange, and the exchange is labeled exactly "a managed hook denied the exchange". That is all it says. It does not say which policy or rule denied, or why. A size limit is a hook denial, so a request that exceeded a size limit qualifies and the generic claim does not show that data loss prevention (DLP) ran. A denial that came only from a synthetic `policy` result (a refusal of non-text or uninspectable input or of a stream) is `UNRELATED_DENY`, not a match. A completed record (`status: ok`) with no denial is `not_enforced` with `POLICY_NOT_ENFORCED`; a record with no denial that did not complete is `EXCHANGE_NOT_COMPLETED`.
@@ -373,6 +375,7 @@ For a `rule_matched` claim, one retained result must contain the named hook, pha
 | `POLICY_REVISION_MISMATCH` | The named hook ran from another policy revision than the rollout names. |
 | `HOOK_NOT_DECIDED` | The named hook's result is `error` or `skipped`. |
 | `MULTIPLE_ATTEMPTS` | A response hook denied one of several attempts. Its result cannot identify which attempt answered. |
+| `PARTIAL_DELIVERY` | A response hook denied a stream after part of it reached the caller (`streaming: incremental`). The caller already has part of the answer, so the denial does not count as enforced. |
 | `EXCHANGE_AMBIGUOUS` | More than one managed record matches the request ID. |
 
 If the named hook ran at the named revision and allowed the exchange and no other result denied it, a completed record (`status: ok`) is `not_enforced` with `POLICY_NOT_ENFORCED`. That is the only path to `not_enforced` for a named claim. Other records are `EXCHANGE_NOT_COMPLETED`.
@@ -431,7 +434,7 @@ Reason codes are bounded and carry no error text. A device or evidence status sh
 | `CONTEXT_SHADOWED`, `CONTEXT_NOT_ACTIVE` | Sign-in (`failed`) | The CLI context named in the bundle differs, or the effective context or URL differs. |
 | `EXCHANGE_NOT_FOUND`, `EXCHANGE_NOT_MANAGED`, `WRONG_PLANE`, `WRONG_ACCESS_POINT`, `EXCHANGE_NOT_COMPLETED` | Inference, content policy | See [Verifying a model turn](#verifying-a-model-turn). |
 | `POLICY_NOT_ENFORCED` | Content policy | A completed rehearsal that no managed hook denied (a named claim: the named hook ran at the named revision and allowed it). |
-| `HOOK_RESULT_MISSING`, `UNRELATED_DENY`, `POLICY_REVISION_UNKNOWN`, `POLICY_REVISION_MISMATCH`, `HOOK_NOT_DECIDED`, `MULTIPLE_ATTEMPTS`, `EXCHANGE_AMBIGUOUS` | Content policy | A named rehearsal that cannot be attributed to the named hook, phase, rule and revision. See [Content-policy rehearsal](#content-policy-rehearsal). `UNRELATED_DENY` also marks a generic rehearsal that only a synthetic policy result denied. `MULTIPLE_ATTEMPTS` also applies to generic rehearsals whose only configured hook denial was on a response across multiple attempts. `EXCHANGE_AMBIGUOUS` applies to content-policy evidence only. |
+| `HOOK_RESULT_MISSING`, `UNRELATED_DENY`, `POLICY_REVISION_UNKNOWN`, `POLICY_REVISION_MISMATCH`, `HOOK_NOT_DECIDED`, `MULTIPLE_ATTEMPTS`, `PARTIAL_DELIVERY`, `EXCHANGE_AMBIGUOUS` | Content policy | A named rehearsal that cannot be attributed to the named hook, phase, rule and revision. See [Content-policy rehearsal](#content-policy-rehearsal). `UNRELATED_DENY` also marks a generic rehearsal that only a synthetic policy result denied. `MULTIPLE_ATTEMPTS` also applies to generic rehearsals whose only configured hook denial was on a response across multiple attempts. `EXCHANGE_AMBIGUOUS` applies to content-policy evidence only. |
 | `DIRECT_EGRESS_REACHABLE`, `PROBE_FAILED` | Network (`failed`) | A direct connection completed, or the probe could not run. |
 | `OS_MISMATCH`, `BUNDLE_INVALID`, `UNTRUSTED_PATH`, `CHECK_FAILED` | Files | The device's own file check could not complete. |
 

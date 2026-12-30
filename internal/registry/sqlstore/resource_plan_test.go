@@ -115,7 +115,8 @@ func TestPostgresIndexMigrationWhileOthersWork(t *testing.T) {
 		`CREATE INDEX idx_module_resources_list ON module_resources (tenant_id, kind, deleted, id)`,
 		`CREATE INDEX idx_module_resources_page ON module_resources (tenant_id, kind, deleted, id COLLATE "C")`,
 		`CREATE INDEX idx_quota_records_scan ON quota_records (tenant_id, kind, id)`,
-		`DELETE FROM aiplex_schema_versions WHERE version_id = 8`,
+		`DROP TABLE aiplex_breaker_states`,
+		`DELETE FROM aiplex_schema_versions WHERE version_id >= 8`,
 		`INSERT INTO module_resources (tenant_id, kind, id, revision, spec_json, updated_at_ns)
 			SELECT 'acme', 'budget-adjustment', 'r' || n, 1, '{}', 0 FROM generate_series(1, 50000) n`,
 	} {

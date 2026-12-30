@@ -75,7 +75,10 @@ func TestRoutingCountersAndTransitions(t *testing.T) {
 	Metrics().RecordRoutingRetry(ctx, "rate_limited")
 	Metrics().RecordRoutingFallback(ctx, "server_error")
 	Metrics().RecordBreakerTransition(ctx, "open")
+	Metrics().RecordBreakerSharedFallback(ctx, RateLimitTimeout)
 	Metrics().RecordCacheLookup(ctx, "hit")
+	var nilMetrics *Instruments
+	nilMetrics.RecordBreakerSharedFallback(ctx, RateLimitStoreError)
 
 	rec := httptest.NewRecorder()
 	tel.MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -86,6 +89,7 @@ func TestRoutingCountersAndTransitions(t *testing.T) {
 		"aiplex_routing_retries_total",
 		"aiplex_routing_fallbacks_total",
 		"aiplex_routing_breaker_transitions_total",
+		"aiplex_routing_breaker_shared_fallbacks_total",
 		"aiplex_cache_lookups_total",
 	} {
 		if !strings.Contains(text, want) {
