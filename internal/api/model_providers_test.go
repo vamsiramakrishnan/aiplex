@@ -37,7 +37,7 @@ func (s providerTestSecrets) Exists(_ context.Context, tenant, ref string) (bool
 	return ok, nil
 }
 
-func installProviderCredentials(t *testing.T, h *ConnectedHandler) {
+func installProviderCredentials(t testing.TB, h *ConnectedHandler) {
 	t.Helper()
 	provider, err := toolcredential.NewProvider(toolcredential.Config{HTTPClient: h.Runtime.HTTP, Policy: h.Runtime.Policy, Secrets: providerTestSecrets{"tenant/provider-key": providerTestSecret}})
 	if err != nil {
@@ -46,7 +46,7 @@ func installProviderCredentials(t *testing.T, h *ConnectedHandler) {
 	h.ToolCredentials = provider
 }
 
-func putProviderSurface(t *testing.T, store resources.Store, connection ModelConnection) {
+func putProviderSurface(t testing.TB, store resources.Store, connection ModelConnection) {
 	t.Helper()
 	spec, err := json.Marshal(connection)
 	if err != nil {
@@ -62,7 +62,7 @@ func putProviderSurface(t *testing.T, store resources.Store, connection ModelCon
 	}
 }
 
-func providerConnection(t *testing.T, origin string, p modelapi.Provider, protocol string, auth *toolcredential.Auth, ids ...string) ModelConnection {
+func providerConnection(t testing.TB, origin string, p modelapi.Provider, protocol string, auth *toolcredential.Auth, ids ...string) ModelConnection {
 	t.Helper()
 	ops, err := modelapi.SelectProviderOperations(p.ID, ids...)
 	if err != nil {

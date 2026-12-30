@@ -13,12 +13,12 @@ import (
 type kindFingerprintMemoKey struct{}
 
 type kindFingerprintMemo struct {
-	mu      sync.Mutex
-	store   resources.Store
-	tenant  string
-	done    bool
-	values  map[string]string
-	err     error
+	mu     sync.Mutex
+	store  resources.Store
+	tenant string
+	done   bool
+	values map[string]string
+	err    error
 }
 
 // withRequestKindFingerprints attaches a lazy per-request cache of
@@ -101,6 +101,10 @@ type kindCacheEntry[T any] struct {
 	records []T
 }
 
+// maxKindCacheTenants bounds how many tenants one kindCache holds. Tenants come
+// from verified identities, so this is a cap on memory, not a correctness rule.
+const maxKindCacheTenants = 512
+
 // cachedKind returns the tenant's records of one kind. Callers share the
 // slice and must not change it.
 func cachedKind[T any](ctx context.Context, h *ConnectedHandler, c *kindCache[T], tenant, kind string, read func(context.Context, string) ([]T, error)) ([]T, error) {
@@ -122,6 +126,9 @@ func cachedKind[T any](ctx context.Context, h *ConnectedHandler, c *kindCache[T]
 	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = make(map[string]kindCacheEntry[T])
+	}
+	if _, exists := c.entries[tenant]; !exists && len(c.entries) >= maxKindCacheTenants {
+		clear(c.entries) // bounded: drop every entry rather than grow without limit
 	}
 	c.entries[tenant] = kindCacheEntry[T]{token: token, records: records}
 	return records, nil

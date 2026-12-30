@@ -1,8 +1,21 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.4.1/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [2.5.0] - 2026-12-30
+
+A model call costs less: 4.9x less time and 45x less memory per call in the in-process gateway benchmark with memory stores, and 2.1x less time and 4.4x less memory with SQLite stores. Behaviour is unchanged; the numbers are from in-process benchmarks against a fake provider, not from a deployment.
+
+### Changed
+
+- A model call through an access point costs less. Measured in-process against a local fake provider with `go test ./internal/api -run '^$' -bench BenchmarkGatewayModelCall -benchtime 2000x` on a shared 4-CPU container: a median of 2.4 ms, 3.3 MB and 1,758 allocations per call before; 0.48 ms, 74 KB and 694 allocations after. These numbers include the fake provider and the loopback round trip, and are not a latency claim for a deployment.
+- The in-memory usage ledger, used when no database is configured, no longer copies a tenant's history on each record. With 100,000 records stored, one append took 170 ms and 141 MB before and 5.3 µs and 2.4 KB after.
+- The provider catalog is built once per process, compiled operation path patterns are reused (at most 4,096 of at most 512 bytes), and saved surfaces and access points are decoded once while their stored bytes are unchanged (at most 4,096 of each, specifications up to 64 KiB). Every call still reads the record from the store, so a change applies to the next call.
+- A model call with one surface reads that surface from the store once instead of four times; the access point is still read five times, once to admit the call and four times to catch an edit or revocation while it waits. A tenant's contract discounts are listed once per change instead of on every priced call. With SQLite stores (`BenchmarkGatewayModelCallSQLite`), a routed call makes 7 reads instead of 9.
+- With SQLite stores, the per-call queries (resource reads, the resource page list, kind fingerprints and the usage insert) are prepared once per store instead of parsed on every call, and usage records that are already waiting are written in one transaction, up to 32, with a savepoint per record so a refused record does not drop the others. PostgreSQL keeps one transaction per record and unprepared statements. `BenchmarkGatewayModelCallSQLite` on the same container: a median of 3.4 ms, 417 KB and 2,321 allocations per call before; 1.6 ms, 95 KB and 1,193 allocations after.
+- A routed model call reads its body's model and stateful fields in one pass, copies the request fewer times, skips attributes on spans that are not recording, and validates its usage record without allocating.
 
 ## [2.4.1] - 2026-12-30
 
@@ -1108,7 +1121,9 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.1...v2.5.0
+[2.4.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.3...v2.4.0
 [2.3.3]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.1...v2.3.2

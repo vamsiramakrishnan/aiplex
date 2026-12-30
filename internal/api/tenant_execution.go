@@ -132,7 +132,7 @@ func (h *ConnectedHandler) requireExecutionAdmission(w http.ResponseWriter, r *h
 		writeDrainError(w, r)
 		return r, nil, false
 	}
-	r = r.WithContext(ctx)
+	r = withContext(r, ctx)
 	admitted, err := h.prepareTenantExecution(r, tenant)
 	if err == nil {
 		// WIF middleware has just resolved ingress authority. The transport

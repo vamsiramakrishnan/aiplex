@@ -249,9 +249,16 @@ func TestRunningCallsLeaveRoomForTheirSettlements(t *testing.T) {
 	for range lane {
 		sendUnfinished(t, addr, "POST", "/api/v1/egress/evaluate", "no-role")
 	}
+	// The share counts the requests still being admitted as running, so some
+	// of these may be refused while the others arrive, and the caller then
+	// holds less than its share: send more until it holds all of it.
 	wait.Until(t, 5*time.Second, "the caller to hold its share", func() bool {
 		_, body := post("/api/v1/egress/evaluate", `{}`)
-		return strings.Contains(body, `"reason":"caller_share"`)
+		if strings.Contains(body, `"reason":"caller_share"`) {
+			return true
+		}
+		sendUnfinished(t, addr, "POST", "/api/v1/egress/evaluate", "no-role")
+		return false
 	})
 	if code, body := post(api.EgressSettlePath, `{"reservation_id":"r","http_status":200}`); code != http.StatusNotFound || !strings.Contains(body, "RESERVATION_NOT_FOUND") {
 		t.Errorf("a settlement was answered %d %s", code, body)

@@ -38,6 +38,7 @@ type Store struct {
 	dialect       Dialect
 	nonceAttempts atomic.Uint64
 	quotaLanes    quotaLanes
+	statements    statementCache
 }
 
 var (
@@ -187,12 +188,12 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.db.PingContext(ctx)
 }
 
-// Close closes the underlying database pool.
+// Close closes the cached statements and the underlying database pool.
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	return s.db.Close()
+	return errors.Join(s.statements.close(), s.db.Close())
 }
 
 // ModuleResources returns the SQL-backed resources.Store adapter.

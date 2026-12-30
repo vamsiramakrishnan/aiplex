@@ -587,26 +587,32 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 	return r.Cost.Validate()
 }
 
+// textField names one text field of a record for validation. Arrays of these
+// are built on the stack, where a map literal would allocate on every check.
+type textField struct {
+	name, value string
+}
+
 func (r Record) validateCoreTextFields() error {
-	for name, value := range map[string]string{"id": r.ID, "tenant_id": r.TenantID} {
-		if !validText(value, true) {
-			return invalid("%s required", name)
+	for _, f := range [...]textField{{"id", r.ID}, {"tenant_id", r.TenantID}} {
+		if !validText(f.value, true) {
+			return invalid("%s required", f.name)
 		}
 	}
-	for name, value := range map[string]string{
-		"provider": r.Provider, "resource_id": r.ResourceID, "resource_version": r.ResourceVersion,
-		"resource_digest": r.ResourceDigest, "operation": r.Operation, "model_id": r.ModelID,
-		"model_version": r.ModelVersion, "tool_name": r.ToolName, "skill_name": r.SkillName,
-		"principal_id": r.PrincipalID, "principal_display": r.PrincipalDisplay,
-		"actor_id": r.ActorID, "actor_display": r.ActorDisplay, "client_id": r.ClientID,
-		"access_point_id": r.AccessPointID, "request_id": r.RequestID, "parent_request_id": r.ParentRequestID, "root_request_id": r.RootRequestID, "delegation_run_id": r.DelegationRunID,
-		"trace_id": r.TraceID, "span_id": r.SpanID, "quota_attempt_id": r.QuotaAttemptID,
-		"error_class": r.ErrorClass, "tool_policy_rule": r.ToolPolicyRule,
-		"policy_id": r.PolicyID, "policy_rule": r.PolicyRule, "approval_id": r.ApprovalID,
-		"image_size": r.ImageSize, "image_quality": r.ImageQuality, "service_tier": r.ServiceTier,
+	for _, f := range [...]textField{
+		{"provider", r.Provider}, {"resource_id", r.ResourceID}, {"resource_version", r.ResourceVersion},
+		{"resource_digest", r.ResourceDigest}, {"operation", r.Operation}, {"model_id", r.ModelID},
+		{"model_version", r.ModelVersion}, {"tool_name", r.ToolName}, {"skill_name", r.SkillName},
+		{"principal_id", r.PrincipalID}, {"principal_display", r.PrincipalDisplay},
+		{"actor_id", r.ActorID}, {"actor_display", r.ActorDisplay}, {"client_id", r.ClientID},
+		{"access_point_id", r.AccessPointID}, {"request_id", r.RequestID}, {"parent_request_id", r.ParentRequestID}, {"root_request_id", r.RootRequestID}, {"delegation_run_id", r.DelegationRunID},
+		{"trace_id", r.TraceID}, {"span_id", r.SpanID}, {"quota_attempt_id", r.QuotaAttemptID},
+		{"error_class", r.ErrorClass}, {"tool_policy_rule", r.ToolPolicyRule},
+		{"policy_id", r.PolicyID}, {"policy_rule", r.PolicyRule}, {"approval_id", r.ApprovalID},
+		{"image_size", r.ImageSize}, {"image_quality", r.ImageQuality}, {"service_tier", r.ServiceTier},
 	} {
-		if !validText(value, false) {
-			return invalid("%s is not bounded printable text", name)
+		if !validText(f.value, false) {
+			return invalid("%s is not bounded printable text", f.name)
 		}
 	}
 	if len(r.PolicyID) > 128 {
@@ -691,6 +697,22 @@ func validFinOpsID(v string, maxBytes int) bool {
 	}
 	for _, c := range v {
 		if c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalNonNegAmount reports whether v is a decimal integer that AmountInt
+// accepts: digits only, with no sign and no leading zero, unless it is "0".
+// It checks without allocating, so Cost.Validate can skip big.Int on the
+// common path.
+func canonicalNonNegAmount(v string) bool {
+	if v == "" || (len(v) > 1 && v[0] == '0') {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
 			return false
 		}
 	}
@@ -852,12 +874,19 @@ func (c Cost) Validate() error {
 		if !ValidCurrency(c.Currency) || c.Scale > MaxScale {
 			return invalid("cost needs a three-letter currency and scale up to %d", MaxScale)
 		}
-		netAmt, ok := c.AmountInt()
-		if !ok || len(c.Amount) > 64 {
+		if !canonicalNonNegAmount(c.Amount) || len(c.Amount) > 64 {
 			return invalid("cost amount must be a nonnegative decimal integer")
 		}
 		if !validText(c.PriceID, false) {
 			return invalid("cost price_id is not bounded printable text")
+		}
+		if c.Exact == "" && c.GrossAmount == "" && c.GrossExact == "" && c.DiscountBasisPoints == 0 && c.DiscountID == "" {
+			// Nothing below can refuse this cost, so skip its big-number work.
+			return nil
+		}
+		netAmt, ok := c.AmountInt()
+		if !ok {
+			return invalid("cost amount must be a nonnegative decimal integer")
 		}
 		var netRat *big.Rat
 		if c.Exact != "" {

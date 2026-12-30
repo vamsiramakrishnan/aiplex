@@ -21,6 +21,7 @@ type Recorder struct {
 	wg        sync.WaitGroup
 	writing   context.Context // ends with abort
 	abort     context.CancelFunc
+	group     *groupWriter // nil: each record is written with Append
 }
 
 type RecorderOption func(*Recorder)
@@ -83,6 +84,7 @@ func NewRecorder(store Store, opts ...RecorderOption) *Recorder {
 	for _, opt := range opts {
 		opt(r)
 	}
+	r.group = newGroupWriter(r.writing, store)
 	return r
 }
 
@@ -150,12 +152,19 @@ func (r *Recorder) write(ctx context.Context, build func(context.Context) (Recor
 		err = record.ValidateWith(ValidationOptions{MaxTokens: r.maxTokens})
 	}
 	if err == nil {
-		err = r.store.Append(bounded, record)
+		err = r.append(bounded, record)
 	}
 	if err != nil {
 		r.writeLoss.RecordFailure(record.TenantID)
 		r.onError(record, err)
 	}
+}
+
+func (r *Recorder) append(ctx context.Context, record Record) error {
+	if r.group == nil {
+		return r.store.Append(ctx, record)
+	}
+	return r.group.append(ctx, record)
 }
 
 // Flush waits for submitted records to be written.

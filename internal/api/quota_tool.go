@@ -152,6 +152,7 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "the request body could not be read")
 			return
 		}
+		r = r.WithContext(r.Context()) // admission may hand back the caller's request
 		r.Body = io.NopCloser(bytes.NewReader(rawBody))
 		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rawBody)), nil }
 		if len(rawBody) <= maxToolBody {

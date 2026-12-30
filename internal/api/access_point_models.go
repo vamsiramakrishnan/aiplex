@@ -24,6 +24,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -719,6 +720,21 @@ func bodyModel(data []byte) (string, error) {
 	return *probe.Model, nil
 }
 
+// decodeRequestBody is bodyModel for the router: it also returns the body's
+// decoded top level, which statefulBody reads.
+func decodeRequestBody(data []byte) (string, requestBody, error) {
+	if err := modelapi.ValidateJSON(data); err != nil {
+		return "", requestBody{}, fmt.Errorf("request body must be one unambiguous JSON object")
+	}
+	body := requestBody{data: data}
+	body.fields, _ = body.fieldsOf(data)
+	name := body.model()
+	if name == "" {
+		return "", requestBody{}, fmt.Errorf("request body must name a model")
+	}
+	return name, body, nil
+}
+
 // rewriteBodyModel replaces the value of the request's top-level "model"
 // string with model and leaves every other byte of the body (key order,
 // whitespace, unknown fields, escapes, numbers, nested "model" keys) exactly
@@ -847,15 +863,15 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 		// The call travels with the request from here on, so every ledger record
 		// of it (a refusal before a backend is chosen included) takes its access
 		// point, caller kind and tags from the call, in beginUsage.
-		r = r.WithContext(withRequestKindFingerprints(withAccessPointCall(r.Context(), call), h.Store, tenant))
+		callCtx := withRequestKindFingerprints(withAccessPointCall(r.Context(), call), h.Store, tenant)
 		if !h.moduleEnabled("llmplex") {
-			fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
+			fail(w, r.WithContext(callCtx), http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 			return
 		}
-		ctx, release, ok := h.Drain.Acquire(r.Context())
+		ctx, release, ok := h.Drain.Acquire(callCtx)
 		if !ok {
 			w.Header().Set("Retry-After", drainRetryAfterHeader)
-			fail(w, r, http.StatusServiceUnavailable, CodeServerDraining, drainRefusalMessage)
+			fail(w, r.WithContext(callCtx), http.StatusServiceUnavailable, CodeServerDraining, drainRefusalMessage)
 			return
 		}
 		defer release()
@@ -875,6 +891,7 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 		}
 		var name, method string
 		var bodyHasModel bool
+		var top requestBody
 		switch {
 		case protocol == WireGenAI:
 			match := genaiClientPath.FindStringSubmatch(local)
@@ -921,14 +938,14 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 					name, err = accessPointMultipartName(data, r.Header.Get("Content-Type"))
 				}
 			} else {
-				name, err = bodyModel(data)
+				name, top, err = decodeRequestBody(data)
 			}
 		case deployment != "":
 			// Azure deployment routes name the model in the path.
 			name = deployment
 			bodyHasModel, err = deploymentBodyModel(data, deployment)
 		default:
-			name, err = bodyModel(data)
+			name, top, err = decodeRequestBody(data)
 		}
 		if err != nil {
 			fail(w, r, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
@@ -940,7 +957,7 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 				entry = &ap.Models[i]
 			}
 		}
-		h.dispatchAccessPointModel(w, r, tenant, ap, call, fail, entry, accessPointClientRequest{protocol: protocol, local: local, deployment: deployment, azure: azure, data: data, name: name, method: method, bodyHasModel: bodyHasModel})
+		h.dispatchAccessPointModel(w, r, tenant, ap, call, fail, entry, accessPointClientRequest{protocol: protocol, local: local, deployment: deployment, azure: azure, data: data, name: name, method: method, bodyHasModel: bodyHasModel, top: top})
 	}
 }
 
@@ -954,7 +971,7 @@ func (h *ConnectedHandler) dispatchAccessPointModel(w http.ResponseWriter, r *ht
 		unknownModel(h, w, r, tenant, call, in.name, fail)
 		return
 	}
-	entryMax := h.entryMaxModelBodyBytes(r.Context(), tenant, *entry)
+	entryMax, read := h.entryBodyLimit(r.Context(), tenant, *entry)
 	if int64(len(in.data)) > entryMax {
 		fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(entryMax))
 		return
@@ -971,6 +988,7 @@ func (h *ConnectedHandler) dispatchAccessPointModel(w http.ResponseWriter, r *ht
 		return
 	}
 	in.bridge = effectiveBackendBridge(*entry, entry.primary())
+	in.surface = read // an unrouted model has one surface, just read
 	inner, failure := h.accessPointBackendRequest(r, tenant, call, entry.primary(), in)
 	if failure != nil {
 		fail(w, r, failure.status, failure.code, failure.message)
@@ -1081,6 +1099,10 @@ type accessPointClientRequest struct {
 	method       string // GenAI or Bedrock method from the path
 	bodyHasModel bool
 	bridge       string // opt-in cross-protocol bridge name
+	// top is data as already decoded, until the route has read it.
+	top requestBody
+	// surface is a read of the backend's surface made just before, or nil.
+	surface *surfaceRead
 }
 
 // backendFailure is a refusal raised while building a backend request.
@@ -1090,21 +1112,34 @@ type backendFailure struct {
 }
 
 func (h *ConnectedHandler) entryMaxModelBodyBytes(ctx context.Context, tenant string, entry AccessPointModel) int64 {
+	limit, _ := h.entryBodyLimit(ctx, tenant, entry)
+	return limit
+}
+
+// entryBodyLimit is the largest body a surface of the model takes, and the last
+// surface read that succeeded, or nil.
+func (h *ConnectedHandler) entryBodyLimit(ctx context.Context, tenant string, entry AccessPointModel) (int64, *surfaceRead) {
+	var last resources.Record
+	var lastRef string
 	fallback := h.maxModelBodyBytes()
 	var maxBytes int64
 	for _, b := range entry.allBackends() {
 		lim := fallback
-		if conn, err := h.accessPointSurface(ctx, tenant, b.SurfaceRef); err == nil {
+		if conn, record, err := h.readAccessPointSurface(ctx, tenant, b.SurfaceRef); err == nil {
 			lim = effectiveSurfaceMaxBody(conn.Surface, fallback)
+			last, lastRef = record, b.SurfaceRef
 		}
 		if lim > maxBytes {
 			maxBytes = lim
 		}
 	}
 	if maxBytes <= 0 {
-		return fallback
+		maxBytes = fallback
 	}
-	return maxBytes
+	if lastRef == "" {
+		return maxBytes, nil
+	}
+	return maxBytes, &surfaceRead{tenant: tenant, id: lastRef, record: last}
 }
 
 func (h *ConnectedHandler) accessPointMaxModelBodyBytes(ctx context.Context, tenant string, ap AccessPoint) int64 {
@@ -1130,7 +1165,7 @@ func (h *ConnectedHandler) accessPointMaxModelBodyBytes(ctx context.Context, ten
 // other byte is left as sent.
 func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant string, call *accessPointCall, backend routing.Backend, in accessPointClientRequest) (*http.Request, *backendFailure) {
 	protocol, data := in.protocol, in.data
-	connection, err := h.accessPointSurface(r.Context(), tenant, backend.SurfaceRef)
+	connection, read, err := h.backendSurface(r.Context(), tenant, backend.SurfaceRef, in.surface)
 	if err != nil {
 		return nil, &backendFailure{http.StatusServiceUnavailable, "SURFACE_UNAVAILABLE", "model surface is unavailable"}
 	}
@@ -1210,10 +1245,10 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 		if fErr != nil {
 			return nil, &backendFailure{http.StatusServiceUnavailable, "SURFACE_UNSUPPORTED", "model surface cannot serve this protocol"}
 		}
-		inner := delegateRequest(r, call, "/api/v1/llm/gateway/"+backend.SurfaceRef+facadePath, backend.SurfaceRef, translated)
-		ctx := withAccessPointModelAlias(inner.Context(), in.name)
+		ctx := withSurfaceRead(withAccessPointModelAlias(withAccessPointCall(r.Context(), call), in.name), read)
 		plan := bridgeResponsePlan{name: in.bridge, model: in.name, stream: bridgeStream}
-		inner = inner.WithContext(context.WithValue(ctx, bridgeResponseKey{}, plan))
+		ctx = context.WithValue(ctx, bridgeResponseKey{}, plan)
+		inner := delegateRequestContext(r, ctx, "/api/v1/llm/gateway/"+backend.SurfaceRef+facadePath, backend.SurfaceRef, translated)
 		inner.URL.RawQuery = rawQuery
 		inner.Header.Set("Content-Type", "application/json")
 		if bridgeStream {
@@ -1316,8 +1351,8 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 	if path, err = accessPointFacadePath(connection.Surface, protocol, backend.NativeModel, path); err != nil {
 		return nil, &backendFailure{http.StatusServiceUnavailable, "SURFACE_UNSUPPORTED", "model surface cannot serve this protocol"}
 	}
-	inner := delegateRequest(r, call, "/api/v1/llm/gateway/"+backend.SurfaceRef+path, backend.SurfaceRef, body)
-	inner = inner.WithContext(withAccessPointModelAlias(inner.Context(), in.name))
+	ctx := withSurfaceRead(withAccessPointModelAlias(withAccessPointCall(r.Context(), call), in.name), read)
+	inner := delegateRequestContext(r, ctx, "/api/v1/llm/gateway/"+backend.SurfaceRef+path, backend.SurfaceRef, body)
 	inner.URL.RawQuery = rawQuery
 	return inner, nil
 }

@@ -43,7 +43,7 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	r = r.WithContext(withRequestKindFingerprints(r.Context(), h.Store, tenant))
+	r = withContext(r, withRequestKindFingerprints(r.Context(), h.Store, tenant))
 	id := idParam(r)
 	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneLLM, id)
 	defer usage.finish()
@@ -62,16 +62,17 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	h.dispatchNativeModel(w, r, tenant, id, connection, opts, oauthState, usage)
 }
 
-// loadNativeModel reads one saved model surface and checks what a call needs
+// loadNativeModel reads one saved model surface, or takes the read handed down
+// by the access-point call (surfaceRead), and checks what a call needs
 // from its connection before the request is looked at. Live calls and
 // simulations share it. Store and decoding errors are returned as they are.
 func (h *ConnectedHandler) loadNativeModel(ctx context.Context, tenant, id string) (resources.Record, ModelConnection, error) {
-	var connection ModelConnection
-	record, err := h.Store.Get(ctx, tenant, "model-surface", id)
+	record, err := h.takeModelSurface(ctx, tenant, id)
 	if err != nil {
-		return record, connection, err
+		return record, ModelConnection{}, err
 	}
-	if err = json.Unmarshal(record.Spec, &connection); err != nil {
+	connection, err := h.decodeSurface(tenant, record)
+	if err != nil {
 		return record, connection, err
 	}
 	refuse := func(code, message string) (resources.Record, ModelConnection, error) {

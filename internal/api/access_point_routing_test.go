@@ -26,7 +26,7 @@ import (
 // routeFixture serves an access point "r" whose models route between two
 // independent mock providers (a and b) on openai-compatible surfaces.
 type routeFixture struct {
-	t        *testing.T
+	t        testing.TB
 	h        *ConnectedHandler
 	store    resources.Store
 	ledger   usageledger.Store
@@ -40,12 +40,19 @@ type routeFixture struct {
 
 var routeModels = []string{"m", "m-b", "m-fault-s503", "m-fault-s503-n1", "m-fault-s503-n6", "m-fault-s500", "m-fault-s429-ra9", "m-fault-s429-n1-ra1", "m-fault-dropafter", "m-fault-dropbefore"}
 
-func newRouteFixture(t *testing.T) *routeFixture {
+func newRouteFixture(t testing.TB) *routeFixture {
 	t.Helper()
 	return newRouteFixtureWithPrimary(t, nil)
 }
 
-func newRouteFixtureWithPrimary(t *testing.T, wrap func(http.Handler) http.Handler) *routeFixture {
+func newRouteFixtureWithPrimary(t testing.TB, wrap func(http.Handler) http.Handler) *routeFixture {
+	t.Helper()
+	return newRouteFixtureWithStores(t, wrap, resources.NewMemoryStore(), usageledger.NewMemoryStore())
+}
+
+// newRouteFixtureWithStores builds the fixture on the given stores, so that
+// everything the handler constructs from its store sees the same one.
+func newRouteFixtureWithStores(t testing.TB, wrap func(http.Handler) http.Handler, store resources.Store, ledger usageledger.Store) *routeFixture {
 	t.Helper()
 	f := &routeFixture{t: t, a: &devstack.MockModels{}, b: &devstack.MockModels{Name: "b"}}
 	var primary http.Handler = f.a
@@ -60,8 +67,8 @@ func newRouteFixtureWithPrimary(t *testing.T, wrap func(http.Handler) http.Handl
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.store = resources.NewMemoryStore()
-	f.ledger = usageledger.NewMemoryStore()
+	f.store = store
+	f.ledger = ledger
 	f.h = NewConnectedHandler(f.store, runtime, func(*http.Request) (string, error) { return "tenant", nil }, nil, true)
 	f.h.PublicURL = "https://gateway.example"
 	f.h.Ledger = usageledger.NewRecorder(f.ledger, usageledger.WithErrorHandler(func(_ usageledger.Record, err error) { t.Errorf("ledger write failed: %v", err) }))

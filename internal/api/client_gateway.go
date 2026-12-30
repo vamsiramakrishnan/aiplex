@@ -70,13 +70,13 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 	}
 	defer release()
 	id := idParam(r)
-	rec, e := h.Store.Get(r.Context(), tenant, "model-surface", id)
+	rec, e := h.handedModelSurface(r.Context(), tenant, id)
 	if e != nil {
 		resourceError(w, r, e)
 		return
 	}
-	var connection ModelConnection
-	if e = json.Unmarshal(rec.Spec, &connection); e != nil {
+	connection, e := h.decodeSurface(tenant, rec)
+	if e != nil {
 		resourceError(w, r, e)
 		return
 	}
@@ -102,15 +102,12 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 	if connection.Surface.IsCloudCodePA() && genaiClientPath.MatchString(local) {
 		ctx = modelapi.WithUnwrapCloudCodePAResponse(ctx)
 	}
-	cloned := r.Clone(ctx)
-	copiedURL := *r.URL
-	cloned.URL = &copiedURL
+	cloned := copyRequest(r, ctx)
 	cloned.URL.Path = "/api/v1/llm/native/" + id + path
 	cloned.URL.RawPath = ""
 	if body != nil {
 		cloned.Body = replacedBody{readCloser(body), r.Body}
 		cloned.ContentLength = int64(len(body))
-		cloned.Header = cloned.Header.Clone()
 		cloned.Header.Del("Content-Length")
 	}
 	h.NativeModel(w, cloned)

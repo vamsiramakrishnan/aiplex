@@ -86,7 +86,8 @@ type routeExchange struct {
 	// retried only when provably unsent.
 	stateful bool
 	// header is the caller's request header (cache-control and the
-	// protocol headers that change output).
+	// protocol headers that change output). It is the request's own map, not
+	// a copy: read it, never write it.
 	header    http.Header
 	principal string
 	span      trace.Span
@@ -585,11 +586,16 @@ func (h *ConnectedHandler) responseCache() routing.CacheStore {
 // WebSocket sessions, Responses requests that store or continue a response,
 // and requests that reference provider-held state.
 func statefulRequest(protocol string, body []byte) bool {
+	return statefulBody(protocol, body, requestBody{})
+}
+
+// statefulBody is statefulRequest for a body that may already be decoded.
+func statefulBody(protocol string, body []byte, decoded requestBody) bool {
 	if accessPointWebSocket(protocol) {
 		return true
 	}
-	var probe map[string]json.RawMessage
-	if json.Unmarshal(body, &probe) != nil {
+	probe, ok := decoded.fieldsOf(body)
+	if !ok {
 		return false
 	}
 	for _, key := range []string{"previous_response_id", "conversation", "cachedContent", "cached_content", "container", "previous_interaction_id"} {
@@ -807,7 +813,7 @@ backends:
 }
 
 func (h *ConnectedHandler) newRouteExchange(r *http.Request, tenant string, ap AccessPoint, entry AccessPointModel, in accessPointClientRequest) *routeExchange {
-	x := &routeExchange{h: h, tenant: tenant, ap: ap, entry: entry, in: in, policy: entry.Routing.Effective(), backends: entry.allBackends(), started: time.Now(), header: r.Header.Clone()}
+	x := &routeExchange{h: h, tenant: tenant, ap: ap, entry: entry, in: in, policy: entry.Routing.Effective(), backends: entry.allBackends(), started: time.Now(), header: r.Header}
 	if identity := GetWIFIdentity(r.Context()); identity != nil {
 		x.principal = identity.PrincipalID
 	}
@@ -818,7 +824,9 @@ func (h *ConnectedHandler) newRouteExchange(r *http.Request, tenant string, ap A
 	if d, ok := r.Context().Deadline(); ok && d.Before(x.deadline) {
 		x.deadline = d
 	}
-	x.stateful = statefulRequest(in.protocol, in.data)
+	x.stateful = statefulBody(in.protocol, in.data, in.top)
+	// The decode holds the body, which letGoOfRequest must be able to free.
+	x.in.top = requestBody{}
 	if entry.Cache != nil {
 		x.cache = &routeCacheState{config: entry.Cache}
 	}

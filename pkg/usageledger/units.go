@@ -225,16 +225,19 @@ func (u *UnitUsage) validateWith(maxTokens int64) error {
 	if maxTokens <= 0 {
 		maxTokens = MaxRecordTokens
 	}
-	for _, name := range heldCounters() {
-		v := *u.field(name)
-		if v == nil {
-			continue
-		}
-		if *v < 0 {
-			return invalid("usage counter %s is negative", name)
-		}
-		if isHeldTokenCounter(name) && *v > maxTokens {
-			return invalid("usage counter %s exceeds max record tokens (%d)", name, maxTokens)
+	// The groups are walked in heldCounters order without building that list.
+	for _, group := range [...][]string{ModalityCounters, CacheSubsetCounters, UnitCounters} {
+		for _, name := range group {
+			v := *u.field(name)
+			if v == nil {
+				continue
+			}
+			if *v < 0 {
+				return invalid("usage counter %s is negative", name)
+			}
+			if isHeldTokenCounter(name) && *v > maxTokens {
+				return invalid("usage counter %s exceeds max record tokens (%d)", name, maxTokens)
+			}
 		}
 	}
 	return nil

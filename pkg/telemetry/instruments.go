@@ -18,6 +18,11 @@ import (
 
 // Instruments are the AIPlex metrics. Names are in semconv.go.
 type Instruments struct {
+	// noop is set only for the default instruments built on a no-op meter
+	// (before Setup). Their instruments discard every value, so callers may
+	// skip building attributes for them. Instruments built on a real provider
+	// leave it false and record as before.
+	noop                   bool
 	httpDuration           metric.Float64Histogram
 	inferenceDuration      metric.Float64Histogram
 	timeToFirstChunk       metric.Float64Histogram

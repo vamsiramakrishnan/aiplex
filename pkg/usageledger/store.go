@@ -202,6 +202,23 @@ type Store interface {
 	List(ctx context.Context, tenant string, q Query) (Page, error)
 }
 
+// BatchAppender is optionally implemented by a Store that can write several
+// records in one transaction.
+type BatchAppender interface {
+	// AppendBatch has, for each record, the effects of Store.Append. It returns
+	// one error per record at the record's index, nil for a stored record. One
+	// record's failure does not drop the others; a failure of the transaction
+	// itself is returned for every record that was part of it.
+	AppendBatch(context.Context, []Record) []error
+}
+
+// GroupWriteAdvisor is optionally implemented by a BatchAppender. When
+// GroupWrites is false, the Recorder writes each record with Append, so that
+// writes run in parallel.
+type GroupWriteAdvisor interface {
+	GroupWrites() bool
+}
+
 // Position is a decoded page cursor.
 type Position struct {
 	StartedAt time.Time `json:"t"`

@@ -72,7 +72,11 @@ type state struct {
 var current atomic.Pointer[state]
 
 func init() {
-	current.Store(&state{tracer: idOnlyProvider().Tracer(InstrumentationName), instruments: newInstruments(metricnoop.NewMeterProvider().Meter(InstrumentationName)), propagate: true})
+	// Before Setup the instruments are no-ops: RecordExchange then skips
+	// building its attributes (see Instruments.noop).
+	noop := newInstruments(metricnoop.NewMeterProvider().Meter(InstrumentationName))
+	noop.noop = true
+	current.Store(&state{tracer: idOnlyProvider().Tracer(InstrumentationName), instruments: noop, propagate: true})
 }
 
 // idOnlyProvider generates trace and span identifiers but exports nothing.
