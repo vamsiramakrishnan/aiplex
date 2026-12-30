@@ -941,11 +941,25 @@ func (h *ConnectedHandler) resolveRecordDiscount(ctx context.Context, quota *Quo
 	if h == nil || h.Store == nil {
 		return nil, nil
 	}
-	discounts, err := loadTenantContractDiscounts(ctx, h.Store, record.TenantID)
+	discounts, err := cachedKind(ctx, h, &h.discountCache, record.TenantID, pricecatalog.KindContractDiscount, h.loadContractDiscounts)
 	if err != nil || len(discounts) == 0 {
 		return nil, err
 	}
 	return pricecatalog.ResolveContractDiscount(discounts, record.Provider, record.ResourceID, record.ModelID, at)
+}
+
+// loadContractDiscounts is the discountCache loader. The slice it returns is
+// shared by every caller of resolveRecordDiscount, so it is read-only:
+// ResolveContractDiscount reads its input and returns a copy of the winner.
+//
+// discountCache is used only when the store gives a state token for the kind,
+// which today is the in-memory store (resources.VersionedStore). The SQLite and
+// Postgres stores do not fingerprint contract-discount and Firestore has
+// neither capability, so on those stores every call still lists the records.
+// With a contract-discount store on the QuotaHost, resolveRecordDiscount uses
+// the QuotaHost's own TTL cache instead and never reaches discountCache.
+func (h *ConnectedHandler) loadContractDiscounts(ctx context.Context, tenant string) ([]pricecatalog.ContractDiscount, error) {
+	return loadTenantContractDiscounts(ctx, h.Store, tenant)
 }
 
 func (h *QuotaHost) hasContractDiscountStore() bool {

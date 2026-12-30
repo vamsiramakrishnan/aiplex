@@ -26,6 +26,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/mcpregistry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
@@ -124,6 +125,7 @@ type ConnectedHandler struct {
 	policyCache         map[string]compiledPolicySnapshot
 	hookCache           kindCache[hooks.Policy]
 	priceCache          kindCache[usageledger.Price]
+	discountCache       kindCache[pricecatalog.ContractDiscount]
 	apValidationMu      sync.RWMutex
 	apValidationCache   map[apValidationKey]cachedAPValidation
 	surfaces            surfaceCache
