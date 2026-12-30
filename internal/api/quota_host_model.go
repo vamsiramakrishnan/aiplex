@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -163,8 +162,8 @@ func (h *ConnectedHandler) recheckModelSurface(ctx context.Context, r *http.Requ
 	if current.Revision != record.Revision || current.TenantID != record.TenantID || current.ID != record.ID || current.Kind != record.Kind {
 		return fmt.Errorf("model surface revision changed")
 	}
-	var latest ModelConnection
-	if err = json.Unmarshal(current.Spec, &latest); err != nil {
+	latest, err := h.decodeSurface(input.Context.TenantID, current)
+	if err != nil {
 		return err
 	}
 	fresh, err := h.quotaModelConfiguration(ctx, input.Context.TenantID, current, latest)

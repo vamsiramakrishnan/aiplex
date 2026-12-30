@@ -346,6 +346,14 @@ provider ID fails, the response is withheld; operators need reconciliation for
 the already-created upstream resource rather than pretending the create rolled
 back. Background Interactions cancellation can still incur consumed-token cost.
 
+## Saved surfaces are decoded once per change
+
+Every model call reads the saved surface from the store. Each API process keeps the decoded and
+validated form, and uses it only while the stored specification is byte for byte the same, so a
+change, a delete or a recreation applies to the next call. Failures are not kept. The cache holds at
+most 4096 surfaces and 16 MiB of specifications and evicts arbitrary entries when full. A
+specification over 64 KiB is decoded on every call.
+
 ## Usage observations
 
 Observers receive upstream-reported counters only. Input/output/thought/cache

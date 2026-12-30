@@ -75,8 +75,8 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 		resourceError(w, r, e)
 		return
 	}
-	var connection ModelConnection
-	if e = json.Unmarshal(rec.Spec, &connection); e != nil {
+	connection, e := h.decodeSurface(tenant, rec)
+	if e != nil {
 		resourceError(w, r, e)
 		return
 	}

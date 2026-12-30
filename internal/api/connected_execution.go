@@ -66,12 +66,12 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 // from its connection before the request is looked at. Live calls and
 // simulations share it. Store and decoding errors are returned as they are.
 func (h *ConnectedHandler) loadNativeModel(ctx context.Context, tenant, id string) (resources.Record, ModelConnection, error) {
-	var connection ModelConnection
 	record, err := h.Store.Get(ctx, tenant, "model-surface", id)
 	if err != nil {
-		return record, connection, err
+		return record, ModelConnection{}, err
 	}
-	if err = json.Unmarshal(record.Spec, &connection); err != nil {
+	connection, err := h.decodeSurface(tenant, record)
+	if err != nil {
 		return record, connection, err
 	}
 	refuse := func(code, message string) (resources.Record, ModelConnection, error) {

@@ -757,8 +757,8 @@ func (h *EgressCalloutHandler) loadEgressSurfaceSpec(ctx context.Context, tenant
 		}
 		return modelapi.Surface{}, false, err
 	}
-	var conn ModelConnection
-	if json.Unmarshal(rec.Spec, &conn) != nil || conn.Surface.ID != surfaceID || conn.Surface.Validate() != nil {
+	conn, ok := h.Connected.validSurface(tenant, rec)
+	if !ok || conn.Surface.ID != surfaceID {
 		return modelapi.Surface{}, false, nil
 	}
 	return conn.Surface, true, nil

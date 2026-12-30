@@ -213,8 +213,8 @@ func (h *ConnectedHandler) AccessPointResource(protocol string) http.HandlerFunc
 			if err != nil {
 				continue
 			}
-			var connection ModelConnection
-			if json.Unmarshal(record.Spec, &connection) != nil || connection.Surface.Provider == nil || connection.Surface.Validate() != nil {
+			connection, ok := h.validSurface(tenant, record)
+			if !ok || connection.Surface.Provider == nil {
 				continue
 			}
 			served := false
