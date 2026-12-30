@@ -341,10 +341,11 @@ func (h *ConnectedHandler) accessPointGate(w http.ResponseWriter, r *http.Reques
 	call.recheck = func(ctx context.Context) error {
 		// Keep the original proof through internal child requests. A later
 		// reactivation cannot re-admit a request from an earlier generation.
-		checked := r.WithContext(ctx)
+		checkedCtx := ctx
 		if call.tenantAdmission != nil {
-			checked = checked.WithContext(context.WithValue(ctx, tenantExecutionKey{}, call.tenantAdmission))
+			checkedCtx = context.WithValue(ctx, tenantExecutionKey{}, call.tenantAdmission)
 		}
+		checked := r.WithContext(checkedCtx)
 		if err := h.recheckTenantExecution(checked, tenant); err != nil {
 			return err
 		}
@@ -377,25 +378,27 @@ func (h *ConnectedHandler) accessPointGate(w http.ResponseWriter, r *http.Reques
 	return tenant, ap, call, true
 }
 
-// delegateRequest clones r for a managed handler: new path, body and route
+// delegateRequest copies r for a managed handler: new path, body and route
 // parameters, the same verified context, plus the access-point call.
 func delegateRequest(r *http.Request, call *accessPointCall, path, resourceID string, body []byte) *http.Request {
+	return delegateRequestContext(r, withAccessPointCall(r.Context(), call), path, resourceID, body)
+}
+
+// delegateRequestContext is delegateRequest for a caller that has already
+// built the context, so that the request is copied once. ctx must derive from
+// r's context and carry the access-point call.
+func delegateRequestContext(r *http.Request, ctx context.Context, path, resourceID string, body []byte) *http.Request {
 	route := chi.NewRouteContext()
 	route.URLParams.Add("id", resourceID)
-	ctx := context.WithValue(withAccessPointCall(r.Context(), call), chi.RouteCtxKey, route)
-	cloned := r.Clone(ctx)
-	copied := *r.URL
-	cloned.URL = &copied
+	cloned := copyRequest(r, context.WithValue(ctx, chi.RouteCtxKey, route))
 	cloned.URL.Path = path
 	cloned.URL.RawPath = ""
-	cloned.URL.RawQuery = r.URL.RawQuery
 	cloned.RequestURI = ""
 	cloned.Body = http.NoBody
 	cloned.ContentLength = int64(len(body))
 	if body != nil {
 		cloned.Body = replacedBody{readCloser(body), r.Body}
 	}
-	cloned.Header = r.Header.Clone()
 	cloned.Header.Del("Content-Length")
 	return cloned
 }

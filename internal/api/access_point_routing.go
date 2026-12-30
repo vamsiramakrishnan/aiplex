@@ -86,7 +86,8 @@ type routeExchange struct {
 	// retried only when provably unsent.
 	stateful bool
 	// header is the caller's request header (cache-control and the
-	// protocol headers that change output).
+	// protocol headers that change output). It is the request's own map, not
+	// a copy: read it, never write it.
 	header    http.Header
 	principal string
 	span      trace.Span
@@ -807,7 +808,7 @@ backends:
 }
 
 func (h *ConnectedHandler) newRouteExchange(r *http.Request, tenant string, ap AccessPoint, entry AccessPointModel, in accessPointClientRequest) *routeExchange {
-	x := &routeExchange{h: h, tenant: tenant, ap: ap, entry: entry, in: in, policy: entry.Routing.Effective(), backends: entry.allBackends(), started: time.Now(), header: r.Header.Clone()}
+	x := &routeExchange{h: h, tenant: tenant, ap: ap, entry: entry, in: in, policy: entry.Routing.Effective(), backends: entry.allBackends(), started: time.Now(), header: r.Header}
 	if identity := GetWIFIdentity(r.Context()); identity != nil {
 		x.principal = identity.PrincipalID
 	}

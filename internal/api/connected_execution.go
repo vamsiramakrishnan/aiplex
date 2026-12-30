@@ -43,7 +43,7 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	r = r.WithContext(withRequestKindFingerprints(r.Context(), h.Store, tenant))
+	r = withContext(r, withRequestKindFingerprints(r.Context(), h.Store, tenant))
 	id := idParam(r)
 	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneLLM, id)
 	defer usage.finish()

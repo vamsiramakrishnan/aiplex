@@ -847,15 +847,15 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 		// The call travels with the request from here on, so every ledger record
 		// of it (a refusal before a backend is chosen included) takes its access
 		// point, caller kind and tags from the call, in beginUsage.
-		r = r.WithContext(withRequestKindFingerprints(withAccessPointCall(r.Context(), call), h.Store, tenant))
+		callCtx := withRequestKindFingerprints(withAccessPointCall(r.Context(), call), h.Store, tenant)
 		if !h.moduleEnabled("llmplex") {
-			fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
+			fail(w, r.WithContext(callCtx), http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 			return
 		}
-		ctx, release, ok := h.Drain.Acquire(r.Context())
+		ctx, release, ok := h.Drain.Acquire(callCtx)
 		if !ok {
 			w.Header().Set("Retry-After", drainRetryAfterHeader)
-			fail(w, r, http.StatusServiceUnavailable, CodeServerDraining, drainRefusalMessage)
+			fail(w, r.WithContext(callCtx), http.StatusServiceUnavailable, CodeServerDraining, drainRefusalMessage)
 			return
 		}
 		defer release()
@@ -1210,10 +1210,10 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 		if fErr != nil {
 			return nil, &backendFailure{http.StatusServiceUnavailable, "SURFACE_UNSUPPORTED", "model surface cannot serve this protocol"}
 		}
-		inner := delegateRequest(r, call, "/api/v1/llm/gateway/"+backend.SurfaceRef+facadePath, backend.SurfaceRef, translated)
-		ctx := withAccessPointModelAlias(inner.Context(), in.name)
+		ctx := withAccessPointModelAlias(withAccessPointCall(r.Context(), call), in.name)
 		plan := bridgeResponsePlan{name: in.bridge, model: in.name, stream: bridgeStream}
-		inner = inner.WithContext(context.WithValue(ctx, bridgeResponseKey{}, plan))
+		ctx = context.WithValue(ctx, bridgeResponseKey{}, plan)
+		inner := delegateRequestContext(r, ctx, "/api/v1/llm/gateway/"+backend.SurfaceRef+facadePath, backend.SurfaceRef, translated)
 		inner.URL.RawQuery = rawQuery
 		inner.Header.Set("Content-Type", "application/json")
 		if bridgeStream {
@@ -1316,8 +1316,8 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 	if path, err = accessPointFacadePath(connection.Surface, protocol, backend.NativeModel, path); err != nil {
 		return nil, &backendFailure{http.StatusServiceUnavailable, "SURFACE_UNSUPPORTED", "model surface cannot serve this protocol"}
 	}
-	inner := delegateRequest(r, call, "/api/v1/llm/gateway/"+backend.SurfaceRef+path, backend.SurfaceRef, body)
-	inner = inner.WithContext(withAccessPointModelAlias(inner.Context(), in.name))
+	ctx := withAccessPointModelAlias(withAccessPointCall(r.Context(), call), in.name)
+	inner := delegateRequestContext(r, ctx, "/api/v1/llm/gateway/"+backend.SurfaceRef+path, backend.SurfaceRef, body)
 	inner.URL.RawQuery = rawQuery
 	return inner, nil
 }
