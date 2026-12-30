@@ -17,7 +17,6 @@ func TestEnforcingInspectionView(t *testing.T) {
 	f := newAPFixture(t)
 	putHookPolicy(t, f.store, shadowPolicySpec)
 	putHookPolicy(t, f.store, hookPolicySpec)
-	u := usageFixture(t)
 	var s usageledger.HookSummary
 	s.Add(usageledger.HookResult{ID: "trial/deny", Type: "redact", Phase: "response", Decision: "allow", Shadow: true})
 	if enforcingHooks(&s) != nil {
@@ -29,6 +28,8 @@ func TestEnforcingInspectionView(t *testing.T) {
 		t.Fatalf("lost evidence or modified source: %+v / %+v", out, s)
 	}
 	now := time.Unix(1700000000, 0).UTC()
+	store := usageledger.NewMemoryStore(usageledger.WithClock(func() time.Time { return now }))
+	u := NewUsageHandler(store, f.h.Tenant, false)
 	err := u.Ledger.Append(context.Background(), usageledger.Record{
 		TenantID: "tenant", ID: "example", RequestID: "example", PrincipalID: "alice",
 		Plane: usageledger.PlaneLLM, Source: usageledger.SourceManaged, StartedAt: now, FinishedAt: now,
