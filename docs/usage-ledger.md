@@ -1183,6 +1183,7 @@ tests against a stub API and was run against `aiplex dev`; it has not been run a
 
 - Tool and agent records carry no token counts. Only model exchanges install a
   usage observer, so `usage` is `null` for them.
+- A shared agent's model calls are recorded as children of the agent's record, with `parent_request_id`, under the caller's budget. Native and external agent exchanges have one record with unknown usage, and their inner calls are not recorded here. See [what an agent spends inside](a2a-skills-audit.md#what-an-agent-spends-inside).
 - A cache write reported without its TTL breakdown is charged at the `cache_write_tokens` rate
   under a price that rates no TTL, so a one-hour or 12-hour write among it is undercharged (see
   [per-TTL cache writes](#prices)). The catalogue imports no 12-hour rate, because its pinned

@@ -199,6 +199,23 @@ durable workflow resumption or remote worker cancellation in this synchronous AP
 
 ---
 
+## What an agent spends inside
+
+A shared agent makes its model calls as the caller who invoked it. The calls use that caller's access point, policy and budget, not the agent owner's.
+
+- One invocation writes one parent record for the agent. Each model call, delegate call and child call the agent makes writes its own record. Each child has `parent_request_id` set to the parent's request ID.
+- To list the children of a call, run `aiplex usage records --parent-request-id <id>`.
+- A child keeps the caller's tenant, principal, actor, caller kind and access point. It has its own request ID.
+- The caller's `X-Aiplex-Funding-Account` header is passed to the child. The quota plan reads it as the funding account. A name that conflicts with the funding account configured on the operation's quota binding is refused with `QUOTA_FUNDING_DENIED`. A name that is not an eligible funding account for the caller is refused with `QUOTA_FUNDING_UNAVAILABLE`. In both cases the model is not called.
+- A usage record has no payer field. It does not show the funding account either. The record's `quota_attempt_id` names the quota attempt that chose the account.
+- Skills are records of their own. A shared agent's `tool_refs` only describe tools. The agent runs no tools.
+
+Native and external agents write one record per exchange. Token usage is always unknown. Cost is unknown unless a quota or an operator price applies to the exchange itself. The inner model and tool calls of such an agent are not seen by AIPlex. They are not limited by AIPlex and are not in any total. A per-request price covers only the exchange. A delegation `max_cost_usd` refuses opaque agents (see [managed shared skills, shared agents, and earned trust](#managed-shared-skills-shared-agents-and-earned-trust)).
+
+Calls that a native agent makes back through an AIPlex access point with its own credential are recorded as that credential's calls. They are not linked to the parent exchange.
+
+---
+
 ## Open A2A protocol gateway (`/.well-known/agent.json` and `/a2a/{agent}`)
 
 In addition to AIPlex's proprietary `/ap/{id}/agents/{agent}/invoke` route, each access point exposes the open Agent-to-Agent (A2A) protocol discovery and JSON-RPC 2.0 gateway (`pkg/a2aprotocol`, `internal/api/a2a_protocol.go`):
