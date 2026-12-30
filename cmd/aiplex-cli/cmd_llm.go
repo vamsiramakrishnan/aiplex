@@ -19,7 +19,7 @@ func llmCmd() *cobra.Command {
 		Short: "LLMPlex — manage model routes, providers, and costs",
 	}
 
-	cmd.AddCommand(llmRoutesCmd(), llmxProviderDescriptorsCmd(), llmxSurfacesCmd(), llmxCapacityCmd(), llmxBatchesCmd(), llmCostsCmd(), llmUsageCmd())
+	cmd.AddCommand(llmRoutesCmd(), llmxProviderDescriptorsCmd(), llmxSurfacesCmd(), llmxCapacityCmd(), llmxBatchesCmd(), llmCostsCmd(), llmUsageCmd(), llmCheckUsageCmd())
 	return cmd
 }
 
