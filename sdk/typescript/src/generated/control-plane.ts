@@ -6015,6 +6015,19 @@ export interface components {
                 on_uninspectable: string;
                 fail_open: boolean;
             }[];
+            shadow_hooks?: null | {
+                name: string;
+                type: string;
+                /** Format: uint64 */
+                policy_revision: number;
+                scope: {
+                    kind: string;
+                    id?: string;
+                };
+                phases: null | string[];
+                on_uninspectable: string;
+                fail_open: boolean;
+            }[];
         };
         /** InvalidateRequest */
         InvalidateRequest: {
@@ -8950,6 +8963,7 @@ export interface components {
                         /** Format: int64 */
                         duration_ms: number;
                         fail_open_used?: boolean;
+                        shadow?: boolean;
                     }[];
                 };
                 attempt_id?: string;
@@ -10484,6 +10498,7 @@ export interface components {
                         /** Format: int64 */
                         duration_ms: number;
                         fail_open_used?: boolean;
+                        shadow?: boolean;
                     }[];
                 };
                 tool_policy_rule?: string;
@@ -10772,6 +10787,7 @@ export interface components {
                     /** Format: int64 */
                     duration_ms: number;
                     fail_open_used?: boolean;
+                    shadow?: boolean;
                 }[];
             };
             tool_policy_rule?: string;
@@ -11057,6 +11073,7 @@ export interface components {
                     /** Format: int64 */
                     duration_ms: number;
                     fail_open_used?: boolean;
+                    shadow?: boolean;
                 }[];
             };
             tool_policy_rule?: string;

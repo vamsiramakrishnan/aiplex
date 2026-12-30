@@ -32,9 +32,9 @@ From 2.3.0, 2.3.1 or 2.3.2, also read [Upgrade from 2.3.0](#upgrade-from-230).
 
 **While both versions run**
 
-- Do not save a hook policy with `streaming: incremental` or `hold_back_bytes`. 2.3.3 refuses
-  a hook policy with a value or field it does not know, and then every call of that tenant that
-  the policy covers.
+- Do not save a hook policy with `mode: shadow`, `streaming: incremental` or `hold_back_bytes`.
+  2.3.3 refuses a hook policy with a value or field it does not know, and then every call of
+  that tenant that the policy covers.
 - `AIPLEX_BREAKER_BACKEND=store` [shares circuit breakers](reliability-and-routing.md#shared-circuit-breakers)
   only among replicas of this release. 2.3.3 keeps its breakers to itself.
 - Replicas of 2.3.3 do not read schema quarantines. They run calls of a quarantined tool.
@@ -42,7 +42,7 @@ From 2.3.0, 2.3.1 or 2.3.2, also read [Upgrade from 2.3.0](#upgrade-from-230).
   answer MCP sampling requests during a tool call.
 
 **Rollback.** 2.3.3 works with the records of this release, with one exception: take
-`streaming: incremental` and `hold_back_bytes` out of every hook policy first. Quarantine records,
+`mode`, `streaming: incremental` and `hold_back_bytes` out of every hook policy first. Quarantine records,
 A2A context owners and client verifications stay stored and are not used by 2.3.3.
 
 ## Upgrade from 2.3.0
