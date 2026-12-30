@@ -1077,6 +1077,14 @@ never reported as a successful estimate.
 Records are written in the background. A failed write is logged with the record
 ID and does not change the response to the client.
 
+With the SQLite store, records that wait for the database are written together,
+up to 32 in one transaction. No delay is added to collect them. A duplicate or
+refused record fails alone. A failed transaction fails every record in it. The
+write timeout is 10 seconds per record. A batch runs until the latest timeout
+among its records, so one record can be written after its own timeout, by less
+than 10 seconds. PostgreSQL, Firestore, the memory store and a store with the
+BigQuery tee write each record in its own call.
+
 ## CLI
 
 `aiplex usage records` and `aiplex usage summary` take the same filters: `--plane` (`llmplex`, `mcplex`, `a2aplex`, `skillsplex`, or `memplex`),

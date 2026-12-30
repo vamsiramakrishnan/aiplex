@@ -28,41 +28,127 @@ const insertUsageRecord = `INSERT INTO usage_ledger_records (
 var (
 	_ usageledger.Store          = (*usageAdapter)(nil)
 	_ usageledger.CostBackfiller = (*usageAdapter)(nil)
+	_ usageledger.BatchAppender  = (*usageAdapter)(nil)
+
+	_ usageledger.GroupWriteAdvisor = (*usageAdapter)(nil)
 )
+
+// GroupWrites is true on SQLite only, where one connection runs one transaction
+// at a time. On PostgreSQL a batch saves no round trips (each record needs its
+// savepoint), and one batch at a time would replace parallel writes.
+func (a *usageAdapter) GroupWrites() bool { return a.s.dialect == DialectSQLite }
 
 func (a *usageAdapter) Append(ctx context.Context, r usageledger.Record) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := r.Validate(); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(r)
+	raw, err := encodeUsage(r)
 	if err != nil {
 		return err
 	}
-	expiresAt := r.StartedAt.UTC().Add(a.retention).UnixNano()
-	query := a.s.rebind(insertUsageRecord)
-	stmt := a.s.statement(ctx, query) // before the transaction takes the connection
+	stmt := a.insertStatement(ctx)
 	return a.s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
-		args := []any{
-			r.TenantID, r.ID, r.StartedAt.UTC().UnixNano(), expiresAt,
-			r.Plane, r.Provider, r.ModelID, r.ToolName, r.AccessPointID, r.CallerKind,
-			r.PrincipalID, r.ActorID, r.ClientID, r.RequestID, r.ClientRequestID, r.TraceID,
-			r.Status, r.Source, r.ErrorClass, r.Cost.Basis, r.Harness,
-			r.BillingTier, r.WorkflowLoop, r.ActorOrigin, string(raw),
-		}
-		var err error
-		if stmt != nil {
-			_, err = tx.StmtContext(ctx, stmt).ExecContext(ctx, args...)
-		} else {
-			_, err = tx.ExecContext(ctx, query, args...)
-		}
-		if isUniqueViolation(err) {
-			return usageledger.ErrConflict
-		}
-		return err
+		return a.insertUsage(ctx, tx, stmt, r, raw)
 	})
+}
+
+// AppendBatch is Append for several records in one write transaction, with a
+// savepoint around each, so that a refused record does not drop the others.
+func (a *usageAdapter) AppendBatch(ctx context.Context, records []usageledger.Record) []error {
+	errs := make([]error, len(records))
+	raws := make([]string, len(records))
+	pending := make([]int, 0, len(records))
+	for i, r := range records {
+		if errs[i] = ctx.Err(); errs[i] != nil {
+			continue
+		}
+		if raws[i], errs[i] = encodeUsage(r); errs[i] == nil {
+			pending = append(pending, i)
+		}
+	}
+	if len(pending) == 0 {
+		return errs
+	}
+	stmt := a.insertStatement(ctx)
+	err := a.s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
+		for _, i := range pending {
+			// A retried transaction decides every record again.
+			var txErr error
+			if errs[i], txErr = a.insertUsageSavepoint(ctx, tx, stmt, records[i], raws[i]); txErr != nil {
+				return txErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		for _, i := range pending {
+			errs[i] = err
+		}
+	}
+	return errs
+}
+
+// insertUsageSavepoint inserts one record of a batch. recordErr refuses that
+// record only, and leaves nothing of it behind; txErr ends the transaction.
+func (a *usageAdapter) insertUsageSavepoint(ctx context.Context, tx *sql.Tx, stmt *sql.Stmt, r usageledger.Record, raw string) (recordErr, txErr error) {
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT usage_record"); err != nil {
+		return nil, err
+	}
+	recordErr = a.insertUsage(ctx, tx, stmt, r, raw)
+	if isRetryablePGError(recordErr) {
+		// PostgreSQL chose this transaction to give way: run all of it again.
+		return nil, recordErr
+	}
+	if recordErr != nil {
+		// This fails if the database already ended the transaction, and then
+		// no later record may run outside it.
+		if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_record"); err != nil {
+			return nil, fmt.Errorf("%w: %w", recordErr, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_record"); err != nil {
+		return nil, err
+	}
+	return recordErr, nil
+}
+
+// encodeUsage validates a record and returns its stored JSON.
+func encodeUsage(r usageledger.Record) (string, error) {
+	if err := r.Validate(); err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(r)
+	return string(raw), err
+}
+
+// insertUsage writes one encoded record. The projection columns and tables are
+// filled by triggers on this insert.
+func (a *usageAdapter) insertUsage(ctx context.Context, tx *sql.Tx, stmt *sql.Stmt, r usageledger.Record, raw string) error {
+	expiresAt := r.StartedAt.UTC().Add(a.retention).UnixNano()
+	args := []any{
+		r.TenantID, r.ID, r.StartedAt.UTC().UnixNano(), expiresAt,
+		r.Plane, r.Provider, r.ModelID, r.ToolName, r.AccessPointID, r.CallerKind,
+		r.PrincipalID, r.ActorID, r.ClientID, r.RequestID, r.ClientRequestID, r.TraceID,
+		r.Status, r.Source, r.ErrorClass, r.Cost.Basis, r.Harness,
+		r.BillingTier, r.WorkflowLoop, r.ActorOrigin, raw,
+	}
+	var err error
+	if stmt != nil {
+		_, err = tx.StmtContext(ctx, stmt).ExecContext(ctx, args...)
+	} else {
+		_, err = tx.ExecContext(ctx, a.s.rebind(insertUsageRecord), args...)
+	}
+	if isUniqueViolation(err) {
+		return usageledger.ErrConflict
+	}
+	return err
+}
+
+// insertStatement prepares the usage insert where the store caches
+// statements (SQLite), or returns nil. Call it before the write transaction
+// takes the connection.
+func (a *usageAdapter) insertStatement(ctx context.Context) *sql.Stmt {
+	return a.s.statement(ctx, a.s.rebind(insertUsageRecord))
 }
 
 func (a *usageAdapter) Get(ctx context.Context, tenant, id string) (usageledger.Record, error) {
