@@ -4,6 +4,12 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+### Changed
+
+- A model call through an access point costs less. Measured in-process against a local fake provider with `go test ./internal/api -run '^$' -bench BenchmarkGatewayModelCall -benchtime 2000x` on a shared 4-CPU container: 2.6 ms, 3.3 MB and 1,758 allocations per call before; 0.6 ms, 88 KB and 743 allocations after. These numbers include the fake provider and the loopback round trip, and are not a latency claim for a deployment.
+- The in-memory usage ledger, used when no database is configured, no longer copies a tenant's history on each record. With 100,000 records stored, one append took 170 ms and 141 MB before and 5.3 µs and 2.4 KB after.
+- The provider catalog is built once per process, compiled operation path patterns are reused (at most 4,096 of at most 512 bytes), and saved surfaces and access points are decoded once while their stored bytes are unchanged (at most 4,096 of each, specifications up to 64 KiB). Every call still reads the record from the store, so a change applies to the next call.
+
 ## [2.4.1] - 2026-12-30
 
 ### Fixed
