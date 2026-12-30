@@ -70,7 +70,7 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 	}
 	defer release()
 	id := idParam(r)
-	rec, e := h.Store.Get(r.Context(), tenant, "model-surface", id)
+	rec, e := h.handedModelSurface(r.Context(), tenant, id)
 	if e != nil {
 		resourceError(w, r, e)
 		return

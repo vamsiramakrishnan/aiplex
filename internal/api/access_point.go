@@ -649,18 +649,25 @@ func (h *ConnectedHandler) validateAccessPointSubjects(ctx context.Context, tena
 
 // accessPointSurface loads a saved model surface for an access point.
 func (h *ConnectedHandler) accessPointSurface(ctx context.Context, tenant, ref string) (ModelConnection, error) {
+	connection, _, err := h.readAccessPointSurface(ctx, tenant, ref)
+	return connection, err
+}
+
+// readAccessPointSurface is accessPointSurface that also returns the record it
+// read, to hand down to the later steps of the call when err is nil.
+func (h *ConnectedHandler) readAccessPointSurface(ctx context.Context, tenant, ref string) (ModelConnection, resources.Record, error) {
 	record, err := h.Store.Get(ctx, tenant, "model-surface", ref)
 	if err != nil && !errors.Is(err, resources.ErrNotFound) {
-		return ModelConnection{}, referenceUnavailable(err)
+		return ModelConnection{}, record, referenceUnavailable(err)
 	}
 	if err != nil {
-		return ModelConnection{}, fmt.Errorf("model surface %q does not resolve in this tenant", ref)
+		return ModelConnection{}, record, fmt.Errorf("model surface %q does not resolve in this tenant", ref)
 	}
 	connection, ok := h.validSurface(tenant, record)
 	if !ok || connection.Surface.ID != ref {
-		return connection, fmt.Errorf("model surface %q is invalid", ref)
+		return connection, record, fmt.Errorf("model surface %q is invalid", ref)
 	}
-	return connection, nil
+	return connection, record, nil
 }
 
 func (h *ConnectedHandler) validateAccessPointModels(ctx context.Context, tenant string, entries []AccessPointModel) error {

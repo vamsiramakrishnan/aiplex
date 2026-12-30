@@ -62,11 +62,12 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	h.dispatchNativeModel(w, r, tenant, id, connection, opts, oauthState, usage)
 }
 
-// loadNativeModel reads one saved model surface and checks what a call needs
+// loadNativeModel reads one saved model surface, or takes the read handed down
+// by the access-point call (surfaceRead), and checks what a call needs
 // from its connection before the request is looked at. Live calls and
 // simulations share it. Store and decoding errors are returned as they are.
 func (h *ConnectedHandler) loadNativeModel(ctx context.Context, tenant, id string) (resources.Record, ModelConnection, error) {
-	record, err := h.Store.Get(ctx, tenant, "model-surface", id)
+	record, err := h.takeModelSurface(ctx, tenant, id)
 	if err != nil {
 		return record, ModelConnection{}, err
 	}
