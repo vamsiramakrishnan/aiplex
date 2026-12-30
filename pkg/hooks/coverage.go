@@ -45,6 +45,9 @@ type Preview struct {
 	Streaming           string        `json:"streaming"`
 	NonText             string        `json:"non_text"`
 	Hooks               []PreviewHook `json:"hooks"`
+	// ShadowHooks are the hooks of shadow policies; they do not affect the
+	// fields above.
+	ShadowHooks []PreviewHook `json:"shadow_hooks,omitempty"`
 }
 
 type PreviewHook struct {
@@ -68,14 +71,21 @@ func PreviewTarget(policies []Policy, target Target) Preview {
 	for _, policy := range policies {
 		byID[policy.ID] = policy
 	}
-	for _, hook := range r.Hooks {
+	p.Hooks = append(p.Hooks, previewHooks(byID, r.Hooks)...)
+	p.ShadowHooks = previewHooks(byID, r.Shadow)
+	return p
+}
+
+func previewHooks(byID map[string]Policy, resolved []ResolvedHook) []PreviewHook {
+	var out []PreviewHook
+	for _, hook := range resolved {
 		policy := byID[hook.PolicyID]
 		onUninspectable := hook.OnUninspectable
 		if onUninspectable == "" {
 			onUninspectable = "deny"
 		}
-		p.Hooks = append(p.Hooks, PreviewHook{Name: hook.Name(), Type: hook.Type, Scope: policy.Scope, Revision: policy.Revision, Phases: hook.Phases,
+		out = append(out, PreviewHook{Name: hook.Name(), Type: hook.Type, Scope: policy.Scope, Revision: policy.Revision, Phases: hook.Phases,
 			OnUninspectable: onUninspectable, FailOpen: hook.HTTP != nil && hook.HTTP.FailOpen})
 	}
-	return p
+	return out
 }

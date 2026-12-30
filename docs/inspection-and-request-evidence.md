@@ -43,6 +43,8 @@ Use the gateway’s `X-Aiplex-Request-Id` response value. The CLI, Console and S
 
 The endpoint bounds correlation at 64 ledger reads and 128 visible records. When `truncated` is true, repeat the lookup for a specific child. An empty result means the retained ledger has no visible managed exchange for that ID. Calls that bypass AIPlex, delayed or failed ledger writes and retention expiry can yield empty results. Correlation describes visible recorded relationships. It does not certify the absence of other execution.
 
+Results from a [shadow policy](request-hooks.md#shadow-mode) appear in `inspection` with `shadow: true`. Their `would_deny`, `would_transform` or `would_error` markers describe what the policy would have done. They do not change the record's hook decision or `delivery`, and they are not evidence that a rule was enforced.
+
 ## Verify a named inspection policy
 
 For a Fleet rehearsal, send a synthetic test case through the rollout’s access point as the developer who signed in on the device. Set `REQUEST_ID` to the gateway’s `X-Aiplex-Request-Id` response header value. Inspect the exchange, then submit the ID as that developer.

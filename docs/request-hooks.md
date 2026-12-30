@@ -767,6 +767,97 @@ content or matched text; a test plants a marker in a prompt and in a tool
 argument and checks it appears in no record, span, log line, metric label or
 error body, masked or denied.
 
+## Shadow mode
+
+A hook policy with `mode: shadow` runs its hooks and records what they would have
+done, without changing any traffic. `mode: enforce` is the default. Any other value
+is refused at save. Older binaries refuse a policy that has a `mode` field.
+
+```yaml
+id: pii-guard-trial
+description: See how often the email rule would deny before enforcing it.
+scope: {kind: tenant}
+mode: shadow
+hooks:
+  - id: redact
+    type: redact
+    phases: [request, response]
+    redact:
+      rules:
+        - {id: email, builtin: email, action: mask}
+```
+
+- **Separate from enforcement.** Shadow hooks are kept apart from enforcing hooks.
+  A shadow policy is skipped before the streaming, `hold_back_bytes`, `non_text`,
+  WebSocket refusal, error withholding and coverage rules are applied, so it cannot
+  change any of them. An enforcing `incremental` policy keeps its hold-back size
+  whatever a shadow policy in the same scope says. A dry run of a shadow policy
+  still shows its decisions.
+- **Cannot change traffic.** A shadow run returns only ledger results. It returns
+  no outcome and no body. A shadow response hook gets a copy of a body that is
+  already whole in memory and has no return value. A shadow policy never makes
+  AIPlex buffer or inspect a response it would otherwise relay.
+- **One hook at a time, on the original content.** Each shadow hook runs alone on
+  the caller's original content, not on the output of an enforcing hook. Each one
+  writes one result to the receipt with `shadow: true`. The decision is `allow`
+  or `skipped`. The first rule is one of these markers, followed by the hook's own
+  rules:
+  - `would_deny`: the hook would have denied. The decision is `allow`.
+  - `would_transform`: the hook would have replaced text. The decision is `allow`.
+    The replacement text is not shown.
+  - `would_error`: the hook would have failed, for example an unreachable `http`
+    sidecar without `fail_open`, or a service that fails open. The decision is
+    `skipped`.
+  - A body that cannot be inspected is recorded as `would_deny` followed by rule
+    `uninspectable` (decision `allow`), because `on_uninspectable` defaults to
+    `deny`; when the hook sets `on_uninspectable: allow` it is recorded as
+    `skipped` with rule `uninspectable` and no marker.
+- **Failures never refuse.** A shadow hook cannot deny, error or transform a
+  request or response. A shadow policy that does not decode still fails closed,
+  like any stored policy.
+- **Request phase.** Shadow request hooks run on the caller's original body. They
+  also run when enforcement refuses the request. On a routed model they run once per
+  exchange, on the first attempt's body as sent to the backend.
+- **Response phase.** A shadow response hook runs when the body is whole in memory
+  anyway: a non-streamed JSON response, or a stream that an enforcing policy already
+  buffers. Otherwise it is recorded as `skipped` with rule `shadow_not_read`. That
+  covers a relayed stream and an `incremental` stream. A raw body (not JSON and not a
+  stream) is recorded as `shadow_not_read` only when it is relayed. That is when the
+  exchange has no quota lease and the call does not create a resource. Otherwise the
+  body is read whole and the shadow hooks run on it. It is then recorded as an
+  uninspectable body, as described above (`would_deny` + `uninspectable` by default;
+  `skipped` + `uninspectable` with `on_uninspectable: allow`). A provider error or a
+  refused request has no response result.
+- **Not run on some paths.** Shadow hooks are ignored by the egress callout and
+  `ext_proc` paths, which read only enforcing hooks. On a cache hit, shadow response
+  hooks run on the cached answer only when an enforcing response hook already inspects
+  it. Otherwise the cache hit has no shadow response result.
+- **Cost.** Shadow hooks run synchronously before delivery and add their run time.
+  Each is bounded by its `timeout_ms`, so the worst case is the sum of them. There
+  is no time budget across shadow hooks. `http` and `model_armor` shadow hooks send
+  the content to the sidecar or Google's API, as enforcing hooks do.
+- **The record.** A shadow result never changes the record's hook decision, its
+  fail-open flag or `delivery=withheld`. A record whose only results are shadow
+  results has hook decision `none` in the filters. Shadow results count toward the
+  64-result receipt cap. They are dropped first and never evict an enforcing result.
+- **Metric.** `aiplex.hooks.decisions` uses the existing decision label with the
+  values `would_deny`, `would_transform` and `would_error`.
+- **Reading the result.** `aiplex requests explain` shows a shadow result as
+  `shadow` followed by its decision, for example `shadow allow would_deny (1)`. In
+  `-o json` the result has `shadow: true`. The hooks column of the `aiplex usage`
+  list leaves shadow rules out. The Console request explanation (Inspection column)
+  does not mark shadow results yet. A shadow result appears there like an enforcing
+  one, so read `shadow: true` in `aiplex requests explain -o json`.
+- **Preview and listing.** The coverage preview has a `shadow_hooks` list, separate
+  from `hooks`. `aiplex hooks policies list` has a MODE column, and the detail output
+  has a `Mode` line. Policies without a `mode` read as `enforce`. The Console's
+  policy list does not show the mode yet.
+- **Fleet.** Fleet ignores shadow results when it judges a
+  [content-policy rehearsal](fleet-rollouts.md#content-policy-rehearsal). It refuses a
+  rollout that names a shadow policy, with reason `policy_is_shadow`.
+- **Not validated.** Shadow mode has not been run against live scanners, Model
+  Armor or any other live service. Its latency has not been measured.
+
 ## API and CLI
 
 | Route | Who | Purpose |

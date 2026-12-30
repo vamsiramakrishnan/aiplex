@@ -96,6 +96,8 @@ type routeExchange struct {
 	delivered []*deliveredRecord
 	hooks     *routeHooks
 	cache     *routeCacheState
+	// shadowDone is set once the request shadow hooks have run.
+	shadowDone bool
 	// firstMissingGrant is the refusal explanation of the first backend the
 	// caller was not granted.
 	firstMissingGrant string

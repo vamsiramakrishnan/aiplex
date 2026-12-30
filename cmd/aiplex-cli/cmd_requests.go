@@ -74,6 +74,9 @@ func writeInspectionDetails(w io.Writer, requestID, recordID string, inspection 
 			rules = append(rules, fmt.Sprintf("%s (%d)", rule.ID, rule.Count))
 		}
 		decision := hook.Decision
+		if hook.Shadow {
+			decision = "shadow " + decision
+		}
 		if hook.FailOpenUsed {
 			decision += " (failed open)"
 		}

@@ -25,7 +25,13 @@ func fleetDenySummary(id, typ, phase string, revision uint64, rule string) *usag
 // the given phases, and returns its revision.
 func (f *fleetFx) seedHookPolicy(tenant, id string, phases ...string) uint64 {
 	f.t.Helper()
-	spec, err := json.Marshal(hooks.Policy{ID: id, Scope: hooks.Scope{Kind: hooks.ScopeTenant}, Hooks: []hooks.Hook{{
+	return f.seedHookPolicyMode(tenant, id, "", phases...)
+}
+
+// seedHookPolicyMode is seedHookPolicy with the policy in the given mode.
+func (f *fleetFx) seedHookPolicyMode(tenant, id, mode string, phases ...string) uint64 {
+	f.t.Helper()
+	spec, err := json.Marshal(hooks.Policy{ID: id, Mode: mode, Scope: hooks.Scope{Kind: hooks.ScopeTenant}, Hooks: []hooks.Hook{{
 		ID: "armor", Type: hooks.TypeSizeLimit, Phases: phases, SizeLimit: &hooks.SizeLimitConfig{MaxChars: 10},
 	}}})
 	if err != nil {
@@ -106,6 +112,29 @@ func TestFleetRolloutContentPolicyCreateCheck(t *testing.T) {
 	if f.rolloutExists("ta", "r-down") {
 		t.Error("an unchecked rollout was stored")
 	}
+}
+
+func TestFleetRejectsShadowContentPolicy(t *testing.T) {
+	f := newFleetFx(t)
+	f.seedAccessPoint("ta", "eng")
+	for _, id := range []string{"canary", "early"} {
+		f.want(f.do("ta-admin", "PUT", "/rings/"+id, ringBody(id, 100, 1, 0), ""), 200, "")
+	}
+	create := func(id, policy string, revision uint64) fleetResp {
+		return f.do("ta-admin", "PUT", "/rollouts/"+id, namedRolloutBody(id, map[string]any{"hook": policy + "/armor", "policy_revision": revision, "phase": "request", "rule": "sdp_match"}), "")
+	}
+
+	shadow := f.seedHookPolicyMode("ta", "watch", hooks.ModeShadow, hooks.PhaseRequest)
+	res := f.want(create("r-shadow", "watch", shadow), 409, "FLEET_CONTENT_POLICY_UNKNOWN")
+	if res.details()["reason"] != "policy_is_shadow" {
+		t.Errorf("details %v, want reason policy_is_shadow", res.details())
+	}
+	if f.rolloutExists("ta", "r-shadow") {
+		t.Error("a rollout naming a shadow policy was stored")
+	}
+
+	enforce := f.seedHookPolicyMode("ta", "dlp", hooks.ModeEnforce, hooks.PhaseRequest)
+	f.want(create("r-enforce", "dlp", enforce), 200, "")
 }
 
 type failingListStore struct{ resources.Store }

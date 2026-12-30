@@ -6,12 +6,14 @@ import (
 	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
+	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 )
 
 // fleetCheckContentPolicy checks a rollout's named content-policy rule
 // against the tenant's stored hook policies at create time: the policy
-// exists at the stated revision, has the hook, and the hook runs on the
-// phase. It returns an empty code when the rule matches. details carries the
+// exists, is not in shadow mode (its results never enforce, so a rehearsal
+// could never pass), is at the stated revision, has the hook, and the hook
+// runs on the phase. It returns an empty code when the rule matches. details carries the
 // stable reason of a refusal; err is set only when the policies cannot be
 // read, and the caller answers 503 FLEET_UNAVAILABLE.
 func (h *ConnectedHandler) fleetCheckContentPolicy(ctx context.Context, tenant string, rule *fleet.ContentPolicyRule) (code, message string, details map[string]any, err error) {
@@ -28,6 +30,8 @@ func (h *ConnectedHandler) fleetCheckContentPolicy(ctx context.Context, tenant s
 		}
 		found = true
 		switch {
+		case p.Mode == hooks.ModeShadow:
+			reason = "policy_is_shadow"
 		case p.Revision != rule.PolicyRevision:
 			reason = "revision_mismatch"
 		default:

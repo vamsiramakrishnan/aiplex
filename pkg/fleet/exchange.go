@@ -79,11 +79,16 @@ func ClassifyExchange(kind EvidenceKind, tenant, accessPoint, principalID, reque
 
 // classifyContentPolicy judges the one managed record of a content-policy
 // rehearsal. Every field of a named claim must come from the same hook
-// result; results are never combined.
+// result; results are never combined. Shadow results say what a hook would
+// have done, so they are dropped first and are no evidence either way.
 func classifyContentPolicy(rule *ContentPolicyRule, r usageledger.Record) ExchangeVerdict {
 	var results []usageledger.HookResult
 	if r.Hooks != nil {
-		results = r.Hooks.Results
+		for _, res := range r.Hooks.Results {
+			if !res.Shadow {
+				results = append(results, res)
+			}
+		}
 	}
 	if rule == nil {
 		return classifyGeneric(results, r)

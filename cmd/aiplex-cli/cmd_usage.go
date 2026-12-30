@@ -750,6 +750,9 @@ func usageHooksCell(r usageledger.Record) string {
 	cell := r.Hooks.Decision
 	var rules []string
 	for _, result := range r.Hooks.Results {
+		if result.Shadow {
+			continue
+		}
 		for _, rule := range result.Rules {
 			rules = append(rules, fmt.Sprintf("%s×%d", rule.ID, rule.Count))
 		}

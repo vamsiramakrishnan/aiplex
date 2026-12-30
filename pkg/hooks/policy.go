@@ -43,6 +43,14 @@ const (
 	StreamingIncremental = "incremental"
 )
 
+// Policy modes. An empty mode is ModeEnforce.
+const (
+	ModeEnforce = "enforce"
+	// ModeShadow resolves a policy's hooks apart from the enforcing ones, so
+	// they cannot change how traffic is handled.
+	ModeShadow = "shadow"
+)
+
 // Bounds of hold_back_bytes, the stream text held back under
 // StreamingIncremental.
 const (
@@ -79,6 +87,8 @@ type Policy struct {
 	Description string   `json:"description,omitempty"`
 	Scope       Scope    `json:"scope"`
 	Planes      []string `json:"planes,omitempty"`
+	// Mode is enforce (default) or shadow.
+	Mode string `json:"mode,omitempty"`
 	// Streaming applies to a streamed model response when a response-phase
 	// hook applies: deny (default), buffer, incremental or
 	// passthrough_uninspected.
@@ -169,6 +179,11 @@ func (p Policy) Validate() error {
 	}
 	if p.Scope.Kind == ScopeModelSurface && seenPlane[PlaneTools] || p.Scope.Kind == ScopeToolConnection && seenPlane[PlaneModels] {
 		return fmt.Errorf("planes do not match scope %s", p.Scope.Kind)
+	}
+	switch p.Mode {
+	case "", ModeEnforce, ModeShadow:
+	default:
+		return fmt.Errorf("mode must be enforce or shadow")
 	}
 	switch p.Streaming {
 	case "", StreamingDeny, StreamingBuffer, StreamingPassthrough, StreamingIncremental:
@@ -368,6 +383,9 @@ type Resolved struct {
 	// HoldBack is the largest hold-back of the incremental policies; 0 unless
 	// Streaming is incremental.
 	HoldBack int
+	// Shadow holds the hooks of shadow policies, in the same order as Hooks.
+	// Their policies' settings are not merged into the fields above.
+	Shadow []ResolvedHook
 }
 
 // ResolvedHook is a hook with the policy it came from.
@@ -375,6 +393,8 @@ type ResolvedHook struct {
 	PolicyRevision uint64
 	PolicyID       string
 	Hook
+	// nonText is the owning policy's NonText; set only for shadow hooks.
+	nonText          string
 	compiledRedact   []compiledRule
 	redactCompileErr error
 	redactCompiled   bool
@@ -405,7 +425,7 @@ func scopeRank(kind string) int {
 // Resolve selects the policies that apply to target. Tenant policies run
 // first, then access point, then model surface or tool connection; within a
 // scope, policies run in id order. A narrower scope adds hooks; it cannot
-// remove or weaken a broader one.
+// remove or weaken a broader one. Shadow policies go to Resolved.Shadow only.
 func Resolve(policies []Policy, target Target) Resolved {
 	matched := []Policy{}
 	for _, p := range policies {
@@ -428,6 +448,14 @@ func Resolve(policies []Policy, target Target) Resolved {
 	strict := map[string]int{StreamingPassthrough: 0, StreamingIncremental: 1, StreamingBuffer: 2, StreamingDeny: 3}
 	hold := 0
 	for _, p := range matched {
+		if p.Mode == ModeShadow {
+			for _, h := range p.Hooks {
+				rh := resolveHook(p, h)
+				rh.nonText = p.NonText
+				out.Shadow = append(out.Shadow, rh)
+			}
+			continue
+		}
 		hold = max(hold, p.holdBack())
 		streaming := p.Streaming
 		if streaming == "" {
@@ -510,6 +538,16 @@ func (r Resolved) HasPhase(phase string) bool {
 func (r Resolved) HasHook(kind, phase string) bool {
 	for _, h := range r.Hooks {
 		if h.Type == kind && h.runsIn(phase) {
+			return true
+		}
+	}
+	return false
+}
+
+// ShadowHasPhase reports whether any shadow hook runs in phase.
+func (r Resolved) ShadowHasPhase(phase string) bool {
+	for _, h := range r.Shadow {
+		if h.runsIn(phase) {
 			return true
 		}
 	}

@@ -60,6 +60,17 @@ type ErrorResponseHooks interface {
 	WithholdErrorResponse(context.Context, HookExchange) bool
 }
 
+// ResponseObserver is optional for hooks that look at successful answers which
+// nobody inspects. It cannot change or refuse an answer: it returns nothing and
+// is given its own copy of the body. It runs on the goroutine of the request, so
+// the answer waits for it. An answer read as a whole is given with whole true.
+// A relayed one (a stream or a raw body) is announced with a nil body and whole
+// false, before the relay starts. WantsResponse is asked first.
+type ResponseObserver interface {
+	WantsResponse(ctx context.Context, x HookExchange) bool
+	ObserveResponse(ctx context.Context, x HookExchange, mediaType string, body []byte, whole bool)
+}
+
 // HookExchange describes the exchange to the hooks without content.
 type HookExchange struct {
 	Surface   Surface
@@ -76,6 +87,24 @@ type HookRefusal struct {
 }
 
 func (e *HookRefusal) Error() string { return e.Code + ": " + e.Message }
+
+// observe shows a successful answer that is not inspected to hooks that ask for
+// it. data is read only if whole.
+func (x *exchange) observe(data []byte, whole bool) {
+	observer, ok := x.g.options.Hooks.(ResponseObserver)
+	if !ok {
+		return
+	}
+	exchanged := HookExchange{Surface: x.g.Surface(), Operation: x.op, Metadata: x.metadata}
+	if !observer.WantsResponse(x.r.Context(), exchanged) {
+		return
+	}
+	var body []byte
+	if whole {
+		body = bytes.Clone(data)
+	}
+	observer.ObserveResponse(x.r.Context(), exchanged, x.mediaType(), body, whole)
+}
 
 // writeHookRefusal answers in AIPlex's JSON error shape ({"code","message"}),
 // which an access point re-renders in the caller's own protocol.
