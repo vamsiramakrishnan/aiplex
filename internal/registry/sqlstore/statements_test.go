@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -42,7 +41,7 @@ func modelCallQueries(ctx context.Context, s *Store, usageID string) error {
 	if _, err := store.(resources.KindFingerprinter).KindFingerprints(ctx, "acme"); err != nil {
 		return fmt.Errorf("fingerprints: %w", err)
 	}
-	return s.UsageLedger(time.Hour).Append(ctx, contractUsage(usageID, time.Now().UTC()))
+	return s.UsageLedger(usageTestRetention).Append(ctx, contractUsage(usageID, usageTestTime))
 }
 
 func TestSQLiteStatementsArePreparedOnceAndSeeWrites(t *testing.T) {

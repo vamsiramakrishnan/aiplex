@@ -1,9 +1,12 @@
 package usageledger
 
 import (
+	"runtime"
+
 	"context"
 	"errors"
 	"fmt"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +19,7 @@ type fakeBatchStore struct {
 	hold    chan struct{}
 	started chan struct{} // receives once per write call, if set
 	panics  bool
-	delay   time.Duration
+	yields  int  // scheduler yields per write, to let other writers queue
 	short   bool // AppendBatch returns too few results
 
 	mu      sync.Mutex
@@ -35,7 +38,9 @@ func (s *fakeBatchStore) wait(ctx context.Context) error {
 	if s.started != nil {
 		s.started <- struct{}{}
 	}
-	time.Sleep(s.delay)
+	for range s.yields {
+		runtime.Gosched()
+	}
 	if s.hold == nil {
 		return ctx.Err()
 	}
@@ -106,24 +111,20 @@ func (f *failures) handle(r Record, err error) {
 
 func submitID(rec *Recorder, id string) {
 	rec.Submit(context.Background(), func(context.Context) (Record, error) {
-		return record("t", id, time.Now().UTC()), nil
+		return record("t", id, groupTestTime), nil
 	})
 }
 
 func queued(t *testing.T, rec *Recorder, n int) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	wait.Until(t, 5*time.Second, fmt.Sprintf("%d records queued", n), func() bool {
 		rec.group.mu.Lock()
-		got := len(rec.group.queue)
-		rec.group.mu.Unlock()
-		if got == n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("queued %d, want %d", got, n)
-		}
-	}
+		defer rec.group.mu.Unlock()
+		return len(rec.group.queue) == n
+	})
 }
+
+var groupTestTime = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
 // blocked returns a recorder whose first write is held in the store, so that
 // later records queue behind it.
@@ -233,7 +234,7 @@ func TestRecorderGroupShutdownCountsWhatItGivesUp(t *testing.T) {
 // Many writers, some inline because the semaphore is full: every record is
 // stored exactly once, in fewer calls than records.
 func TestRecorderGroupConcurrentSubmits(t *testing.T) {
-	store, lost := &fakeBatchStore{delay: 200 * time.Microsecond}, &failures{}
+	store, lost := &fakeBatchStore{yields: 200}, &failures{}
 	rec := NewRecorder(store, WithErrorHandler(lost.handle), WithConcurrency(8))
 	var wg sync.WaitGroup
 	for g := range 32 {

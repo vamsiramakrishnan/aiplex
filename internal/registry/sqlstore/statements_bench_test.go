@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -53,8 +52,8 @@ func BenchmarkSQLiteModelCallStatements(b *testing.B) {
 	})
 	appended := 0 // across -count runs, which share the database
 	b.Run("UsageAppend", func(b *testing.B) {
-		ledger := s.UsageLedger(time.Hour)
-		at := time.Now().UTC()
+		ledger := s.UsageLedger(usageTestRetention)
+		at := usageTestTime
 		b.ReportAllocs()
 		for b.Loop() {
 			appended++

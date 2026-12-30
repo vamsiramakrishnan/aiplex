@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -20,9 +19,9 @@ func BenchmarkSQLiteRecorderConcurrentSubmit(b *testing.B) {
 	}
 	defer func() { _ = s.Close() }()
 	var failed, next atomic.Int64
-	recorder := usageledger.NewRecorder(s.UsageLedger(time.Hour),
+	recorder := usageledger.NewRecorder(s.UsageLedger(usageTestRetention),
 		usageledger.WithErrorHandler(func(usageledger.Record, error) { failed.Add(1) }))
-	at := time.Now().UTC()
+	at := usageTestTime
 	b.ReportAllocs()
 	b.SetParallelism(32)
 	b.ResetTimer()
@@ -44,7 +43,7 @@ func BenchmarkSQLiteRecorderConcurrentSubmit(b *testing.B) {
 // The Recorder groups writes on SQLite only.
 func TestUsageLedgerGroupWritesBySQLDialect(t *testing.T) {
 	for dialect, want := range map[Dialect]bool{DialectSQLite: true, DialectPostgres: false} {
-		ledger := (&Store{dialect: dialect}).UsageLedger(time.Hour)
+		ledger := (&Store{dialect: dialect}).UsageLedger(usageTestRetention)
 		if got := ledger.(usageledger.GroupWriteAdvisor).GroupWrites(); got != want {
 			t.Errorf("%s: GroupWrites() = %v, want %v", dialect, got, want)
 		}

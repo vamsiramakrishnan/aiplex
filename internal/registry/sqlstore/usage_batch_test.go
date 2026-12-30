@@ -31,6 +31,12 @@ func usageBatchStores(t *testing.T, run func(t *testing.T, open func(*testing.T)
 	})
 }
 
+// usageTestTime is a fixed start time for usage records in these tests, and
+// usageTestRetention keeps them readable whatever the wall clock says.
+var usageTestTime = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+const usageTestRetention = 100 * 365 * 24 * time.Hour
+
 func batchUsage(at time.Time) []usageledger.Record {
 	tagged := contractUsage("tagged", at)
 	tagged.Tags = map[string]string{"workflow": "needle", "team": "core"}
@@ -104,9 +110,9 @@ func appendBatch(t *testing.T, ledger usageledger.Store, records []usageledger.R
 
 func TestUsageAppendBatchWritesTheSameRowsAsAppend(t *testing.T) {
 	usageBatchStores(t, func(t *testing.T, open func(*testing.T) *Store) {
-		records := batchUsage(time.Now().UTC().Add(-time.Minute))
+		records := batchUsage(usageTestTime.Add(-time.Minute))
 		single, batched := open(t), open(t)
-		one, many := single.UsageLedger(time.Hour), batched.UsageLedger(time.Hour)
+		one, many := single.UsageLedger(usageTestRetention), batched.UsageLedger(usageTestRetention)
 		for _, r := range records {
 			if err := one.Append(t.Context(), r); err != nil {
 				t.Fatal(err)
@@ -133,8 +139,8 @@ func TestUsageAppendBatchWritesTheSameRowsAsAppend(t *testing.T) {
 
 func TestUsageAppendBatchReportsEachRecordsFailure(t *testing.T) {
 	usageBatchStores(t, func(t *testing.T, open func(*testing.T) *Store) {
-		at := time.Now().UTC().Add(-time.Minute)
-		ledger := open(t).UsageLedger(time.Hour)
+		at := usageTestTime.Add(-time.Minute)
+		ledger := open(t).UsageLedger(usageTestRetention)
 		if err := ledger.Append(t.Context(), contractUsage("stored", at)); err != nil {
 			t.Fatal(err)
 		}
@@ -179,8 +185,8 @@ func TestSQLiteUsageAppendBatchLeavesNothingOfARefusedRecord(t *testing.T) {
 	s := contractStore(t)
 	execAll(t, s, `CREATE TRIGGER refuse_record AFTER INSERT ON usage_ledger_records
 		WHEN NEW.id = 'refused' BEGIN SELECT RAISE(FAIL, 'refused by test'); END`)
-	at := time.Now().UTC().Add(-time.Minute)
-	ledger := s.UsageLedger(time.Hour)
+	at := usageTestTime.Add(-time.Minute)
+	ledger := s.UsageLedger(usageTestRetention)
 	errs := appendBatch(t, ledger, []usageledger.Record{
 		contractUsage("before", at), contractUsage("refused", at), contractUsage("then", at),
 	})
@@ -198,8 +204,8 @@ func TestSQLiteUsageAppendBatchStopsWhenTheTransactionEnds(t *testing.T) {
 	s := contractStore(t)
 	execAll(t, s, `CREATE TRIGGER end_transaction AFTER INSERT ON usage_ledger_records
 		WHEN NEW.id = 'ends' BEGIN SELECT RAISE(ROLLBACK, 'ended by test'); END`)
-	at := time.Now().UTC().Add(-time.Minute)
-	ledger := s.UsageLedger(time.Hour)
+	at := usageTestTime.Add(-time.Minute)
+	ledger := s.UsageLedger(usageTestRetention)
 	errs := appendBatch(t, ledger, []usageledger.Record{
 		contractUsage("before", at), contractUsage("ends", at), contractUsage("then", at),
 	})
@@ -222,8 +228,8 @@ func TestSQLiteUsageAppendBatchCommitFailureFailsEveryRecord(t *testing.T) {
 		`CREATE TRIGGER fail_commit AFTER INSERT ON usage_ledger_records
 			WHEN NEW.id = 'poison' BEGIN INSERT INTO commit_child VALUES (1); END`,
 	)
-	at := time.Now().UTC().Add(-time.Minute)
-	ledger := s.UsageLedger(time.Hour)
+	at := usageTestTime.Add(-time.Minute)
+	ledger := s.UsageLedger(usageTestRetention)
 	errs := appendBatch(t, ledger, []usageledger.Record{contractUsage("first", at), contractUsage("poison", at)})
 	if errs[0] == nil || errs[1] == nil {
 		t.Fatalf("a failed commit must fail every record: %v", errs)
@@ -237,10 +243,10 @@ func TestSQLiteUsageAppendBatchCommitFailureFailsEveryRecord(t *testing.T) {
 }
 
 func TestSQLiteUsageAppendBatchCancelledContext(t *testing.T) {
-	ledger := contractStore(t).UsageLedger(time.Hour)
+	ledger := contractStore(t).UsageLedger(usageTestRetention)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	errs := ledger.(usageledger.BatchAppender).AppendBatch(ctx, []usageledger.Record{contractUsage("never", time.Now().UTC())})
+	errs := ledger.(usageledger.BatchAppender).AppendBatch(ctx, []usageledger.Record{contractUsage("never", usageTestTime)})
 	if len(errs) != 1 || !errors.Is(errs[0], context.Canceled) {
 		t.Fatalf("got %v", errs)
 	}
@@ -261,9 +267,9 @@ func BenchmarkSQLiteUsageAppend32(b *testing.B) {
 				b.Fatal(err)
 			}
 			defer func() { _ = s.Close() }()
-			ledger := s.UsageLedger(time.Hour)
+			ledger := s.UsageLedger(usageTestRetention)
 			records := make([]usageledger.Record, 32)
-			at := time.Now().UTC()
+			at := usageTestTime
 			b.ReportAllocs()
 			next := 0
 			for b.Loop() {
