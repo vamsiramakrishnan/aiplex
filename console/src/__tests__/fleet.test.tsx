@@ -566,7 +566,7 @@ describe('Fleet rollouts, merge conditions', () => {
     expect(screen.getByText(/request phase, policy revision 7/)).toBeInTheDocument()
   })
 
-  it.each(['HOOK_RESULT_MISSING', 'UNRELATED_DENY', 'POLICY_REVISION_UNKNOWN', 'POLICY_REVISION_MISMATCH', 'HOOK_NOT_DECIDED', 'MULTIPLE_ATTEMPTS', 'EXCHANGE_AMBIGUOUS'])('explains the unverified reason %s', async (code) => {
+  it.each(['HOOK_RESULT_MISSING', 'UNRELATED_DENY', 'POLICY_REVISION_UNKNOWN', 'POLICY_REVISION_MISMATCH', 'HOOK_NOT_DECIDED', 'MULTIPLE_ATTEMPTS', 'PARTIAL_DELIVERY', 'EXCHANGE_AMBIGUOUS'])('explains the unverified reason %s', async (code) => {
     expect(REASON_TEXT[code]).toBeTruthy()
     vi.mocked(api.rolloutStatus).mockResolvedValue(report({ devices: [device({ evidence: [ev({ kind: 'content_policy', state: 'failed', outcome: 'unverified', reason: code, verification: 'aiplex' })] })] }))
     await openRollout()
@@ -576,7 +576,7 @@ describe('Fleet rollouts, merge conditions', () => {
   })
 
   it('has a plain explanation for every reason code the server can send', () => {
-    for (const code of ['OS_MISMATCH', 'BUNDLE_INVALID', 'UNTRUSTED_PATH', 'CHECK_FAILED', 'PROBE_FAILED', 'CONTEXT_SHADOWED', 'CONTEXT_NOT_ACTIVE', 'EXCHANGE_NOT_FOUND', 'EXCHANGE_NOT_MANAGED', 'WRONG_PLANE', 'WRONG_ACCESS_POINT', 'EXCHANGE_NOT_COMPLETED', 'POLICY_NOT_ENFORCED', 'DIRECT_EGRESS_REACHABLE', 'DIGEST_PENDING', 'UNEXPECTED_DIGEST', 'STALE', 'BEFORE_CONVERGENCE', 'NO_ROLLOUT', 'DEVELOPER_CHANGED', 'NOT_TARGETED', 'NO_DEVICE_RECEIPT', 'OFFLINE', 'RULE_NOT_REHEARSED'])
+    for (const code of ['OS_MISMATCH', 'BUNDLE_INVALID', 'UNTRUSTED_PATH', 'CHECK_FAILED', 'PROBE_FAILED', 'CONTEXT_SHADOWED', 'CONTEXT_NOT_ACTIVE', 'EXCHANGE_NOT_FOUND', 'EXCHANGE_NOT_MANAGED', 'WRONG_PLANE', 'WRONG_ACCESS_POINT', 'EXCHANGE_NOT_COMPLETED', 'POLICY_NOT_ENFORCED', 'DIRECT_EGRESS_REACHABLE', 'DIGEST_PENDING', 'UNEXPECTED_DIGEST', 'STALE', 'BEFORE_CONVERGENCE', 'NO_ROLLOUT', 'DEVELOPER_CHANGED', 'NOT_TARGETED', 'NO_DEVICE_RECEIPT', 'OFFLINE', 'RULE_NOT_REHEARSED', 'PARTIAL_DELIVERY'])
       expect(REASON_TEXT[code], code).toBeTruthy()
   })
 })
