@@ -26,7 +26,7 @@ import (
 // routeFixture serves an access point "r" whose models route between two
 // independent mock providers (a and b) on openai-compatible surfaces.
 type routeFixture struct {
-	t        *testing.T
+	t        testing.TB
 	h        *ConnectedHandler
 	store    resources.Store
 	ledger   usageledger.Store
@@ -40,12 +40,12 @@ type routeFixture struct {
 
 var routeModels = []string{"m", "m-b", "m-fault-s503", "m-fault-s503-n1", "m-fault-s503-n6", "m-fault-s500", "m-fault-s429-ra9", "m-fault-s429-n1-ra1", "m-fault-dropafter", "m-fault-dropbefore"}
 
-func newRouteFixture(t *testing.T) *routeFixture {
+func newRouteFixture(t testing.TB) *routeFixture {
 	t.Helper()
 	return newRouteFixtureWithPrimary(t, nil)
 }
 
-func newRouteFixtureWithPrimary(t *testing.T, wrap func(http.Handler) http.Handler) *routeFixture {
+func newRouteFixtureWithPrimary(t testing.TB, wrap func(http.Handler) http.Handler) *routeFixture {
 	t.Helper()
 	f := &routeFixture{t: t, a: &devstack.MockModels{}, b: &devstack.MockModels{Name: "b"}}
 	var primary http.Handler = f.a
