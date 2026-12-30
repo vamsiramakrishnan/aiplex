@@ -15,6 +15,36 @@ A patch may correct behaviour that allowed an unauthorised request, accepted inv
 
 The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
 
+## Upgrade from 2.3.3
+
+Replicas of 2.3.3 and of this release can use one database at the same time, so a rolling
+upgrade needs no downtime, and you can go back. Schema version 9 adds one table,
+`aiplex_breaker_states`, which 2.3.3 leaves alone ([persistence contracts](persistence-contracts.md)).
+From 2.3.0, 2.3.1 or 2.3.2, also read [Upgrade from 2.3.0](#upgrade-from-230).
+
+**Before the upgrade**
+
+1. A tool connection whose `schema_pin` is in `enforce` mode now
+   [quarantines a tool whose schema drifted](tool-connection-auth.md#schema-drift-quarantine): its
+   calls get `TOOL_SCHEMA_QUARANTINED` until an administrator accepts the new schema. Before, the
+   listing failed with `502 TOOL_SCHEMA_DRIFT` but calls of the tool still ran. Decide who
+   accepts quarantined tools (`aiplex mcp accept-schema`, admin role) before you upgrade.
+
+**While both versions run**
+
+- Do not save a hook policy with `streaming: incremental` or `hold_back_bytes`. 2.3.3 refuses
+  a hook policy with a value or field it does not know, and then every call of that tenant that
+  the policy covers.
+- `AIPLEX_BREAKER_BACKEND=store` [shares circuit breakers](reliability-and-routing.md#shared-circuit-breakers)
+  only among replicas of this release. 2.3.3 keeps its breakers to itself.
+- Replicas of 2.3.3 do not read schema quarantines. They run calls of a quarantined tool.
+- Replicas of 2.3.3 refuse `message/send` and `message/stream` on the A2A gateway, and do not
+  answer MCP sampling requests during a tool call.
+
+**Rollback.** 2.3.3 works with the records of this release, with one exception: take
+`streaming: incremental` and `hold_back_bytes` out of every hook policy first. Quarantine records,
+A2A context owners and client verifications stay stored and are not used by 2.3.3.
+
 ## Upgrade from 2.3.0
 
 Replicas of 2.3.0 and of this release can use one database at the same time, so a rolling
