@@ -33,7 +33,7 @@ var fingerprintedKinds = []string{
 }
 
 func (a *resourceAdapter) KindFingerprints(ctx context.Context, tenant string) (map[string]string, error) {
-	rows, err := a.s.db.QueryContext(ctx,
+	rows, err := preparedDB{a.s}.QueryContext(ctx,
 		a.s.rebind(`SELECT kind, fingerprint FROM module_resource_fingerprints WHERE tenant_id = ?`), tenant)
 	if err != nil {
 		return nil, err
@@ -74,7 +74,7 @@ func (a *resourceAdapter) Get(ctx context.Context, tenant, kind, id string) (res
 			record, err = resourceRecord(row.TenantID, row.Kind, row.ID, row.Revision, row.SpecJson)
 		}
 	} else {
-		row, e := sqlitequeries.New(a.s.db).GetResource(ctx, sqlitequeries.GetResourceParams{TenantID: tenant, Kind: kind, ID: id})
+		row, e := sqlitequeries.New(preparedDB{a.s}).GetResource(ctx, sqlitequeries.GetResourceParams{TenantID: tenant, Kind: kind, ID: id})
 		if err = e; err == nil && row.Deleted != 0 {
 			return resources.Record{}, resources.ErrNotFound
 		}
@@ -169,7 +169,7 @@ func (a *resourceAdapter) ListPage(ctx context.Context, tenant, kind string, q r
 			}
 		}
 	} else {
-		rows, err := sqlitequeries.New(a.s.db).ListResourcePage(ctx, sqlitequeries.ListResourcePageParams{TenantID: tenant, Kind: kind, AfterID: after, PageLimit: int64(limit + 1)})
+		rows, err := sqlitequeries.New(preparedDB{a.s}).ListResourcePage(ctx, sqlitequeries.ListResourcePageParams{TenantID: tenant, Kind: kind, AfterID: after, PageLimit: int64(limit + 1)})
 		if err != nil {
 			return resources.Page{}, err
 		}

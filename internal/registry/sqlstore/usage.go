@@ -17,6 +17,14 @@ type usageAdapter struct {
 	retention time.Duration
 }
 
+const insertUsageRecord = `INSERT INTO usage_ledger_records (
+	tenant_id, id, started_at_ns, expires_at_ns,
+	plane, provider, model_id, tool_name, access_point_id, caller_kind,
+	principal_id, actor_id, client_id, request_id, client_request_id, trace_id,
+	status, source, error_class, cost_basis, harness,
+	billing_tier, workflow_loop, actor_origin, record_json
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
 var (
 	_ usageledger.Store          = (*usageAdapter)(nil)
 	_ usageledger.CostBackfiller = (*usageAdapter)(nil)
@@ -34,22 +42,22 @@ func (a *usageAdapter) Append(ctx context.Context, r usageledger.Record) error {
 		return err
 	}
 	expiresAt := r.StartedAt.UTC().Add(a.retention).UnixNano()
+	query := a.s.rebind(insertUsageRecord)
+	stmt := a.s.statement(ctx, query) // before the transaction takes the connection
 	return a.s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(
-			ctx,
-			a.s.rebind(`INSERT INTO usage_ledger_records (
-				tenant_id, id, started_at_ns, expires_at_ns,
-				plane, provider, model_id, tool_name, access_point_id, caller_kind,
-				principal_id, actor_id, client_id, request_id, client_request_id, trace_id,
-				status, source, error_class, cost_basis, harness,
-				billing_tier, workflow_loop, actor_origin, record_json
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		args := []any{
 			r.TenantID, r.ID, r.StartedAt.UTC().UnixNano(), expiresAt,
 			r.Plane, r.Provider, r.ModelID, r.ToolName, r.AccessPointID, r.CallerKind,
 			r.PrincipalID, r.ActorID, r.ClientID, r.RequestID, r.ClientRequestID, r.TraceID,
 			r.Status, r.Source, r.ErrorClass, r.Cost.Basis, r.Harness,
 			r.BillingTier, r.WorkflowLoop, r.ActorOrigin, string(raw),
-		)
+		}
+		var err error
+		if stmt != nil {
+			_, err = tx.StmtContext(ctx, stmt).ExecContext(ctx, args...)
+		} else {
+			_, err = tx.ExecContext(ctx, query, args...)
+		}
 		if isUniqueViolation(err) {
 			return usageledger.ErrConflict
 		}
