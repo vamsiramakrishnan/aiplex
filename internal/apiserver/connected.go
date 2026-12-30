@@ -256,6 +256,7 @@ func extendWorkloadConnectedModules(available map[string]*httpModule, h *api.Con
 		m.mount = func(r chi.Router) {
 			catalog(r)
 			r.Get("/inspection/preview", h.PreviewInspection)
+			r.Get("/inspection/routes", h.InspectionRoutes)
 		}
 	}
 	// Contributions remain attached to their owning Plex; invocation does not

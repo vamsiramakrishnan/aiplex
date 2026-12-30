@@ -293,6 +293,7 @@ var intendedRoutePolicy = map[string]string{
 	// Usage ledger.
 	"GET /api/v1/inspection/coverage":                  "auth/t",
 	"GET /api/v1/inspection/preview":                   "op/t",
+	"GET /api/v1/inspection/routes":                    "op/t",
 	"GET /api/v1/usage/requests/{id}/explanation":      "auth/t",
 	"GET /api/v1/usage/records":                        "auth/t",
 	"GET /api/v1/usage/records/{id}":                   "auth/t",
