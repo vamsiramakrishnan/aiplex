@@ -24,7 +24,8 @@ const (
 	RouteFlagAllowsUninspectable = "allows_uninspectable"
 )
 
-// MaxRouteHooks bounds the hooks listed for one route.
+// MaxRouteHooks bounds the hooks, and separately the shadow hooks, listed for
+// one route.
 const MaxRouteHooks = 32
 
 // RoutesNotCovered names the traffic the coverage map does not list, so an
@@ -39,6 +40,8 @@ type RouteCoverage struct {
 	Status       string   `json:"status"`
 	Flags        []string `json:"flags"`
 	OmittedHooks int      `json:"omitted_hooks,omitempty"`
+	// OmittedShadowHooks counts the shadow hooks left out of ShadowHooks.
+	OmittedShadowHooks int `json:"omitted_shadow_hooks,omitempty"`
 }
 
 // RoutesPage is one page of the coverage map, sorted by route key.

@@ -251,3 +251,28 @@ func TestInspectionRoutesBoundsListedHooks(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectionRoutesBoundsListedShadowHooks(t *testing.T) {
+	f := newAPFixture(t)
+	// 40 shadow request hooks: 32 are listed, and they never count as coverage.
+	for id, n := range map[string]int{"s1": 16, "s2": 16, "s3": 8} {
+		policy := hooks.Policy{ID: id, Mode: hooks.ModeShadow, Scope: hooks.Scope{Kind: hooks.ScopeTenant}}
+		for i := range n {
+			policy.Hooks = append(policy.Hooks, hooks.Hook{ID: fmt.Sprintf("h%d", i), Type: hooks.TypeSizeLimit,
+				Phases: []string{hooks.PhaseRequest}, SizeLimit: &hooks.SizeLimitConfig{MaxChars: 10}})
+		}
+		f.put(HookPolicyKind, id, policy)
+	}
+	routes := routesPageOf(t, f, "").Routes
+	if len(routes) == 0 {
+		t.Fatal("no routes")
+	}
+	for _, route := range routes {
+		if len(route.ShadowHooks) != hooks.MaxRouteHooks || route.OmittedShadowHooks != 8 || len(route.Hooks) != 0 || route.OmittedHooks != 0 {
+			t.Errorf("%s: %d shadow hooks, %d omitted, %d hooks", route.Key, len(route.ShadowHooks), route.OmittedShadowHooks, len(route.Hooks))
+		}
+		if route.Status == hooks.RouteStatusRequestOnly || route.Status == hooks.RouteStatusRequestAndResponse {
+			t.Errorf("%s: shadow hooks counted as coverage: %s", route.Key, route.Status)
+		}
+	}
+}

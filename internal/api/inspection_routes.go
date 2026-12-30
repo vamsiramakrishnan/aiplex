@@ -120,6 +120,10 @@ func routeCoverage(route routeTarget, policies []hooks.Policy) hooks.RouteCovera
 		out.OmittedHooks = len(out.Hooks) - hooks.MaxRouteHooks
 		out.Hooks = out.Hooks[:hooks.MaxRouteHooks]
 	}
+	if len(out.ShadowHooks) > hooks.MaxRouteHooks {
+		out.OmittedShadowHooks = len(out.ShadowHooks) - hooks.MaxRouteHooks
+		out.ShadowHooks = out.ShadowHooks[:hooks.MaxRouteHooks]
+	}
 	return out
 }
 

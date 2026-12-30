@@ -124,7 +124,7 @@ The `streaming` field shows the route's effective streaming value as it is. A ro
 - Routes are sorted by key. Each page returns the routes whose keys come after the cursor.
 - `total_routes` is the number of routes in the tenant at the time of that request.
 - `next_cursor` is present only when more routes remain.
-- Each route lists at most 32 hooks. When a route has more, `omitted_hooks` gives the number left out. The status and flags still use all of its hooks.
+- Each route lists at most 32 hooks. When a route has more, `omitted_hooks` gives the number left out. The status and flags still use all of its hooks. Shadow hooks are listed apart, in `shadow_hooks`, also at most 32, with `omitted_shadow_hooks`.
 - The map is computed on each request and keeps no state. If configuration changes between two page requests, later pages can show different routes or statuses. A walk over all pages is not a snapshot.
 - If any store read or policy load fails, the endpoint returns 503 with no route data. It never returns a partial list.
 - The CLI with `--routes` follows `next_cursor` with a page limit of 500. It stops with an error after 200 pages or when a cursor repeats, and prints no partial result as complete.
