@@ -106,9 +106,13 @@ func anyDeny(results []usageledger.HookResult) bool {
 }
 
 func classifyGeneric(results []usageledger.HookResult, r usageledger.Record) ExchangeVerdict {
-	var ambiguousResponse bool
+	var ambiguousResponse, partial bool
 	for _, res := range results {
 		if res.Decision == usageledger.HookDeny && res.Type != "policy" {
+			if partialDelivery(res) {
+				partial = true
+				continue
+			}
 			// Routed results span all attempts and carry no attempt ID. The
 			// response denial could belong to a backend that did not answer.
 			if res.Phase == "response" && len(r.Attempts) > 1 {
@@ -121,6 +125,8 @@ func classifyGeneric(results []usageledger.HookResult, r usageledger.Record) Exc
 		}
 	}
 	switch {
+	case partial:
+		return unverified(ReasonPartialDelivery, r)
 	case ambiguousResponse:
 		return unverified(ReasonMultipleAttempts, r)
 	case anyDeny(results):
@@ -157,6 +163,9 @@ func classifyNamed(rule *ContentPolicyRule, results []usageledger.HookResult, r 
 	for _, res := range named {
 		if res.Decision != usageledger.HookDeny || !hasRule(res, rule.Rule) {
 			continue
+		}
+		if partialDelivery(res) {
+			return unverified(ReasonPartialDelivery, r)
 		}
 		if reason := revision(res); reason != "" {
 			return unverified(reason, r)
@@ -196,6 +205,12 @@ func classifyNamed(rule *ContentPolicyRule, results []usageledger.HookResult, r 
 		}
 	}
 	return unverified(ReasonExchangeNotCompleted, r)
+}
+
+// partialDelivery reports a refusal made after part of the response was
+// delivered, which does not show that the hook kept the content from the caller.
+func partialDelivery(res usageledger.HookResult) bool {
+	return hasRule(res, usageledger.HookRulePartialDelivery)
 }
 
 func hasRule(res usageledger.HookResult, id string) bool {

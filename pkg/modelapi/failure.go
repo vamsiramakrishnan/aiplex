@@ -303,6 +303,12 @@ func (x *exchange) endBroken(broken *fault) {
 	if len(event) > 0 && !x.gone() {
 		_, _ = x.Write(event)
 	}
+	x.abort()
+}
+
+// abort breaks the connection of an answer that has begun, so that its end is not
+// taken for a complete one.
+func (x *exchange) abort() {
 	if x.g.options.AbortResponse != nil {
 		x.g.options.AbortResponse()
 		return

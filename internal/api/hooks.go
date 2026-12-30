@@ -216,6 +216,9 @@ type modelHooks struct {
 	// request hooks then run once per exchange, with the policies of every
 	// backend's surface (access_point_routing.go).
 	route *routeExchange
+	// incremental is set when the response stream of the current attempt
+	// can be inspected while it is forwarded.
+	incremental bool
 }
 
 func (h *ConnectedHandler) installModelHooks(r *http.Request, tenant, surfaceID string, opts *modelapi.Options, usage *usageCapture) {
@@ -313,6 +316,7 @@ func (m *modelHooks) Request(ctx context.Context, x modelapi.HookExchange, body 
 }
 
 func (m *modelHooks) planResponseInspection(ctx context.Context) (bool, error) {
+	m.incremental = false // decided again for every routed attempt
 	if !m.resolved.HasPhase(hooks.PhaseResponse) {
 		return false, nil
 	}
@@ -320,6 +324,14 @@ func (m *modelHooks) planResponseInspection(ctx context.Context) (bool, error) {
 	case m.streaming && m.resolved.Streaming == hooks.StreamingPassthrough:
 		m.skipResponse(ctx, "streaming_passthrough")
 		return false, nil
+	case m.streaming && m.resolved.Streaming == hooks.StreamingIncremental:
+		// The hooks of every matched policy must allow it, not only the
+		// hooks of the policies that asked for it.
+		if !hooks.IncrementalCapable(m.resolved, m.format) {
+			return false, m.refuse(ctx, hooks.PhaseResponse, "streaming_unsupported", hooks.MessageStreaming)
+		}
+		m.incremental = true
+		return true, nil
 	case m.streaming && m.resolved.Streaming == hooks.StreamingBuffer && hooks.StreamBufferable(m.format):
 		return true, nil
 	case m.streaming && m.resolved.Streaming == hooks.StreamingBuffer:
@@ -390,6 +402,57 @@ func (m *modelHooks) Response(ctx context.Context, x modelapi.HookExchange, medi
 		return out.Body, nil
 	}
 	return body, nil
+}
+
+// StreamInspector inspects an SSE answer while it is forwarded. It is nil
+// unless the request was planned for that; modelapi then reads the whole
+// answer and calls Response.
+func (m *modelHooks) StreamInspector(_ context.Context, _ modelapi.HookExchange, mediaType string) modelapi.StreamInspector {
+	if !m.incremental || mediaType != "text/event-stream" {
+		return nil
+	}
+	return &modelStreamInspector{m: m, inner: hooks.NewIncremental(m.h.hookRuntime(m.tenant), m.resolved, m.meta, m.format)}
+}
+
+// modelStreamInspector records the outcome of an incremental inspection in the
+// ledger, once per stream.
+type modelStreamInspector struct {
+	m     *modelHooks
+	inner *hooks.Incremental
+	done  bool
+}
+
+func (s *modelStreamInspector) record(ctx context.Context, out hooks.Outcome) {
+	if !s.done {
+		s.done = true
+		s.m.record(ctx, out)
+	}
+}
+
+func (s *modelStreamInspector) Push(ctx context.Context, chunk []byte) ([]byte, error) {
+	release, refused := s.inner.Push(ctx, chunk)
+	if refused != nil {
+		s.record(ctx, *refused)
+		return nil, refusal(*refused)
+	}
+	return release, nil
+}
+
+func (s *modelStreamInspector) Close(ctx context.Context) ([]byte, error) {
+	release, out := s.inner.Close(ctx)
+	s.record(ctx, out)
+	if out.Refused() {
+		return nil, refusal(out)
+	}
+	return release, nil
+}
+
+// Abort records that a stream which broke off was not inspected to its end.
+func (s *modelStreamInspector) Abort(ctx context.Context) {
+	if !s.done {
+		s.done = true
+		s.m.skipResponse(ctx, "stream_incomplete")
+	}
 }
 
 // WithholdErrorResponse opts strict Model Armor response policies into safe

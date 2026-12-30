@@ -38,6 +38,17 @@ const (
 	StreamingDeny        = "deny"
 	StreamingBuffer      = "buffer"
 	StreamingPassthrough = "passthrough_uninspected"
+	// StreamingIncremental inspects a stream as it is forwarded, holding back
+	// the last Resolved.HoldBack bytes of text. It is deny-only.
+	StreamingIncremental = "incremental"
+)
+
+// Bounds of hold_back_bytes, the stream text held back under
+// StreamingIncremental.
+const (
+	DefaultHoldBack = 1024
+	MinHoldBack     = 256
+	MaxHoldBack     = 8192
 )
 
 // Hook types.
@@ -69,8 +80,12 @@ type Policy struct {
 	Scope       Scope    `json:"scope"`
 	Planes      []string `json:"planes,omitempty"`
 	// Streaming applies to a streamed model response when a response-phase
-	// hook applies: deny (default), buffer or passthrough_uninspected.
+	// hook applies: deny (default), buffer, incremental or
+	// passthrough_uninspected.
 	Streaming string `json:"streaming,omitempty"`
+	// HoldBackBytes is allowed only with streaming incremental (default
+	// DefaultHoldBack, from MinHoldBack to MaxHoldBack).
+	HoldBackBytes int `json:"hold_back_bytes,omitempty"`
 	// NonText decides requests and responses with parts AIPlex cannot
 	// inspect (images, audio, files): allow (default, counted in the
 	// ledger as uninspected_parts) or deny.
@@ -156,9 +171,9 @@ func (p Policy) Validate() error {
 		return fmt.Errorf("planes do not match scope %s", p.Scope.Kind)
 	}
 	switch p.Streaming {
-	case "", StreamingDeny, StreamingBuffer, StreamingPassthrough:
+	case "", StreamingDeny, StreamingBuffer, StreamingPassthrough, StreamingIncremental:
 	default:
-		return fmt.Errorf("streaming must be deny, buffer or passthrough_uninspected")
+		return fmt.Errorf("streaming must be deny, buffer, incremental or passthrough_uninspected")
 	}
 	switch p.NonText {
 	case "", "allow", "deny":
@@ -186,7 +201,61 @@ func (p Policy) Validate() error {
 		}
 		seen[h.ID] = true
 	}
+	return p.validateIncremental()
+}
+
+// validateIncremental checks hold_back_bytes and, under streaming
+// incremental, that every response hook can run on a partial stream.
+func (p Policy) validateIncremental() error {
+	if p.Streaming != StreamingIncremental {
+		if p.HoldBackBytes != 0 {
+			return fmt.Errorf("hold_back_bytes requires streaming: incremental")
+		}
+		return nil
+	}
+	if p.HoldBackBytes != 0 && (p.HoldBackBytes < MinHoldBack || p.HoldBackBytes > MaxHoldBack) {
+		return fmt.Errorf("hold_back_bytes must be between %d and %d", MinHoldBack, MaxHoldBack)
+	}
+	for i, h := range p.Hooks {
+		if h.runsIn(PhaseResponse) && !incrementalHook(h) {
+			return fmt.Errorf("hooks[%d]: streaming incremental allows only size_limit or deny-only redact response hooks, without on_uninspectable: allow", i)
+		}
+	}
 	return nil
+}
+
+// incrementalHook reports whether a response hook can run on a partial
+// stream: it can only deny, and it never lets uninspectable content through.
+func incrementalHook(h Hook) bool {
+	if h.OnUninspectable == "allow" {
+		return false
+	}
+	switch h.Type {
+	case TypeSizeLimit:
+		return true
+	case TypeRedact:
+		if h.Redact == nil {
+			return false
+		}
+		for _, r := range h.Redact.Rules {
+			if r.Action != ActionDeny {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// holdBack is the policy's own hold-back, or 0 without streaming incremental.
+func (p Policy) holdBack() int {
+	if p.Streaming != StreamingIncremental {
+		return 0
+	}
+	if p.HoldBackBytes == 0 {
+		return DefaultHoldBack
+	}
+	return p.HoldBackBytes
 }
 
 func (h Hook) validate() error {
@@ -296,6 +365,9 @@ type Resolved struct {
 	// matching policy, so a narrower scope cannot loosen a broader one.
 	Streaming string
 	NonText   string
+	// HoldBack is the largest hold-back of the incremental policies; 0 unless
+	// Streaming is incremental.
+	HoldBack int
 }
 
 // ResolvedHook is a hook with the policy it came from.
@@ -353,8 +425,10 @@ func Resolve(policies []Policy, target Target) Resolved {
 	if len(matched) == 0 {
 		return out
 	}
-	strict := map[string]int{StreamingPassthrough: 0, StreamingBuffer: 1, StreamingDeny: 2}
+	strict := map[string]int{StreamingPassthrough: 0, StreamingIncremental: 1, StreamingBuffer: 2, StreamingDeny: 3}
+	hold := 0
 	for _, p := range matched {
+		hold = max(hold, p.holdBack())
 		streaming := p.Streaming
 		if streaming == "" {
 			streaming = StreamingDeny
@@ -369,13 +443,16 @@ func Resolve(policies []Policy, target Target) Resolved {
 			out.Hooks = append(out.Hooks, resolveHook(p, h))
 		}
 	}
+	if out.Streaming == StreamingIncremental {
+		out.HoldBack = hold
+	}
 	return out
 }
 
 // Resolved returns the policy's own hooks and settings, ignoring its scope
 // and planes (a dry run).
 func (p Policy) Resolved() Resolved {
-	out := Resolved{Streaming: p.Streaming, NonText: p.NonText}
+	out := Resolved{Streaming: p.Streaming, NonText: p.NonText, HoldBack: p.holdBack()}
 	if out.Streaming == "" {
 		out.Streaming = StreamingDeny
 	}

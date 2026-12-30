@@ -455,6 +455,7 @@ const (
 	ReasonRuleNotRehearsed       = "RULE_NOT_REHEARSED"       // the stored rehearsal was judged against another content-policy rule than the rollout names
 	ReasonHookNotDecided         = "HOOK_NOT_DECIDED"         // the named hook errored or was skipped
 	ReasonMultipleAttempts       = "MULTIPLE_ATTEMPTS"        // a response-phase claim on an exchange with more than one attempt
+	ReasonPartialDelivery        = "PARTIAL_DELIVERY"         // the response was refused after part of it reached the caller
 	ReasonExchangeAmbiguous      = "EXCHANGE_AMBIGUOUS"       // more than one managed record for the request ID
 	ReasonDirectEgressOpen       = "DIRECT_EGRESS_REACHABLE"
 

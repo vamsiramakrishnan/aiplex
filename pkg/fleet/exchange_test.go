@@ -202,3 +202,25 @@ func TestGenericRehearsalAttributesResponseDenial(t *testing.T) {
 		})
 	}
 }
+
+func TestPartialDeliveryDenyIsNotEnforced(t *testing.T) {
+	named := &ContentPolicyRule{Hook: "dlp/armor", PolicyRevision: 7, Phase: "response", Rule: "sdp_match"}
+	for name, rule := range map[string]*ContentPolicyRule{"generic": nil, "named": named} {
+		for _, partial := range []bool{true, false} {
+			rules := []string{"sdp_match"}
+			if partial {
+				rules = append(rules, usageledger.HookRulePartialDelivery)
+			}
+			record := hookRec("a", usageledger.StatusDenied, hres("dlp/armor", "redact", "response", usageledger.HookDeny, 7, rules...))
+			record.Attempts = []usageledger.Attempt{{Outcome: "refused"}}
+			got := ClassifyExchange(EvidenceContentPolicy, "t", "eng", "p", "req", rule, []usageledger.Record{record})
+			if !partial {
+				if got.Outcome != OutcomeEnforced {
+					t.Errorf("%s without the rule: %+v", name, got)
+				}
+			} else if got.Outcome != OutcomeUnverified || got.Reason != ReasonPartialDelivery || got.Claim != "" || got.Hook != "" {
+				t.Errorf("%s partial delivery: %+v", name, got)
+			}
+		}
+	}
+}

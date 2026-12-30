@@ -31,6 +31,27 @@ type ContentHooks interface {
 	Response(ctx context.Context, x HookExchange, mediaType string, body []byte) ([]byte, error)
 }
 
+// StreamHooks is optional for hooks that can inspect an event stream while it
+// is delivered. StreamInspector is asked once for a successful
+// text/event-stream answer that must be inspected. A nil inspector keeps the
+// buffered path: Response is called with the whole stream.
+type StreamHooks interface {
+	StreamInspector(ctx context.Context, x HookExchange, mediaType string) StreamInspector
+}
+
+// StreamInspector reads one stream in the order it arrives. Push takes the next
+// bytes and returns those that may reach the caller; it must not keep the slice
+// it is given, which is valid only during the call. Close is called after a
+// stream that ended as it should and returns what is still held. Abort is called
+// instead for a stream that broke off or whose caller left. Neither is called
+// after a refusal. A non-nil error refuses the exchange: a *HookRefusal with its
+// status and code, any other with 503 (fail closed).
+type StreamInspector interface {
+	Push(ctx context.Context, p []byte) ([]byte, error)
+	Close(ctx context.Context) ([]byte, error)
+	Abort(ctx context.Context)
+}
+
 // ErrorResponseHooks is optional for policies requiring complete inspection.
 // Native provider error bodies are outside model response extractors. Returning
 // true requests a static response in their place, preserving status/retry and
@@ -59,11 +80,7 @@ func (e *HookRefusal) Error() string { return e.Code + ": " + e.Message }
 // writeHookRefusal answers in AIPlex's JSON error shape ({"code","message"}),
 // which an access point re-renders in the caller's own protocol.
 func writeHookRefusal(w http.ResponseWriter, err error) {
-	refusal := &HookRefusal{Status: http.StatusServiceUnavailable, Code: "HOOK_UNAVAILABLE", Message: "a content policy check is unavailable; the request was refused"}
-	var typed *HookRefusal
-	if errors.As(err, &typed) && typed.Status >= 400 && typed.Status <= 599 {
-		refusal = typed
-	}
+	refusal := refusalOf(err)
 	body, _ := json.Marshal(map[string]string{"code": refusal.Code, "message": refusal.Message})
 	w.Header().Del("Content-Length")
 	w.Header().Set("Content-Type", "application/json")
@@ -71,6 +88,16 @@ func writeHookRefusal(w http.ResponseWriter, err error) {
 	errorcode.Set(w.Header(), refusal.Code)
 	w.WriteHeader(refusal.Status)
 	_, _ = w.Write(body)
+}
+
+// refusalOf is the refusal that an error of the hooks stands for. Anything that
+// is not a well formed *HookRefusal is an unavailable check.
+func refusalOf(err error) *HookRefusal {
+	var typed *HookRefusal
+	if errors.As(err, &typed) && typed.Status >= 400 && typed.Status <= 599 {
+		return typed
+	}
+	return &HookRefusal{Status: http.StatusServiceUnavailable, Code: "HOOK_UNAVAILABLE", Message: "a content policy check is unavailable; the request was refused"}
 }
 
 // writeDispatchError writes a refusal from prepareDispatch.
@@ -161,8 +188,13 @@ func (b *bufferWriter) Write(p []byte) (int, error) {
 // apply: the successful response is read completely (a stream through the
 // same observers as an unbuffered one, so metering is unchanged), handed
 // to the response hooks, and only then written. A stream that broke is refused
-// with a status, because none of it has reached the caller.
+// with a status, because none of it has reached the caller. Hooks that can
+// inspect a stream as it arrives take serveIncremental instead.
 func (x *exchange) serveInspected(store CacheStore) {
+	if inspector := x.streamInspector(); inspector != nil {
+		x.serveIncremental(inspector)
+		return
+	}
 	var data []byte
 	var broken *fault
 	if x.streams() {

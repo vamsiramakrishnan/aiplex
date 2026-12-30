@@ -60,8 +60,9 @@ applies: tenant policies first, then access point, then model surface or tool
 connection; within a scope, in policy id order. A narrower scope cannot remove
 or weaken a broader policy's hooks: there is no removal syntax, a policy must
 list at least one hook, and `streaming` and `non_text` take the most restrictive
-value across all matching policies (`deny` over `buffer` over
-`passthrough_uninspected`; `deny` over `allow`). A tenant policy's default
+value across all matching policies (`deny` over `buffer` over `incremental` over
+`passthrough_uninspected`; `deny` over `allow`). Among matching `incremental`
+policies the largest `hold_back_bytes` applies. A tenant policy's default
 `streaming: deny` therefore holds even if an access-point policy says `buffer`.
 
 Hooks run in order. The first `deny` wins and later hooks do not run. A
@@ -109,7 +110,8 @@ match). Overlapping masks keep the earliest, longest match.
 | `google_api_key` | `[GOOGLE_API_KEY]` | `AIza` followed by 35 characters. |
 
 Operator rules use `pattern` (RE2 syntax only: no backreferences or lookaround)
-and an optional `placeholder` (default `[RULE_ID]`).
+and an optional `placeholder` (default `[RULE_ID]`). The rule id
+`partial_delivery` is reserved.
 
 **Card numbers.** One number in ten passes the Luhn check by chance, so the
 `credit_card` rule also reads how a number begins and how it is written. One space
@@ -515,8 +517,77 @@ When a response hook applies and the request streams (`stream: true`, or a
 | `deny` (default) | Refused before the request is sent: HTTP 403 `hook_denied` with a message asking for a non-streaming request. |
 | `buffer` | OpenAI Chat SSE, Anthropic Messages SSE, OpenAI Responses SSE and Gemini `streamGenerateContent` (SSE or JSON array) only. The whole stream is read (bounded by the 8 MiB body limit) through the same usage observers as an unbuffered stream, so metering is unchanged. A stream that breaks off is not shown to the hooks: the caller gets the [`502` or `504`](access-points.md#response-headers) of an answer that broke off. The response hooks see the assembled text of each choice or block; the stream is then re-emitted with every event in place. A transformed part's full text goes into its first fragment and the later fragments become empty strings. Time to first token becomes the time to the whole response. Any other streamed format is refused (Bedrock ConverseStream, for one). Responses and Gemini streams have extra rules: see below. |
 | `passthrough_uninspected` | The stream is relayed unchanged and uninspected; the response hooks are recorded as `skipped` with rule `streaming_passthrough`. |
+| `incremental` | OpenAI Chat Completions SSE and Anthropic Messages SSE (`text/event-stream`) only. AIPlex forwards events as they arrive and holds back the newest text. Response hooks must be deny-only. The settings `hold_back_bytes` (default 1024, from 256 to 8192) sets how much text is held. See [Incremental inspection](#incremental-inspection). |
 
 Request hooks run on streaming requests as on any other.
+
+### Incremental inspection
+
+`streaming: incremental` lets a client see a stream before it ends. It is a
+bound, not a proof that no secret reaches the caller.
+
+- **Release.** AIPlex forwards each SSE event as it arrives, except that it holds
+  any event whose text ends within the last W bytes of text seen. W is
+  `hold_back_bytes`. The response hooks run over all text seen each time W/2 new
+  bytes arrive, and once more at the end of the stream.
+- **The bound.** Before an event that carries part of a deny match of at most W
+  bytes is released, a check has seen the whole match and at least one byte
+  after it. This is a bound, not a proof. It does not hold for:
+  - matches longer than W (PEM blocks, long regex hits);
+  - matches split across choices or tool calls;
+  - rules whose result depends on text further ahead;
+  - a rule that matches a prefix (`\b`, `$`), which can deny early.
+  In these cases part of the match can reach the caller before the deny.
+- **Latency.** An event is released only after about W bytes of text follow it.
+  The added delay is therefore about W bytes of generated text. This has not been
+  measured.
+- **Cost.** Each check rescans all the text seen so far. The cost grows with the
+  square of the text length. This has not been measured.
+- **Deny-only hooks.** Every response-phase hook must be a `redact` hook with only
+  `deny` rules, or a `size_limit` hook. Its `on_uninspectable` must be `deny`.
+  `mask` rules are refused (use `buffer` for masking). `http` hooks are refused,
+  because they are the only type with `fail_open` and their per-window calls are
+  out of scope. `model_armor` response hooks are refused for the same reason.
+  Request-phase hooks are not affected.
+- **Wires.** Only OpenAI Chat Completions and Anthropic Messages SSE. OpenAI
+  Responses, Gemini, Bedrock and MCP streams are refused. A response of another
+  media type, or one wrapped in an envelope, is buffered and inspected whole
+  instead.
+- **Refusal before any byte.** The caller gets an ordinary HTTP 403 (deny) or 503
+  (error). No stream bytes are sent.
+- **Refusal after bytes.** The caller gets the protocol's error event, and then
+  the connection is aborted. The upstream is still read to the end unless the
+  caller disconnects, so metering is the same as `buffer`.
+- **Fail closed.** A hook error, a hook timeout, an event that does not parse, a
+  stream that ends inside an event, a transform, more than 128 KiB of text or
+  more than 1 MiB of held events all refuse the stream. Bound failures report the
+  rule `inspect_limit`. Events with no inspected text (Anthropic thinking deltas,
+  pings, `message_start`, role-only chunks) are held too, until enough text
+  follows them, and they count toward the 1 MiB limit of held events. So a
+  stream that starts with long reasoning sends nothing to the caller until text
+  arrives. If the held events pass 1 MiB first, it is refused with HTTP 403
+  (rule `inspect_limit`) before any byte. Use `buffer` for such streams.
+- **128 KiB.** A stream with more than 128 KiB of text is cut with an error event.
+  Bytes already sent stay sent, so this is a partial delivery. A stream longer
+  than that cannot finish under this mode.
+- **Records.** A refusal after any byte was delivered carries the rule
+  `partial_delivery` on the refusing result. The record does not say `withheld`,
+  because the caller received part of the answer. Fleet does not count such a
+  denial as `enforced`; it reports `unverified` with `PARTIAL_DELIVERY`.
+- **Precedence.** When policies match, `buffer` is stricter than `incremental`,
+  which is stricter than `passthrough_uninspected`. Among `incremental` policies
+  the largest `hold_back_bytes` wins. Setting `hold_back_bytes` at all, the default
+  value 1024 included, requires `streaming: incremental`; a policy that sets it
+  with another `streaming` value is refused.
+- **State.** Each stream keeps its held text in memory only. Nothing is shared
+  between streams, so replicas work. Non-streamed responses are unchanged.
+- **Egress callout.** The egress callout does not read `streaming`. It keeps
+  buffering whole responses.
+- **Rollback.** Older binaries refuse a policy that uses `incremental` or
+  `hold_back_bytes`, because they fail closed. Change the policy back before
+  rolling back the binary.
+- **Not validated.** This mode has not been validated against live providers or
+  SDKs.
 
 ### Buffered streams that repeat content
 
@@ -755,6 +826,11 @@ token cost cannot be bounded before dispatch.
   original prompt.
 - `buffer` holds the whole response in memory (up to 8 MiB) and removes
   streaming's latency benefit.
+- `incremental` holds back up to `hold_back_bytes` of text, and a deny can still
+  reach the caller in part when a match is longer than that, is split across
+  choices or tool calls, or depends on text further ahead. Streams over 128 KiB
+  of text are cut after a partial delivery. Neither the latency nor the cost of
+  rescanning has been measured. Live providers and SDKs have not been tested.
 - Masking a tool argument string inside a JSON-encoded argument string (OpenAI
   `function.arguments`) replaces text inside that JSON; an operator pattern that
   matches quotes can make it invalid JSON.

@@ -13,6 +13,9 @@ const (
 	HookDecisionNone = "none"
 	// MaxHookResults bounds the results one record carries.
 	MaxHookResults = 64
+	// HookRulePartialDelivery marks a response refusal made after part of the
+	// response had already been delivered, so nothing was withheld as a whole.
+	HookRulePartialDelivery = "partial_delivery"
 )
 
 // HookSummary records what request hooks decided on an exchange. It never
@@ -62,6 +65,11 @@ var hookRank = map[string]int{HookSkipped: 1, HookAllow: 2, HookTransform: 3, Ho
 func (r HookResult) withholdsResponse() bool {
 	if r.Phase != "response" {
 		return false
+	}
+	for _, rule := range r.Rules {
+		if rule.ID == HookRulePartialDelivery {
+			return false
+		}
 	}
 	switch r.Decision {
 	case HookDeny:
