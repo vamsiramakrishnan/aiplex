@@ -299,6 +299,7 @@ var routeRules = func() []api.RouteRule {
 		tenantPrefix(nil, "/api/v1/llm/surfaces", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/a2a/connections", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/mcp/", api.RouteOperator),
+		tenantRule(post, "/api/v1/clients/registrations/{id}/verification", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/clients/", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/network/", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/quota/", api.RouteOperator),

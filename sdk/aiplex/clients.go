@@ -16,6 +16,7 @@ type ClientRegistration = clientplex.Registration
 type ClientConnectionPlan = clientplex.Plan
 type ClientTrafficCoverage = clientplex.TrafficCoverage
 type ClientRegistrationRecord = resources.Record
+type ClientVerification = clientplex.Verification
 
 // ClientPlanRequest optionally projects access-point policies for one or more groups onto a client plan.
 type ClientPlanRequest struct {
@@ -93,5 +94,23 @@ func (c *Client) PlanClientConnectionForGroups(ctx context.Context, id string, r
 	}
 	var result ClientConnectionPlan
 	e = c.do(ctx, http.MethodPost, path+"/plan", req, &result)
+	return result, e
+}
+
+// VerifyClientRegistration asks the API to judge one request id, which the caller got from an
+// X-Aiplex-Request-Id response header, against the usage ledger. It sends no model request.
+func (c *Client) VerifyClientRegistration(ctx context.Context, id, requestID string, revision uint64) (ClientVerification, error) {
+	path, e := clientRegistrationPath(id)
+	if e != nil {
+		return ClientVerification{}, e
+	}
+	if requestID == "" {
+		return ClientVerification{}, inputErr("request id required")
+	}
+	if revision == 0 {
+		return ClientVerification{}, inputErr("positive registration revision required")
+	}
+	var result ClientVerification
+	e = c.do(ctx, http.MethodPost, path+"/verification", map[string]any{"request_id": requestID, "registration_revision": revision}, &result)
 	return result, e
 }

@@ -431,15 +431,16 @@ var intendedRoutePolicy = map[string]string{
 	"DELETE /api/v1/skills/{id}/quarantine":      "op/t",
 
 	// ClientPlex.
-	"GET /api/v1/clients/registrations":            "op/t",
-	"GET /api/v1/clients/registrations/{id}":       "op/t",
-	"PUT /api/v1/clients/registrations/{id}":       "op/t",
-	"DELETE /api/v1/clients/registrations/{id}":    "op/t",
-	"POST /api/v1/clients/registrations/{id}/plan": "op/t",
-	"GET /api/v1/clients/destinations":             "op/t",
-	"GET /api/v1/clients/destinations/{id}":        "op/t",
-	"PUT /api/v1/clients/destinations/{id}":        "op/t",
-	"DELETE /api/v1/clients/destinations/{id}":     "op/t",
+	"GET /api/v1/clients/registrations":                    "op/t",
+	"GET /api/v1/clients/registrations/{id}":               "op/t",
+	"PUT /api/v1/clients/registrations/{id}":               "op/t",
+	"DELETE /api/v1/clients/registrations/{id}":            "op/t",
+	"POST /api/v1/clients/registrations/{id}/plan":         "op/t",
+	"POST /api/v1/clients/registrations/{id}/verification": "op/t",
+	"GET /api/v1/clients/destinations":                     "op/t",
+	"GET /api/v1/clients/destinations/{id}":                "op/t",
+	"PUT /api/v1/clients/destinations/{id}":                "op/t",
+	"DELETE /api/v1/clients/destinations/{id}":             "op/t",
 
 	// Networking and deployment.
 	"GET /api/v1/network/deployment-providers/{provider}/bindings":                 "op/t",

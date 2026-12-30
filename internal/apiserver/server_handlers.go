@@ -322,6 +322,7 @@ func initServerHandlersAndModules(
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("usage ledger configuration failed: %w", err)
 	}
+	clientH.WithLedger(usageH.Ledger)
 	otlpH, err := configureUsageTelemetry(st.store, cfg, usageH, connectedH, s)
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("usage telemetry configuration failed: %w", err)

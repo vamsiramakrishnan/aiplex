@@ -320,7 +320,7 @@ type CredentialBinding struct {
 type TrafficCoverage struct {
 	ModelRouting       string `json:"model_routing"`       // gateway-plan or direct-provider
 	OtherTraffic       string `json:"other_traffic"`       // outside-plan
-	ClientVerification string `json:"client_verification"` // not-observed
+	ClientVerification string `json:"client_verification"` // not-observed or observed
 	BypassEnforcement  string `json:"bypass_enforcement"`  // not-established
 }
 
@@ -339,6 +339,7 @@ type Plan struct {
 	PreserveHeaders     []string            `json:"preserve_headers,omitempty"`
 	Warnings            []string            `json:"warnings"`
 	Sources             []string            `json:"sources"`
+	Verification        *Verification       `json:"verification,omitempty"`
 }
 
 func BuildPlan(ctx context.Context, tenant string, r Registration, resolver DestinationResolver) (Plan, error) {

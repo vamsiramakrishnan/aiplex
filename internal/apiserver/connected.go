@@ -346,6 +346,7 @@ func extendToolAndInfraModules(available map[string]*httpModule, h *api.Connecte
 			r.Put("/registrations/{id}", clients.Put)
 			r.Delete("/registrations/{id}", clients.Delete)
 			r.Post("/registrations/{id}/plan", clients.Plan)
+			r.Post("/registrations/{id}/verification", clients.Verify)
 			r.Route("/destinations", func(r chi.Router) { resourceRoutes(r, h, "client-destination") })
 		})
 	}}

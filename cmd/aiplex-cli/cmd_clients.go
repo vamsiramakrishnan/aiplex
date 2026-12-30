@@ -117,5 +117,6 @@ func clientsCmd() *cobra.Command {
 	}}
 	remove.Flags().Uint64Var(&deleteRevision, "expected-revision", 0, "Required current revision")
 	command.AddCommand(remove)
+	command.AddCommand(clientsVerifyCmd())
 	return command
 }

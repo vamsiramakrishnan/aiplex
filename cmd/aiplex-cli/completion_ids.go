@@ -504,6 +504,7 @@ var completionTable = map[string][]idSource{
 	"clients get":    {srcClients},
 	"clients delete": {srcClients},
 	"clients plan":   {srcClients},
+	"clients verify": {srcClients},
 
 	"agents delete":          {srcAgents},
 	"agents permissions":     {srcAgents},

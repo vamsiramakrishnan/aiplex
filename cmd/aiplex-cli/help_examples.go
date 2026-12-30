@@ -161,6 +161,7 @@ aiplex usage prices sync --billing-account 012345-6789AB-CDEF01 --mapping prices
 	"clients list":       "aiplex clients list",
 	"clients get":        "aiplex clients get cursor-team",
 	"clients plan":       "aiplex clients plan cursor-team",
+	"clients verify":     "aiplex clients verify cursor-team --credential-env CURSOR_AIPLEX_TOKEN",
 	"clients register":   "aiplex clients register --file cursor.json",
 	"clients delete":     "aiplex clients delete cursor-team",
 
