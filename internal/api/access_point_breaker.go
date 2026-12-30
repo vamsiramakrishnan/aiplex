@@ -68,7 +68,7 @@ func (h *ConnectedHandler) serveOneBackend(w http.ResponseWriter, r, inner *http
 		breakers := h.routeBreakers()
 		backend := entry.primary()
 		key := routing.BreakerKey(tenant, ap.ID, entry.Name, backend)
-		admission := breakers.Allow(key, policy)
+		admission := h.allowBackend(r.Context(), breakers, key, policy)
 		if !admission.Allowed {
 			h.refuseOpenBreaker(w, r, tenant, call, entry, backend, admission, fail)
 			return
@@ -88,6 +88,21 @@ func (h *ConnectedHandler) serveOneBackend(w http.ResponseWriter, r, inner *http
 	writer := &nativeErrorWriter{ResponseWriter: w, protocol: protocol, call: call}
 	defer writer.finish()
 	h.ClientGateway(writer, inner)
+}
+
+// allowBackend asks the breaker whether an attempt may go to the backend, after
+// telling it what other replicas found. When the shared store cannot say, the
+// local breaker alone decides.
+func (h *ConnectedHandler) allowBackend(ctx context.Context, breakers *routing.Breakers, key string, policy routing.Effective) routing.Admission {
+	h.routeMu.Lock()
+	shared := h.sharedBreakers
+	h.routeMu.Unlock()
+	if shared != nil && policy.Breaker {
+		if until := shared.openUntil(ctx, key); !until.IsZero() {
+			breakers.Adopt(key, policy, until)
+		}
+	}
+	return breakers.Allow(key, policy)
 }
 
 // refuseOpenBreaker answers a call that the breaker of its only backend refuses,

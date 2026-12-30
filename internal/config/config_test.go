@@ -122,6 +122,9 @@ func TestRateLimitLoadShedAndRecoveryConfigValidation(t *testing.T) {
 	if nilCfg.EffectiveRateLimitBackend() != "memory" {
 		t.Fatalf("nil EffectiveRateLimitBackend = %q", nilCfg.EffectiveRateLimitBackend())
 	}
+	if nilCfg.EffectiveBreakerBackend() != "memory" {
+		t.Fatalf("nil EffectiveBreakerBackend = %q", nilCfg.EffectiveBreakerBackend())
+	}
 	if nilCfg.EffectiveAdminMaxInFlight() != DefaultAdminMaxInFlight {
 		t.Fatalf("nil EffectiveAdminMaxInFlight = %d", nilCfg.EffectiveAdminMaxInFlight())
 	}
@@ -139,6 +142,9 @@ func TestRateLimitLoadShedAndRecoveryConfigValidation(t *testing.T) {
 	}
 	if cfg.EffectiveRateLimitBackend() != "memory" {
 		t.Fatalf("default EffectiveRateLimitBackend = %q", cfg.EffectiveRateLimitBackend())
+	}
+	if cfg.EffectiveBreakerBackend() != "memory" {
+		t.Fatalf("default EffectiveBreakerBackend = %q", cfg.EffectiveBreakerBackend())
 	}
 	if cfg.EffectiveAdminMaxInFlight() != DefaultAdminMaxInFlight || cfg.EffectiveAdminMaxQueued() != DefaultAdminMaxQueued {
 		t.Fatalf("default admin concurrency = %d/%d", cfg.EffectiveAdminMaxInFlight(), cfg.EffectiveAdminMaxQueued())
@@ -162,6 +168,7 @@ func TestRateLimitLoadShedAndRecoveryConfigValidation(t *testing.T) {
 	t.Run("explicit-overrides", func(t *testing.T) {
 		t.Setenv("AIPLEX_ADMIN_RATE_LIMIT_RPM", "1500")
 		t.Setenv("AIPLEX_RATE_LIMIT_BACKEND", "STORE")
+		t.Setenv("AIPLEX_BREAKER_BACKEND", "STORE")
 		t.Setenv("AIPLEX_ADMIN_MAX_IN_FLIGHT", "128")
 		t.Setenv("AIPLEX_ADMIN_MAX_QUEUED", "48")
 		t.Setenv("AIPLEX_OAUTH_SESSION_CACHE_TTL", "45s")
@@ -174,6 +181,9 @@ func TestRateLimitLoadShedAndRecoveryConfigValidation(t *testing.T) {
 		if c.EffectiveAdminRateLimitRPM() != 1500 || c.EffectiveRateLimitBackend() != "store" ||
 			c.EffectiveAdminMaxInFlight() != 128 || c.EffectiveAdminMaxQueued() != 48 {
 			t.Fatalf("unexpected overrides: %+v", c)
+		}
+		if c.EffectiveBreakerBackend() != "store" {
+			t.Fatalf("EffectiveBreakerBackend = %q, want store", c.EffectiveBreakerBackend())
 		}
 		neg := &Config{AdminMaxInFlight: -1}
 		if neg.EffectiveAdminMaxInFlight() != 0 {
@@ -189,6 +199,7 @@ func TestRateLimitLoadShedAndRecoveryConfigValidation(t *testing.T) {
 		{"admin_max_queued_zero", map[string]string{"AIPLEX_ADMIN_MAX_QUEUED": "0"}},
 		{"admin_rate_limit_zero", map[string]string{"AIPLEX_ADMIN_RATE_LIMIT_RPM": "0"}},
 		{"rate_limit_backend_bad", map[string]string{"AIPLEX_RATE_LIMIT_BACKEND": "redis"}},
+		{"breaker_backend_bad", map[string]string{"AIPLEX_BREAKER_BACKEND": "bogus"}},
 		{"oauth_cache_ttl_high", map[string]string{"AIPLEX_OAUTH_SESSION_CACHE_TTL": "10m"}},
 		{"disconnect_settle_low", map[string]string{"AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER": "10s"}},
 		{"unknown_auto_expire_high", map[string]string{"AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER": "1000h"}},

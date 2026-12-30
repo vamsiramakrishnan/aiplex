@@ -553,8 +553,14 @@ func (h *ConnectedHandler) routeBreakers() *routing.Breakers {
 		}
 		changed := breakers.OnChange
 		lines := newBreakerLog()
+		var shared *sharedBreakers
+		if h.AccessPoint.SharedBreakers != nil {
+			shared = newSharedBreakers(h.AccessPoint.SharedBreakers, time.Now)
+		}
+		h.sharedBreakers = shared
 		breakers.OnChange = func(key, state string) {
 			lines.changed(breakers, key, state)
+			shared.publish(breakers, key, state)
 			if changed != nil {
 				changed(key, state)
 			}
@@ -753,7 +759,7 @@ backends:
 				x.addAttempt(usageledger.Attempt{SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, Outcome: routing.OutcomeDeadline, Reason: choice.Reason})
 				break backends
 			}
-			admission := breakers.Allow(key, x.policy)
+			admission := h.allowBackend(ctx, breakers, key, x.policy)
 			if !admission.Allowed {
 				x.noteBreakerWait(admission.RetryAfter)
 				x.addAttempt(usageledger.Attempt{SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, Outcome: routing.OutcomeBreakerOpen, BreakerState: admission.State, Reason: choice.Reason})

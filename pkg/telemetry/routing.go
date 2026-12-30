@@ -11,30 +11,32 @@ import (
 // routingInstruments count routed attempts, retries, fallbacks, breaker
 // transitions and cache lookups. Every label is a bounded set.
 type routingInstruments struct {
-	meter       metric.Meter
-	attempts    metric.Int64Counter
-	retries     metric.Int64Counter
-	fallbacks   metric.Int64Counter
-	transitions metric.Int64Counter
-	refusals    metric.Int64Counter
-	cache       metric.Int64Counter
-	once        *sync.Once
-	breakersMu  *sync.Mutex
-	breakers    *[]func() map[string]int64
+	meter           metric.Meter
+	attempts        metric.Int64Counter
+	retries         metric.Int64Counter
+	fallbacks       metric.Int64Counter
+	transitions     metric.Int64Counter
+	refusals        metric.Int64Counter
+	sharedFallbacks metric.Int64Counter
+	cache           metric.Int64Counter
+	once            *sync.Once
+	breakersMu      *sync.Mutex
+	breakers        *[]func() map[string]int64
 }
 
 func newRoutingInstruments(m metric.Meter, counter func(name, unit, description string) metric.Int64Counter) routingInstruments {
 	return routingInstruments{
-		meter:       m,
-		attempts:    counter(MetricRoutingAttempts, "{attempt}", "Attempts of routed access-point model exchanges, by outcome class."),
-		retries:     counter(MetricRoutingRetries, "{retry}", "Retries on the same backend, by the outcome class that caused them."),
-		fallbacks:   counter(MetricRoutingFallbacks, "{fallback}", "Moves to the next backend, by the outcome class that caused them."),
-		transitions: counter(MetricBreakerTransition, "{transition}", "Circuit-breaker state changes, by new state."),
-		refusals:    counter(MetricBreakerRefusals, "{call}", "Calls of access-point models with one backend that AIPlex refused before anything was sent, because the backend's circuit breaker was open or half open, by breaker state."),
-		cache:       counter(MetricCacheLookups, "{lookup}", "Response-cache decisions: hit, miss or bypass."),
-		once:        &sync.Once{},
-		breakersMu:  &sync.Mutex{},
-		breakers:    &[]func() map[string]int64{},
+		meter:           m,
+		attempts:        counter(MetricRoutingAttempts, "{attempt}", "Attempts of routed access-point model exchanges, by outcome class."),
+		retries:         counter(MetricRoutingRetries, "{retry}", "Retries on the same backend, by the outcome class that caused them."),
+		fallbacks:       counter(MetricRoutingFallbacks, "{fallback}", "Moves to the next backend, by the outcome class that caused them."),
+		transitions:     counter(MetricBreakerTransition, "{transition}", "Circuit-breaker state changes, by new state."),
+		refusals:        counter(MetricBreakerRefusals, "{call}", "Calls of access-point models with one backend that AIPlex refused before anything was sent, because the backend's circuit breaker was open or half open, by breaker state."),
+		sharedFallbacks: counter(MetricBreakerSharedFallbacks, "{fallback}", "Breaker checks that used only this replica's own state because the shared store timed out or failed, by reason."),
+		cache:           counter(MetricCacheLookups, "{lookup}", "Response-cache decisions: hit, miss or bypass."),
+		once:            &sync.Once{},
+		breakersMu:      &sync.Mutex{},
+		breakers:        &[]func() map[string]int64{},
 	}
 }
 
@@ -84,6 +86,15 @@ func (in *Instruments) RecordBreakerRefusal(ctx context.Context, state string) {
 		return
 	}
 	in.routing.refusals.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrRoutingBreakerState, boundedLabel(state, "open", "half_open"))))
+}
+
+// RecordBreakerSharedFallback counts one breaker check that used only this
+// replica's state because the shared breaker store timed out or failed.
+func (in *Instruments) RecordBreakerSharedFallback(ctx context.Context, reason string) {
+	if in == nil || in.routing.sharedFallbacks == nil {
+		return
+	}
+	in.routing.sharedFallbacks.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrShedReason, boundedLabel(reason, RateLimitTimeout, RateLimitStoreError))))
 }
 
 // RecordCacheLookup counts one cache decision.

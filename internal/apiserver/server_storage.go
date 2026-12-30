@@ -29,6 +29,9 @@ type serverStorage struct {
 	projectID string
 	// callers counts requests for all replicas. Nil leaves each to itself.
 	callers api.SharedRequestCounter
+	// breakers passes open circuit breakers between replicas. Nil keeps each
+	// replica to its own.
+	breakers api.SharedBreakerStore
 }
 
 func openSQLStorage(ctx context.Context, dialect sqlstore.Dialect, dsn string, pool sqlstore.PoolConfig, s *server) (registry.Store, resources.Store, audit.Store, error) {
@@ -150,6 +153,13 @@ func openServerStorage(ctx context.Context, cfg *config.Config, opts serverOptio
 			return serverStorage{}, fmt.Errorf("AIPLEX_RATE_LIMIT_BACKEND=store needs the PostgreSQL or SQLite store, and this server uses %s: set it to memory and size the limits per replica", st.backend)
 		}
 		st.callers = sq.CallerWindows()
+	}
+	if cfg.EffectiveBreakerBackend() == "store" {
+		sq, ok := st.store.(*sqlstore.Store)
+		if !ok {
+			return serverStorage{}, fmt.Errorf("AIPLEX_BREAKER_BACKEND=store needs the PostgreSQL or SQLite store, and this server uses %s: set it to memory", st.backend)
+		}
+		st.breakers = sq.BreakerStates()
 	}
 	return st, nil
 }

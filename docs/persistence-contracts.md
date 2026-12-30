@@ -31,6 +31,11 @@ A failed transactional migration does not
 record a successful version and can be retried after the underlying issue is
 resolved. Applied migrations are immutable; changes use a new numbered file.
 
+Version 9 adds `aiplex_breaker_states`, the open deadlines of the
+[shared circuit breakers](reliability-and-routing.md#shared-circuit-breakers)
+(only with `AIPLEX_BREAKER_BACKEND=store`). It is a logged table, and a copy
+leaves it behind.
+
 An older release starts on a schema that is ahead of it and leaves the newer
 versions alone, so replicas of two releases can share a database and a rollback
 needs no schema change. A database that has a higher version but lacks a lower

@@ -219,7 +219,10 @@ const (
 	MetricBreakerTransition = "aiplex.routing.breaker.transitions"
 	MetricBreakerRefusals   = "aiplex.routing.breaker.refusals"
 	MetricBreakers          = "aiplex.routing.breakers"
-	MetricCacheLookups      = "aiplex.cache.lookups"
+	// MetricBreakerSharedFallbacks counts breaker checks that used only this
+	// replica's state because the shared breaker store timed out or failed.
+	MetricBreakerSharedFallbacks = "aiplex.routing.breaker.shared_fallbacks"
+	MetricCacheLookups           = "aiplex.cache.lookups"
 )
 
 // QuotaPlex attempts in the unknown state (AIPlex). Gauges from the last

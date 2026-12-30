@@ -111,6 +111,9 @@ type Config struct {
 	UpstreamBreakerFailures    int           `env:"AIPLEX_UPSTREAM_BREAKER_FAILURES,default=5"`
 	UpstreamBreakerCooldown    time.Duration `env:"AIPLEX_UPSTREAM_BREAKER_COOLDOWN,default=30s"`
 	UpstreamBreakerMaxCooldown time.Duration `env:"AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN,default=5m"`
+	// BreakerBackend says who learns that a breaker opened: "memory" (only
+	// this replica) or "store" (every replica on the SQL store).
+	BreakerBackend string `env:"AIPLEX_BREAKER_BACKEND,default=memory"`
 
 	// PostgreSQL pool per replica (see sqlstore.PoolConfig).
 	DBMaxOpenConns    int           `env:"AIPLEX_DB_MAX_OPEN_CONNS,default=25"`
@@ -335,6 +338,18 @@ func (c *Config) EffectiveRateLimitBackend() string {
 		return "memory"
 	}
 	if b := strings.ToLower(strings.TrimSpace(c.RateLimitBackend)); b != "" {
+		return b
+	}
+	return "memory"
+}
+
+// EffectiveBreakerBackend returns who shares open circuit breakers: "memory"
+// (each replica for itself) or "store" (the SQL store, for all).
+func (c *Config) EffectiveBreakerBackend() string {
+	if c == nil {
+		return "memory"
+	}
+	if b := strings.ToLower(strings.TrimSpace(c.BreakerBackend)); b != "" {
 		return b
 	}
 	return "memory"
@@ -688,6 +703,11 @@ func Load(ctx context.Context) (*Config, error) {
 	case "", "memory", "store":
 	default:
 		return nil, fmt.Errorf("AIPLEX_RATE_LIMIT_BACKEND must be memory or store")
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.BreakerBackend)) {
+	case "", "memory", "store":
+	default:
+		return nil, fmt.Errorf("AIPLEX_BREAKER_BACKEND must be memory or store")
 	}
 	if cfg.OAuthSessionCacheTTL < 0 || cfg.OAuthSessionCacheTTL > 5*time.Minute {
 		return nil, fmt.Errorf("AIPLEX_OAUTH_SESSION_CACHE_TTL must be between 0 and 5m")

@@ -80,6 +80,7 @@ Every copy leaves this behind, and the report lists it:
 | Sign-ins in progress (`identity-oauth-pending-state`) | The person starts again |
 | Expired replay nonces | No longer checked |
 | Rate-limit counters (`aiplex_caller_windows`) | They count one minute and restart from zero |
+| Open circuit breakers (`aiplex_breaker_states`) | Replicas find outages again |
 | [Configuration fingerprints](persistence-contracts.md#configuration-fingerprints) (`module_resource_fingerprints`) | The target writes its own |
 | Schema version (`aiplex_schema_versions`) | Each database keeps its own |
 
