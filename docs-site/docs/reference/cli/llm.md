@@ -25,6 +25,7 @@ Available Commands:
   batches     Provider batch jobs created through the gateway
   costs       Show model usage and cost totals from the usage ledger
   usage       List recorded model usage from the usage ledger
+  check-usage Check that each model surface still reports token usage (sends billable requests)
 
 Flags:
   -h, --help[=true|false]   help for llm
@@ -570,6 +571,51 @@ Flags:
       --limit int           Maximum records (1–1000) (default 100)
       --model string        Filter by model ID
       --since string        Start of window: duration like 24h, 7d, or an RFC3339 time
+
+Global Flags:
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex llm check-usage`
+
+```text
+Send one small request to each model surface through an access point and read
+its usage record, to see that token usage is still recorded.
+
+These are real, billable provider requests, one per surface, and they draw on
+quota. Nothing is sent without --send-billable-requests. A surface reached only
+by routed, cached or bridged models, or with an unchecked protocol, is reported
+as not_checked. The exit code is 0 only when every selected surface is ok.
+
+The token needs an operator role (admin or deployer) and must be admitted by the access point.
+
+Usage:
+  aiplex llm check-usage [flags]
+
+Examples:
+  aiplex llm check-usage --send-billable-requests --access-point team
+  aiplex llm check-usage --send-billable-requests --access-point team --surface openai --max-requests 5
+
+Flags:
+      --access-point strings                  Access point to send through (required, repeatable)
+  -h, --help[=true|false]                     help for check-usage
+      --max-requests int                      Send nothing if more requests than this are planned (1-500) (default 25)
+      --send-billable-requests[=true|false]   Send real, billable requests (required)
+      --surface strings                       Check only this model surface (repeatable; default all saved surfaces)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
