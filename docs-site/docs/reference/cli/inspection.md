@@ -53,9 +53,11 @@ Usage:
 
 Examples:
   aiplex inspection coverage -o json
+  aiplex inspection coverage --routes
 
 Flags:
-  -h, --help[=true|false]   help for coverage
+  -h, --help[=true|false]     help for coverage
+      --routes[=true|false]   List the hooks configured on every stored route instead (operator only)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
