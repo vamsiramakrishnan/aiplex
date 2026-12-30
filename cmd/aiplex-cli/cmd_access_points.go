@@ -430,6 +430,10 @@ Preview changes with --dry-run, apply with --write, then compare the files
 with --check. Each action can infer a single detected client and a single
 visible access point. Unattended writes (--yes) require both IDs.
 
+Add --all to plan, write or check every client detected on this machine for
+one access point. It is not atomic across clients; with --all, --yes requires
+the access point ID.
+
 Check exits 5 if the files differ or cannot prove the configuration. Add
 --request-id to check that a specific managed model request succeeded for
 your principal through that access point. This reads the ledger and never
@@ -449,6 +453,8 @@ generic. Operators can use --group to preview a verified group's models.`,
 		Example: `  aiplex connect
   aiplex connect --dry-run
   aiplex connect local --client codex --write
+  aiplex connect local --all --dry-run
+  aiplex connect local --all --check
   aiplex connect local --client codex --check -o json
   aiplex connect local --client codex --check --request-id req-0123456789abcdef
   aiplex connect --undo --client codex
@@ -469,6 +475,9 @@ generic. Operators can use --group to preview a verified group's models.`,
 			}
 			if wf.check && (wf.write || wf.dryRun || wf.undo || wf.yes) {
 				return usageError("--check cannot be combined with --write, --dry-run, --yes or --undo")
+			}
+			if wf.all {
+				return runConnectAll(cmd, args, group, &wf)
 			}
 			if wf.undo {
 				if group != "" {

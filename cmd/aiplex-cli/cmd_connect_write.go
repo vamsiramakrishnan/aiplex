@@ -23,6 +23,7 @@ type connectWriteFlags struct {
 	write, dryRun, check, yes, undo, tokenHelper, withSkills    bool
 	scope, model, telemetry, telemetryProtocol, file, auth, aud string
 	requestID                                                   string
+	all                                                         bool
 }
 
 func (f *connectWriteFlags) bind(cmd *cobra.Command) {
@@ -30,6 +31,7 @@ func (f *connectWriteFlags) bind(cmd *cobra.Command) {
 	fl.BoolVar(&f.write, "write", false, "Merge the configuration into the client's own config file (shows a diff, backs up first)")
 	fl.BoolVar(&f.dryRun, "dry-run", false, "Preview the changes from --write or --undo without editing any files")
 	fl.BoolVar(&f.check, "check", false, "Compare the planned client files with disk and exit 5 on drift")
+	fl.BoolVar(&f.all, "all", false, "Every supported client detected on this machine; use with --dry-run, --write or --check")
 	fl.StringVar(&f.requestID, "request-id", "", "With --check, verify the model request identified by X-Aiplex-Request-Id in the usage ledger")
 	fl.BoolVarP(&f.yes, "yes", "y", false, "Do not ask for confirmation (required without a terminal)")
 	fl.BoolVar(&f.undo, "undo", false, "Restore the most recent backup made by --write (for --client, or the latest of any)")

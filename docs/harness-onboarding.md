@@ -88,6 +88,27 @@ What is displayed is redacted; what is written is not. Where a file parses (JSON
 
 Backups are exact copies of your original files, so they contain whatever secrets those files held. They are created `0600` in a `0700` directory. The manifest holds paths, modes and SHA-256 hashes only. Error messages for an invalid file name the file and the parser's reason, not its content.
 
+### One command for every detected client (`--all`)
+
+```bash
+aiplex connect local --all --dry-run     # preview every detected client
+aiplex connect local --all --write       # one confirmation, then write each client
+aiplex connect local --all --check       # compare every detected client
+```
+
+`--all` takes one access point and plans each supported client it detects. It uses the same planning and writing as `--client`, one client at a time, with the same backups and the same per-file checks. Its limits:
+
+- **Detection is not proof of installation.** A client is detected when its command is on `PATH` or its configuration file exists. Being on `PATH` alone is enough, so a client with no configuration file gets a new one on `--write`, unless its plan is print-only. Detection does not show that the client is installed or signed in. Use `--scope` to limit which files are looked at, or `--client` to choose one client.
+- **One problem stops every client.** `--all` plans every detected client before anything is written. If one client's plan fails (for example, invalid JSON or TOML, or the access point has no endpoint for that client), the command fails and writes nothing. The same applies to a refused flag and to two clients on one file. Such a plan error stops `--dry-run`, `--write` and `--check` until the client is fixed, removed, excluded with `--scope` or handled on its own with `--client`.
+- **A print-only (manual) plan is not an error.** An example is the `by` command on `PATH` with no `branchyard.toml` in the current project. `--all --write` prints that client's fragment, writes the other clients and exits 0. `--all --check` exits 5 every time because of that client.
+- **Refused flags.** `--all` needs exactly one of `--dry-run`, `--write` or `--check`. It refuses `--undo`, `--group`, `--client`, `--model`, `--file`, `--auth`, `--audience`, `--with-skills` and `--request-id`, and it refuses an empty access point ID. `--yes` requires the access point ID. `--write` with `-o json` or `-o yaml` is refused. Use `--dry-run -o json` for machine output.
+- **Confirmation and writes.** `--write` shows every client's diff, then asks once. Without a terminal it needs `--yes`. Each client gets its own backup under `~/.aiplex/connect-backups` and its own manifest. The writes are not atomic across clients. If one client fails after others were written, AIPlex stops, names the clients already written and prints the undo command for each (`aiplex connect --undo --client <client>`). The failed client gets an undo command too when its backup was made. Undo one client at a time.
+- **Drift is not a `drift` command.** `--check` compares each detected client with what AIPlex would write now, using the flags you pass now. It does not remember the flags used at write time. Pass the same `--token-helper`, `--with-telemetry` and `--scope` as at write time, or a difference is reported that is not a change in the files. `--check` with `-o json` reports each client's state, file paths and actions without file contents.
+- **Exit codes.** `--check` exits 5 when any detected client is not `current`. That includes `changes_required` and `manual`. A print-only plan has no file to compare and is treated as not current. The message names each client that differs.
+- **Not validated against real installed clients.** The tests use temporary home directories with stub configuration files. Nothing in this repository has run `--all` against installed clients.
+
+The `--all` flow does not change what a client file holds or how a single client is written. Limits from the sections above still apply, including the printed "Still to do by hand" steps.
+
 ### Codex TOML
 
 TOML libraries drop comments and reorder keys, so the Codex file is edited as text. AIPlex owns two delimited blocks (`# >>> aiplex connect ...` and `# <<< aiplex connect ...`): top-level keys at the start of the file, and the tables at the end. Everything else is left byte for byte. An existing top-level `model` or `model_provider` line is commented out with `# aiplex disabled: `, not deleted. After editing, the whole file is parsed and compared with the original: if anything outside the blocks would differ, or the result is not valid TOML (for example you already have an `[otel]` table or your own `[model_providers.aiplex]`), the command refuses and writes nothing. Codex ignores `model_providers` and `otel` in a project `.codex/config.toml`, so `--scope project` is refused for Codex.
