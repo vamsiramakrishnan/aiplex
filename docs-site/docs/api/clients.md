@@ -342,7 +342,7 @@ A request id up to 15 minutes old can be verified against registration or access
 
 Both fields are required. Unknown fields, including `tenant`, are rejected with `400 INVALID_REQUEST`. The tenant comes from the verified identity only. The handler reads the ledger record for the request id in that tenant. It needs one managed LLM record with status `ok`, the registration's access point and the registration id as its client id, all on the same record. The client id is the `azp` claim of the token that sent the request, copied as is. A public OAuth client id is attribution, not a security boundary.
 
-The registration must be a gateway or gateway-bridge registration whose `destination_ref` names an access point in the tenant. The request id must be a valid request id. Records from other sources, such as reported or egress telemetry, are not judged. A record older than 15 minutes is not judged.
+The registration must be a gateway or gateway-bridge registration whose `destination_ref` names an access point in the tenant. The request id must be a valid request id. Records from other sources, such as reported or egress telemetry, are not judged. A record older than 15 minutes is not judged. A record dated more than one minute after the check is not accepted either.
 
 Outcomes:
 
@@ -380,7 +380,7 @@ The verification is stored as resource kind `client-verification`, with the regi
 | 409 | `REVISION_CONFLICT` | `registration_revision` is not the current revision, or the stored verification changed during the write |
 | 409 | `VERIFICATION_UNSUPPORTED` | Direct mode, a destination that is not an access point, or a saved registration that cannot be verified |
 | 409 | `VERIFICATION_REQUEST_NOT_FOUND` | No managed LLM record for the request id in the tenant, or the page of records is incomplete and does not prove success |
-| 409 | `VERIFICATION_REQUEST_TOO_OLD` | The matching records finished more than 15 minutes ago |
+| 409 | `VERIFICATION_REQUEST_TOO_OLD` | The matching records finished more than 15 minutes ago, or more than one minute after the check |
 | 500 | `CLIENT_STORE_ERROR` | Stored registration cannot be read |
 | 503 | `TENANT_UNAVAILABLE` | The tenant resolver is not configured |
 | 503 | `VERIFICATION_UNAVAILABLE` | The usage ledger or the verification or access point store is not available |

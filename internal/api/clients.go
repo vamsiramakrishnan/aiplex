@@ -38,6 +38,7 @@ type ClientHandler struct {
 	profiles     *clientplex.Registry
 	destinations clientplex.DestinationResolver
 	ledger       usageledger.Store
+	now          func() time.Time // the clock Verify reads; nil means time.Now
 }
 
 func NewClientHandler(store resources.Store, tenant func(*http.Request) (string, error), destinations clientplex.DestinationResolver) *ClientHandler {

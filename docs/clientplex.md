@@ -139,7 +139,8 @@ The API stores nothing and answers `409` in these cases:
   with that id exists in the tenant, or the page of records is incomplete and
   does not prove success.
 - `VERIFICATION_REQUEST_TOO_OLD`: the only matching records finished more than
-  15 minutes ago. Send a new request.
+  15 minutes ago. Send a new request. A record dated more than one minute after
+  the check is not accepted either.
 
 No usage ledger configured answers `503 VERIFICATION_UNAVAILABLE`.
 

@@ -16,6 +16,11 @@ import (
 // that a client registration is connected.
 const clientVerificationWindow = 15 * time.Minute
 
+// clientVerificationSkew allows for clock skew between replicas. Ledger records
+// are stamped by the server; a record finished more than this after now is
+// treated as not proving the request.
+const clientVerificationSkew = time.Minute
+
 // judgeClientExchange decides from ledger records whether one request with a
 // token for clientID reached accessPoint and succeeded. It rechecks tenant,
 // request id, source and plane on every record and ignores others. A false
@@ -28,6 +33,7 @@ func judgeClientExchange(tenant, clientID, accessPoint, requestID string, now ti
 		return "", "request_not_found", false
 	}
 	cutoff := now.Add(-clientVerificationWindow)
+	latest := now.Add(clientVerificationSkew)
 	var matched, rightClient, rightAccessPoint bool
 	for i := range records {
 		r := &records[i]
@@ -36,7 +42,7 @@ func judgeClientExchange(tenant, clientID, accessPoint, requestID string, now ti
 			continue
 		}
 		matched = true
-		if r.FinishedAt.Before(cutoff) {
+		if r.FinishedAt.Before(cutoff) || r.FinishedAt.After(latest) {
 			continue
 		}
 		found = true
@@ -119,11 +125,15 @@ func (h *ClientHandler) Verify(w http.ResponseWriter, r *http.Request) {
 		verificationUnavailable(w, r, "usage ledger is not available")
 		return
 	}
-	now := time.Now().UTC()
+	clock := h.now
+	if clock == nil {
+		clock = time.Now
+	}
+	now := clock().UTC()
 	status, reason, found := judgeClientExchange(tenant, target.clientID, target.accessPoint, req.RequestID, now, page.Records)
 	switch {
 	case !found && reason == "request_too_old":
-		Error(w, r, http.StatusConflict, "VERIFICATION_REQUEST_TOO_OLD", "the request is too old to verify; send a new one")
+		Error(w, r, http.StatusConflict, "VERIFICATION_REQUEST_TOO_OLD", "the request finished more than 15 minutes ago, or is dated after this check; send a new one")
 		return
 	// An incomplete page may hide a successful record, so it cannot record a failure.
 	case !found || (page.NextCursor != "" && status != clientplex.VerificationVerified):

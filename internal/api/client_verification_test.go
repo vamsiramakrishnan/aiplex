@@ -16,11 +16,11 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
-// Verify reads the wall clock and takes no other. These fixed times sit far
-// after it (inside the window) and long before it (too old).
+// The handler and ledger read verificationNow, so the record times are fixed.
 var (
-	verificationRecent = time.Date(2100, 1, 2, 3, 4, 5, 0, time.UTC)
-	verificationOld    = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	verificationNow    = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	verificationRecent = verificationNow.Add(-time.Minute)
+	verificationOld    = verificationNow.Add(-time.Hour)
 )
 
 // verificationFixture is a saved registration "dev" at revision 1, its access
@@ -33,10 +33,11 @@ type verificationFixture struct {
 
 func newVerificationFixture(t *testing.T, registration string) *verificationFixture {
 	t.Helper()
-	// The ledger's clock keeps its retention from pruning the old record.
-	ledger := usageledger.NewMemoryStore(usageledger.WithClock(func() time.Time { return verificationOld }))
+	clock := func() time.Time { return verificationNow }
+	ledger := usageledger.NewMemoryStore(usageledger.WithClock(clock))
 	f := &verificationFixture{store: resources.NewMemoryStore(), ledger: ledger}
 	f.handler = clientTestHandler("a", f.store).WithLedger(f.ledger)
+	f.handler.now = clock
 	for kind, rec := range map[string][2]string{
 		clientplex.Kind: {"dev", registration},
 		AccessPointKind: {"models", `{}`},
@@ -103,7 +104,7 @@ func TestClientVerificationStoresVerified(t *testing.T) {
 	stored, record := f.stored(t)
 	for _, v := range []clientplex.Verification{got, stored} {
 		if v.Status != clientplex.VerificationVerified || v.Reason != "" || v.RequestID != "req-1" ||
-			v.RegistrationRevision != 1 || v.AccessPointID != "models" || v.AccessPointRevision != 1 || v.CheckedAt.IsZero() {
+			v.RegistrationRevision != 1 || v.AccessPointID != "models" || v.AccessPointRevision != 1 || !v.CheckedAt.Equal(verificationNow) {
 			t.Fatalf("verification = %+v", v)
 		}
 	}

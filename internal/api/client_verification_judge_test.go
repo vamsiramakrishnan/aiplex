@@ -51,6 +51,8 @@ func TestJudgeClientExchange(t *testing.T) {
 		{"other request id", "dev", one(func(r *usageledger.Record) { r.RequestID = "req-2" }), "", notFound, false},
 		{"non-llm plane", "dev", one(func(r *usageledger.Record) { r.Plane = usageledger.PlaneMCP }), "", notFound, false},
 		{"16 minutes old", "dev", one(func(r *usageledger.Record) { r.FinishedAt = now.Add(-16 * time.Minute) }), "", "request_too_old", false},
+		{"finished 30 seconds in the future", "dev", one(func(r *usageledger.Record) { r.FinishedAt = now.Add(30 * time.Second) }), verified, "", true},
+		{"finished 2 minutes in the future", "dev", one(func(r *usageledger.Record) { r.FinishedAt = now.Add(2 * time.Minute) }), "", "request_too_old", false},
 		{"unknown finish time", "dev", one(func(r *usageledger.Record) { r.FinishedAt = time.Time{} }), "", "request_too_old", false},
 		{"empty record client id", "dev", one(func(r *usageledger.Record) { r.ClientID = "" }), failed, "wrong_client", true},
 		{"other client id", "dev", one(func(r *usageledger.Record) { r.ClientID = "other" }), failed, "wrong_client", true},
