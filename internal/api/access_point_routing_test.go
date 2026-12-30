@@ -47,6 +47,13 @@ func newRouteFixture(t testing.TB) *routeFixture {
 
 func newRouteFixtureWithPrimary(t testing.TB, wrap func(http.Handler) http.Handler) *routeFixture {
 	t.Helper()
+	return newRouteFixtureWithStores(t, wrap, resources.NewMemoryStore(), usageledger.NewMemoryStore())
+}
+
+// newRouteFixtureWithStores builds the fixture on the given stores, so that
+// everything the handler constructs from its store sees the same one.
+func newRouteFixtureWithStores(t testing.TB, wrap func(http.Handler) http.Handler, store resources.Store, ledger usageledger.Store) *routeFixture {
+	t.Helper()
 	f := &routeFixture{t: t, a: &devstack.MockModels{}, b: &devstack.MockModels{Name: "b"}}
 	var primary http.Handler = f.a
 	if wrap != nil {
@@ -60,8 +67,8 @@ func newRouteFixtureWithPrimary(t testing.TB, wrap func(http.Handler) http.Handl
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.store = resources.NewMemoryStore()
-	f.ledger = usageledger.NewMemoryStore()
+	f.store = store
+	f.ledger = ledger
 	f.h = NewConnectedHandler(f.store, runtime, func(*http.Request) (string, error) { return "tenant", nil }, nil, true)
 	f.h.PublicURL = "https://gateway.example"
 	f.h.Ledger = usageledger.NewRecorder(f.ledger, usageledger.WithErrorHandler(func(_ usageledger.Record, err error) { t.Errorf("ledger write failed: %v", err) }))
