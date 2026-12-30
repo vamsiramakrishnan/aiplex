@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
@@ -289,8 +290,53 @@ func compileOperation(s Surface, o Operation) (compiledOperation, error) {
 		remaining = remaining[match[1]:]
 	}
 	pattern += "$"
-	r, e := regexp.Compile(pattern)
+	r, e := compilePattern(pattern)
 	return compiledOperation{o, r, params}, e
+}
+
+// maxCompiledPatterns bounds compiledPatterns. The patterns are built from
+// surface fields that tenants set (base path, project, location, endpoint),
+// so the number of distinct patterns is not under the operator's control.
+// Two bounds apply: at most maxCompiledPatterns (4096) entries, and at most
+// maxCachedPatternBytes (512) bytes of pattern text each. The second is needed
+// because the base path and segment fields have no length limit, so the entry
+// count alone does not bound memory. A pattern past either bound is compiled
+// and used without being stored: the cache never evicts, so bypassing it costs
+// time, not memory.
+const (
+	maxCompiledPatterns   = 4096
+	maxCachedPatternBytes = 512
+)
+
+// compiledPatterns maps an exact pattern string to its compiled regexp. A
+// *regexp.Regexp is safe for concurrent use and is never modified after
+// compilation, so entries are shared between gateways. Only successful
+// compiles are stored.
+var compiledPatterns = struct {
+	sync.RWMutex
+	m map[string]*regexp.Regexp
+}{m: map[string]*regexp.Regexp{}}
+
+func compilePattern(pattern string) (*regexp.Regexp, error) {
+	if len(pattern) > maxCachedPatternBytes {
+		return regexp.Compile(pattern)
+	}
+	compiledPatterns.RLock()
+	r, ok := compiledPatterns.m[pattern]
+	compiledPatterns.RUnlock()
+	if ok {
+		return r, nil
+	}
+	r, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	compiledPatterns.Lock()
+	if _, ok := compiledPatterns.m[pattern]; !ok && len(compiledPatterns.m) < maxCompiledPatterns {
+		compiledPatterns.m[pattern] = r
+	}
+	compiledPatterns.Unlock()
+	return r, nil
 }
 func (g *Gateway) Surface() Surface { return cloneSurface(g.surface) }
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
