@@ -1,14 +1,23 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -25,7 +34,12 @@ type breakerFixture struct {
 
 func newBreakerFixture(t *testing.T, failures int) *breakerFixture {
 	t.Helper()
-	f := &breakerFixture{routeFixture: newRouteFixture(t), now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	return newBreakerFixtureWithPrimary(t, failures, nil)
+}
+
+func newBreakerFixtureWithPrimary(t *testing.T, failures int, wrap func(http.Handler) http.Handler) *breakerFixture {
+	t.Helper()
+	f := &breakerFixture{routeFixture: newRouteFixtureWithPrimary(t, wrap), now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
 	f.h.Breakers = routing.NewBreakers(f.clock)
 	f.h.AccessPoint.UpstreamBreaker = UpstreamBreakerOptions{Failures: failures, Cooldown: 30 * time.Second, MaxCooldown: 5 * time.Minute}
 	return f
@@ -284,6 +298,23 @@ func TestUpstreamWatchOutcome(t *testing.T) {
 	}
 }
 
+// TestBreakerLogShowsBothChanges: a probe can close and fail within a minute. A log that
+// only said "closed" would be wrong for the rest of the outage.
+func TestBreakerLogShowsBothChanges(t *testing.T) {
+	var out bytes.Buffer
+	previous := log.Logger
+	log.Logger = zerolog.New(&out)
+	defer func() { log.Logger = previous }()
+	l, b := newBreakerLog(), routing.NewBreakers(nil)
+	key := routing.BreakerKey("tenant", "r", "m", routing.Backend{SurfaceRef: "a", NativeModel: "m"})
+	for _, state := range []string{routing.StateHalfOpen, routing.StateClosed, routing.StateOpen, routing.StateHalfOpen, routing.StateClosed, routing.StateOpen} {
+		l.changed(b, key, state)
+	}
+	if got := out.String(); strings.Count(got, "\n") != 2 || strings.Count(got, "breaker closed") != 1 || strings.Count(got, "breaker opened") != 1 {
+		t.Fatalf("log:\n%s", got)
+	}
+}
+
 func TestBreakerLogIsRateLimited(t *testing.T) {
 	now := time.Unix(1000, 0)
 	l := newBreakerLog()
@@ -307,5 +338,140 @@ func TestBreakerLogIsRateLimited(t *testing.T) {
 		if got := retryAfterSeconds(wait); got != want {
 			t.Errorf("retryAfterSeconds(%s) = %s, want %s", wait, got, want)
 		}
+	}
+}
+
+// TestOneBackendBreakerProbeStreams: the answer of a probe takes long. From its
+// response head on, the other calls go through and the shared row is gone.
+func TestOneBackendBreakerProbeStreams(t *testing.T) {
+	const event = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":%s}]%s}\n\n"
+	for _, tc := range []struct {
+		name          string
+		other, breaks bool   // another call succeeds meanwhile; the answer breaks off
+		retryAfter    string // of the next call, "" when it goes through
+	}{
+		{"ends well", true, false, ""},
+		{"breaks off", false, true, "60"},
+		{"breaks off after another call has succeeded", true, true, "30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stream atomic.Bool
+			head, end := make(chan struct{}), make(chan bool)
+			defer close(end) // whatever fails here, the provider must not wait for ever
+			f := newBreakerFixtureWithPrimary(t, 1, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if !stream.Swap(false) {
+						next.ServeHTTP(w, r)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w, event, "null", "")
+					w.(http.Flusher).Flush()
+					close(head)
+					if !<-end {
+						panic(http.ErrAbortHandler)
+					}
+					_, _ = fmt.Fprintf(w, event+"data: [DONE]\n\n", `"stop"`, `,"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}`)
+				})
+			})
+			store := &sharedBreakerFake{}
+			f.h.AccessPoint.SharedBreakers = store
+			// The provider fails once, then answers.
+			backend := routing.Backend{SurfaceRef: "a", NativeModel: "m-fault-s503-n1"}
+			f.model(AccessPointModel{Name: "m", SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel})
+			f.open(t, 1)
+			f.advance(30 * time.Second)
+
+			stream.Store(true)
+			probe := make(chan *httptest.ResponseRecorder, 1)
+			go func() { probe <- f.chat(helloStream) }()
+			select {
+			case <-head:
+			case w := <-probe:
+				t.Fatalf("the probe did not reach the provider: %d %s", w.Code, w.Body)
+			}
+			breakers, key := f.h.routeBreakers(), routing.BreakerKey("tenant", "r", "m", backend)
+			wait.Until(t, 5*time.Second, "closed breaker and no shared row", func() bool {
+				return breakers.State(key).State == routing.StateClosed && store.rows() == 0
+			})
+			sent := 1 // what the mock provider got; the probe is answered before it
+			if tc.other {
+				sent++
+				if w := f.chat(hello); w.Code != http.StatusOK {
+					t.Fatalf("a call while the probe streams: %d %s", w.Code, w.Body)
+				}
+			}
+			end <- !tc.breaks
+			if w := <-probe; w.Code != http.StatusOK || strings.Contains(w.Body.String(), "[DONE]") == tc.breaks {
+				t.Fatalf("probe: %d %s", w.Code, w.Body)
+			}
+			if got := len(breakers.State(key).Recent); got != sent+1 {
+				t.Fatalf("%d outcomes for %d calls", got, sent+1)
+			}
+			if tc.retryAfter == "" {
+				if w := f.chat(hello); w.Code != http.StatusOK {
+					t.Fatalf("a call after the probe: %d %s", w.Code, w.Body)
+				}
+				return
+			}
+			f.expectRefused(t, tc.retryAfter, sent)
+			if store.rows() != 1 {
+				t.Fatal("the other replicas do not learn that the breaker is open again")
+			}
+		})
+	}
+}
+
+// TestOneBackendBreakerSessionHead: a provider that refuses a WebSocket handshake with
+// a 200 has not recovered.
+func TestOneBackendBreakerSessionHead(t *testing.T) {
+	for _, tc := range []struct {
+		protocol, method string
+		want             bool
+	}{
+		{WireOpenAIResponses, http.MethodGet, true},
+		{WireOpenAIResponses, http.MethodPost, false},
+		{WireOpenAIRealtime, http.MethodGet, true},
+		{WireGeminiLive, http.MethodGet, true},
+		{WireGenAI, http.MethodPost, false},
+	} {
+		if got := opensSession(tc.protocol, tc.method); got != tc.want {
+			t.Errorf("opensSession(%s, %s) = %v", tc.protocol, tc.method, got)
+		}
+	}
+
+	f := newBreakerFixtureWithPrimary(t, 1, func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "no session") })
+	})
+	c := providerConnection(t, f.aURL, modelapi.Provider{ID: modelapi.ProviderOpenAI}, modelapi.ProtocolOpenAIResponses, bearerRef, "openai.v1.responses", "openai.v1.responses-websocket")
+	c.Surface.ID, c.Surface.Models = "ws", []string{"m"}
+	c.Surface.WebSocket = &modelapi.WebSocketSessions{Metering: modelapi.SessionMeteringToken}
+	putProviderSurface(t, f.store, c)
+	f.model(AccessPointModel{Name: "m", SurfaceRef: "ws", NativeModel: "m"})
+	f.as(apUser("alice"), "llm:surface:ws:*", "llm:model:*")
+	var changes []string
+	f.h.Breakers.OnTransition = func(state string) { changes = append(changes, state) }
+	breakers, policy := f.h.routeBreakers(), f.h.AccessPoint.UpstreamBreaker.policy()
+	key := routing.BreakerKey("tenant", "r", "m", routing.Backend{SurfaceRef: "ws", NativeModel: "m"})
+	breakers.Record(key, policy, breakers.Allow(key, policy), routing.OutcomeUnavailable, http.StatusServiceUnavailable)
+	f.advance(30 * time.Second)
+
+	served := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(served)
+		f.router.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ap/r/v1/responses?model=m", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	<-served
+	if got := strings.Join(changes, ","); got != "open,half_open,open" {
+		t.Fatalf("changes %s", got)
+	}
+	if s := breakers.State(key); s.RetryAt == nil || s.RetryAt.Sub(f.clock()) != time.Minute {
+		t.Fatalf("a failed probe doubles the interval: %+v", s)
 	}
 }

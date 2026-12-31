@@ -515,7 +515,9 @@ that fails can hold back a complete answer. It never replaces a failure.
 While the breaker of a model's only backend is open, refuse its calls before
 quota admission and before anything is sent, and say when to try again. A rate
 limit of the provider, a caller that leaves or a refusal of AIPlex opens no
-breaker. Each failed probe keeps the breaker open longer.
+breaker. Each failed probe keeps the breaker open longer. The `2xx` response
+head of an HTTP probe lets the other calls through. If its answer breaks off
+before another call has ended well, the probe has failed.
 
 ### `upstream.failure` Say how an upstream call ended
 

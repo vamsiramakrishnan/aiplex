@@ -4,6 +4,19 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+### Changed
+
+- `AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN` defaults to `1m` instead of `5m`. After a long outage, an access-point model with one backend is tried again after at most a minute. Set `5m` to keep the previous limit. A longer `AIPLEX_UPSTREAM_BREAKER_COOLDOWN` needs no maximum of its own; it is then not doubled. The bundled alert `AIPlexCircuitBreakerOpen` now also fires for a breaker that keeps opening for less than two minutes.
+- The log line of a circuit breaker that closes is no longer left out when the breaker opened less than a minute before.
+
+### Fixed
+
+- After an outage, an access-point model with one backend no longer refuses other calls with `503 NO_BACKEND_AVAILABLE` while the first call streams its answer. The `2xx` response head of that probe now closes the [circuit breaker](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/reliability-and-routing.md#models-with-one-backend) and, with `AIPLEX_BREAKER_BACKEND=store`, deletes the shared deadline. If the answer breaks off before another call has ended well, the breaker opens again for twice as long, as after any failed probe. Models with `backends`, `routing` or `cache` are unchanged.
+
+### Upgrade
+
+Read [Upgrade from 2.5.1](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/compatibility.md#upgrade-from-251).
+
 ## [2.5.1] - 2026-12-31
 
 With a SQLite database file, a model call no longer waits behind the usage ledger's write: 1.8x faster with one caller and 2.9x with four callers at once in the in-process gateway benchmark. Behaviour is unchanged.

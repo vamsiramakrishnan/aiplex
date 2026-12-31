@@ -74,6 +74,9 @@ func (h *ConnectedHandler) serveOneBackend(w http.ResponseWriter, r, inner *http
 			return
 		}
 		watch := &upstreamWatch{}
+		if admission.Probe && !opensSession(protocol, r.Method) {
+			watch.onHead = func(status int) { admission = breakers.AcceptProbe(key, policy, admission, status) }
+		}
 		inner = inner.WithContext(context.WithValue(inner.Context(), upstreamWatchKey{}, watch))
 		// Deferred, so that an answer that breaks off and aborts the response
 		// still counts.
@@ -129,6 +132,14 @@ func retryAfterSeconds(wait time.Duration) string {
 	return strconv.FormatInt(max(1, int64(math.Ceil(wait.Seconds()))), 10)
 }
 
+// opensSession reports the routes that upgrade to a WebSocket, among them GET
+// /v1/responses, which has the wire of POST /v1/responses. A provider can refuse the
+// handshake with a 200, so the response head of a session proves nothing. The
+// Upgrade header does not decide, because the caller sets it.
+func opensSession(protocol, method string) bool {
+	return accessPointWebSocket(protocol) || (protocol == WireOpenAIResponses && method == http.MethodGet)
+}
+
 type upstreamWatchKey struct{}
 
 // upstreamWatch collects what the gateway saw of the provider, for the breaker:
@@ -139,6 +150,9 @@ type upstreamWatch struct {
 	dispatched bool
 	dispatch   modelapi.DispatchOutcome
 	broke      bool
+	// onHead, when set, receives the status of a response head before the answer
+	// goes to the caller.
+	onHead func(status int)
 }
 
 func upstreamWatchFrom(ctx context.Context) *upstreamWatch {
@@ -161,6 +175,9 @@ func (u *upstreamWatch) instrument(opts *modelapi.Options) {
 		u.mu.Lock()
 		u.dispatched, u.dispatch, u.broke = true, outcome, false
 		u.mu.Unlock()
+		if u.onHead != nil && outcome.Err == nil && !execution.CallerGone(ctx) {
+			u.onHead(outcome.Status)
+		}
 		if observe != nil {
 			observe(ctx, outcome)
 		}
@@ -209,7 +226,7 @@ func (u *upstreamWatch) outcome(ctx context.Context) (string, int) {
 // breakerLogInterval is how often at most one breaker is logged.
 const breakerLogInterval = time.Minute
 
-// breakerLog writes a line when a breaker opens or closes, at most one per
+// breakerLog writes a line when a breaker opens or closes, at most one of each per
 // breaker and interval. The lines that it leaves out are counted in the next.
 type breakerLog struct {
 	mu   sync.Mutex
@@ -250,7 +267,7 @@ func (l *breakerLog) changed(breakers *routing.Breakers, key, state string) {
 	if state != routing.StateOpen && state != routing.StateClosed {
 		return
 	}
-	ok, left := l.allow(key)
+	ok, left := l.allow(key + "\x00" + state)
 	if !ok {
 		return
 	}

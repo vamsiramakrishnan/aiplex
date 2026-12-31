@@ -337,7 +337,9 @@ What is shared and what is not:
   replica. Each replica sends its own probe after the cooldown, so a recovering
   provider sees one probe per replica, not one for the deployment.
 - A successful probe closes that replica's breaker and deletes the row, so
-  replicas that have not read the row yet do not open from it. A replica that
+  replicas that have not read the row yet do not open from it. For a model with
+  one backend the response head of the probe is enough; if its answer then breaks
+  off, the replica writes a new row. A replica that
   already took the deadline stays open until its own deadline (at most the
   policy's longest cooldown) and then sends its own probe. If the delete is lost,
   a replica that had not read the row can still open until the old deadline.
@@ -374,7 +376,7 @@ settings apply to the whole process:
 | --- | --- | --- |
 | `AIPLEX_UPSTREAM_BREAKER_FAILURES` | `5` | Consecutive failures of the provider that open the breaker, at most 1000. `0` turns it off. |
 | `AIPLEX_UPSTREAM_BREAKER_COOLDOWN` | `30s` | How long it stays open before one probe is let through, `1s` to `1h`. |
-| `AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN` | `5m` | Each probe that fails doubles the time, up to this, which is at least the cooldown and at most `1h`. Set it to the cooldown to keep the time fixed. |
+| `AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN` | `1m`, or the cooldown if that is longer | Each probe that fails doubles the time, up to this, which is at least the cooldown and at most `1h`. Set it to the cooldown to keep the time fixed. |
 
 These count as failures of the provider: its `500`, `502`, `503`, `504` and `529`; a
 connection that could not be made, or that broke or reached a time limit before
@@ -397,11 +399,14 @@ is recorded like the other refusals of an access point: one ledger record with
 `error_class` `breaker_open` and `not_sent`, without a price, and it counts in
 `aiplex.routing.breaker.refusals`. After the cooldown one call is sent as the
 probe; others that arrive meanwhile are refused with `Retry-After: 1`. Its success
-closes the breaker, and its failure opens it again for twice as long. A probe that
-AIPlex refuses before sending, or whose caller leaves, decides nothing, and the
-next call is the probe. Opening and closing are logged (a warning and an
-information line naming the tenant, access point, model and surface), at most once
-a minute per breaker; `lines_left_out` counts the lines that were not written.
+closes the breaker, and its failure opens it again for twice as long. The `2xx`
+response head of an HTTP call is enough to close it, so the others do not wait
+until a long answer has been streamed. If that answer breaks off before another
+call has ended well, the probe has failed after all. A probe that AIPlex refuses
+before sending, or whose caller leaves before the response head, decides nothing,
+and the next call is the probe. Opening and closing are logged (a warning and an
+information line naming the tenant, access point, model and surface), each at most
+once a minute per breaker; `lines_left_out` counts the lines that were not written.
 
 Limits:
 

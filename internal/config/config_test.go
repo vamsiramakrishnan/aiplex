@@ -229,14 +229,22 @@ func TestUpstreamBreakerSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.UpstreamBreakerFailures != 5 || c.UpstreamBreakerCooldown != 30*time.Second || c.UpstreamBreakerMaxCooldown != 5*time.Minute {
+	if c.UpstreamBreakerFailures != 5 || c.UpstreamBreakerCooldown != 30*time.Second || c.UpstreamBreakerMaxCooldown != time.Minute {
 		t.Fatalf("defaults: %d %s %s", c.UpstreamBreakerFailures, c.UpstreamBreakerCooldown, c.UpstreamBreakerMaxCooldown)
+	}
+	// A cooldown above the default maximum needs no maximum of its own.
+	t.Setenv("AIPLEX_UPSTREAM_BREAKER_COOLDOWN", "2m")
+	if c, err = Load(context.Background()); err != nil || c.UpstreamBreakerMaxCooldown != 2*time.Minute {
+		t.Fatalf("cooldown alone: %+v %v", c, err)
 	}
 	// 0 failures turns the breaker off; a cooldown without backoff is allowed.
 	t.Setenv("AIPLEX_UPSTREAM_BREAKER_FAILURES", "0")
-	t.Setenv("AIPLEX_UPSTREAM_BREAKER_COOLDOWN", "1m")
-	t.Setenv("AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN", "1m")
-	if c, err = Load(context.Background()); err != nil || c.UpstreamBreakerFailures != 0 || c.UpstreamBreakerMaxCooldown != time.Minute {
+	t.Setenv("AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN", "2m")
+	if c, err = Load(context.Background()); err != nil || c.UpstreamBreakerFailures != 0 || c.UpstreamBreakerMaxCooldown != 2*time.Minute {
 		t.Fatalf("off: %+v %v", c, err)
+	}
+	t.Setenv("AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN", "1m")
+	if _, err = Load(context.Background()); err == nil {
+		t.Fatal("a maximum below the cooldown is refused, also below the default")
 	}
 }

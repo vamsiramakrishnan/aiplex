@@ -15,6 +15,21 @@ A patch may correct behaviour that allowed an unauthorised request, accepted inv
 
 The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
 
+## Upgrade from 2.5.1
+
+This section also applies when you upgrade from 2.3.3 or any later version. From
+2.3.3 or 2.4.0, also read the section of your version. The change needs no database
+migration, and replicas with and without it can run side by side.
+
+- **Circuit breaker of models with one backend:** when its probes keep failing, a
+  model is now tried again after at most `1m` instead of `5m`. Set
+  `AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN` to `5m` to keep the previous limit. A
+  deployment that sets only `AIPLEX_UPSTREAM_BREAKER_COOLDOWN`, to more than `1m`,
+  keeps that cooldown, but it no longer doubles.
+- **Alert:** if you use `deploy/observability/prometheus-rules.yaml`, load it again.
+  With the shorter limit, the previous `AIPlexCircuitBreakerOpen` misses outages in
+  which no single opening lasts two minutes.
+
 ## Upgrade from 2.4.0
 
 Upgrade every replica that handles hook policy writes before allowing older
