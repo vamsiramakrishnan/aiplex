@@ -138,7 +138,7 @@ func (a *resourceAdapter) ListPage(ctx context.Context, tenant, kind string, q r
 		}
 		query += fmt.Sprintf(` ORDER BY %s ASC LIMIT ?`, col)
 		args = append(args, limit+1)
-		rows, qerr := a.s.db.QueryContext(ctx, a.s.rebind(query), args...)
+		rows, qerr := a.s.reads().QueryContext(ctx, a.s.rebind(query), args...)
 		if qerr != nil {
 			return resources.Page{}, qerr
 		}

@@ -237,6 +237,10 @@ func sharedAgentWithReports(t *testing.T, spec string, answered, reports int) *s
 		Window: budgets.Window{Kind: "rolling", Hours: 1}, Members: budgets.Members{Providers: []string{"aiplex-agent"}},
 	})
 	asVerifiedQuotaUser(env, apQuotaNow, "alice", nil, []string{"eng"}, "a2a:agent:helper:*", "llm:surface:*", "llm:model:*")
+	// The credential expires an hour after apQuotaNow, which is the start of
+	// the hour the package began in: judge it at that time, not by the wall
+	// clock, or a run that crosses the next hour finds it expired.
+	env.h.authorizationClock = func() time.Time { return apQuotaNow }
 	tenant := host.tenants["tenant-a"]
 	var err error
 	if tenant.engine, err = quotaplex.NewEngine(tenant.policy, &fewReports{Store: host.store, left: reports}, host.clock); err != nil {

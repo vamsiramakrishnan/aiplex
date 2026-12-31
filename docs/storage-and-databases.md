@@ -7,7 +7,7 @@ AIPlex supports memory, SQLite, PostgreSQL and Firestore through the same regist
 | Backend | Persistence and transactions | Query behavior | Validation boundary |
 | --- | --- | --- | --- |
 | `memory` | Process-local state. A restart loses data. Quota mutations are serialized within that process. | In-memory filtering with tenant and record-count bounds. | Used by unit tests and the default local stack. Refused for production QuotaPlex. |
-| `sqlite` | Pure-Go SQLite, WAL mode, one connection per store, immediate write transactions by default and a 5-second busy timeout. | Indexed usage projections apply every current usage filter before JSON decoding; audit free-text filtering remains bounded in Go. | File reopen, CAS, concurrent admission and ledger contracts are tested against SQLite. No throughput limit has been qualified. |
+| `sqlite` | Pure-Go SQLite, WAL mode, one writing connection per store and up to four read connections for resources, immediate write transactions by default and a 5-second busy timeout. | Indexed usage projections apply every current usage filter before JSON decoding; audit free-text filtering remains bounded in Go. | File reopen, CAS, concurrent admission and ledger contracts are tested against SQLite. No throughput limit has been qualified. |
 | `postgres` | The shared SQL adapter uses `pgx`. Admission, dispatch and settlement of managed calls lock the quota records they change (`READ COMMITTED` with row locks), so calls that share a budget [wait for each other](production-qualification.md#calls-that-share-one-budget) for one commit instead of failing. Resource writes lock the row they change in the same way. Quota administration and the audit log use `SERIALIZABLE` and repeat a failed transaction up to 12 times with a short random wait. PostgreSQL 13 or newer is required. | Indexed usage projections and membership tables; canonical records are JSON in `TEXT` columns. | Local PostgreSQL 17.12 migration, advisory lock, projection and CAS tests run under the race detector. Managed PostgreSQL failover and deployment capacity remain unqualified. |
 | `firestore` | Native transactions; quota transactions retain the package's bounded record count. | Tenant-scoped ordered scans, with a continuation cursor when the filter scan bound is reached. | Transaction and recovery tests exist for the official emulator. Managed Firestore is not qualified by those tests. |
 
@@ -35,7 +35,21 @@ reading a snapshot. This avoids a stale reader failing with
 still allow a peer to write. An explicit `_txlock` option keeps its configured
 behavior. Use the default for ordinary file paths.
 
-Callers can cancel while waiting for the pool's single connection. SQLite's
+A file database in WAL mode has a second pool of up to four connections with
+`query_only` on and a 5-second busy timeout. Only resource reads outside a
+transaction use it: get, list and the kind fingerprints. They run while the
+writer commits, and they see every write that has committed. Writes,
+transactions, quota, replay claims, usage, audit and sessions stay on the
+single writing connection. An in-memory database, a `cache=shared` URI and a
+database that did not enter WAL mode, and one opened with
+`_pragma=locking_mode(EXCLUSIVE)`, keep one connection for everything. Path
+options apply to the read connections too, except the busy timeout, journal
+mode, auto vacuum and `query_only` settings. Startup fails if the read
+connections cannot read the file. SQLite cannot reset a WAL file while a
+reader is inside it, so constant reads can delay a checkpoint and let the file
+grow. This has not been measured under sustained load.
+
+Callers can cancel while waiting for a pool connection. SQLite's
 own lock wait can still consume the native busy timeout. Do not use the WAL
 file as shared storage across hosts. For multi-host deployments, use a shared
 database and run the [failure drills](operations-resilience.md).
