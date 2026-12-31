@@ -1,8 +1,12 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.1/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.2/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [2.5.2] - 2026-12-31
+
+After an outage, AIPlex resumes traffic as soon as the backend accepts a probe. This release also frees concurrency slots held by completed nested calls and fixes quota configuration copies after a policy handover.
 
 ### Changed
 
@@ -11,15 +15,15 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ### Fixed
 
-- Nested calls share the place of their parent in a limit on open calls. If the provider ended the call of the parent without a usage report (`provider_ended`) while one of them was still running, the place is now free again when the last of them is over. Since 2.3.3 it stayed taken until the parent was settled, so the limit refused calls that it had room for: for good, if nobody reconciled the parent and `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` was off. The next recovery pass also frees the places that earlier releases kept. This concerns programs that embed [QuotaPlex](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/quotaplex-core.md) and nest calls. The API nests calls only for shared agents, whose own call no provider can end.
-- `aiplex db migrate --scope config` copies the quota policies, quarantined bindings and allocations to a target with the same active policy, also after that target has [handed over a policy](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/quotaplex-integration.md#roll-out-a-changed-policy). Since 2.3.3 it took the record of such a handover, which `values-ha.yaml` turns on, for another active policy: it left them out and reported that the target has an active quota configuration of its own. If that was wrong for a copy of yours, run it again.
-- After an outage, an access-point model with one backend no longer refuses other calls with `503 NO_BACKEND_AVAILABLE` while the first call streams its answer. The `2xx` response head of that probe now closes the [circuit breaker](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/reliability-and-routing.md#models-with-one-backend) and, with `AIPLEX_BREAKER_BACKEND=store`, deletes the shared deadline. If the answer breaks off before another call has ended well, the breaker opens again for twice as long, as after any failed probe. Models with `backends`, `routing` or `cache` are unchanged.
-- The [circuit breaker](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/reliability-and-routing.md#circuit-breakers) learns at once that the provider has opened a WebSocket session. Before, it learned that only when the session ended, or not at all. After an outage, a session that was the probe therefore kept other calls away from the backend until it ended: they got `503 NO_BACKEND_AVAILABLE`, or went to the next backend if there was one. Now the opened session closes the breaker. Any other opened session takes back the sessions that did not open before it, which used to add up. Failures of other calls still count, and how a session ends still changes nothing.
+- Nested calls share the place of their parent in a limit on open calls. If the provider ended the call of the parent without a usage report (`provider_ended`) while one of them was still running, the place is now free again when the last of them is over. Since 2.3.3 it stayed taken until the parent was settled, so the limit refused calls that it had room for: for good, if nobody reconciled the parent and `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` was off. The next recovery pass also frees the places that earlier releases kept. This concerns programs that embed [QuotaPlex](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.2/docs/quotaplex-core.md) and nest calls. The API nests calls only for shared agents, whose own call no provider can end.
+- `aiplex db migrate --scope config` copies the quota policies, quarantined bindings and allocations to a target with the same active policy, also after that target has [handed over a policy](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.2/docs/quotaplex-integration.md#roll-out-a-changed-policy). Since 2.3.3 it took the record of such a handover, which `values-ha.yaml` turns on, for another active policy: it left them out and reported that the target has an active quota configuration of its own. If that was wrong for a copy of yours, run it again.
+- After an outage, an access-point model with one backend no longer refuses other calls with `503 NO_BACKEND_AVAILABLE` while the first call streams its answer. The `2xx` response head of that probe now closes the [circuit breaker](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.2/docs/reliability-and-routing.md#models-with-one-backend) and, with `AIPLEX_BREAKER_BACKEND=store`, deletes the shared deadline. If the answer breaks off before another call has ended well, the breaker opens again for twice as long, as after any failed probe. Models with `backends`, `routing` or `cache` are unchanged.
+- The [circuit breaker](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.2/docs/reliability-and-routing.md#circuit-breakers) learns at once that the provider has opened a WebSocket session. Before, it learned that only when the session ended, or not at all. After an outage, a session that was the probe therefore kept other calls away from the backend until it ended: they got `503 NO_BACKEND_AVAILABLE`, or went to the next backend if there was one. Now the opened session closes the breaker. Any other opened session takes back the sessions that did not open before it, which used to add up. Failures of other calls still count, and how a session ends still changes nothing.
 - For models with `backends`, `routing` or `cache`, a WebSocket session that AIPlex refused after the upgrade, before it asked the provider, was recorded as `ok` and counted as a success for the breaker. It is now recorded as `not_granted`, `capacity_refused` or `refused`, and does not count. For a model with one backend, a `101` without a valid handshake no longer counts as a success.
 
 ### Upgrade
 
-Read [Upgrade from 2.5.1](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/compatibility.md#upgrade-from-251).
+Read [Upgrade from 2.5.1](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.2/docs/compatibility.md#upgrade-from-251).
 
 ## [2.5.1] - 2026-12-31
 
@@ -1146,7 +1150,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.1...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.2...HEAD
+[2.5.2]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.1...v2.5.2
 [2.5.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.1...v2.5.0
 [2.4.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.0...v2.4.1
