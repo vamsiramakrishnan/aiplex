@@ -524,6 +524,7 @@ CONTRACTS = {
             "TestAbortKeepsLedgerAndBreaker",
             "TestOneBackendBreakerOpensRefusesAndCloses", "TestOneBackendBreakerRefusesBeforeQuota",
             "TestOneBackendBreakerIgnoresWhatIsNoProviderFailure", "TestRoutedBreakerSkipsOpenBackendAndSaysWhenToRetry",
+            "TestOneBackendBreakerProbeStreams", "TestOneBackendBreakerSessionHead",
         ),
         "pkg/providerlimits": (
             "TestHalfOpenAdmitsExactlyOneProbeUnderConcurrency", "TestUnansweredProbeIsReleasedOrExpires",
@@ -531,6 +532,7 @@ CONTRACTS = {
         "pkg/routing": (
             "TestAffinityInterrogateBreakerFailoverAndHalfOpenRecoveryWithFakeClock",
             "TestBreakerLifecycleWithBackoff", "TestBreakerConcurrentProbe", "TestBreakerProbeEndedWithoutAnswerFreesTheProbe",
+            "TestBreakerAcceptProbe", "TestBreakerAcceptsOnlyTheProbeWithSuccess",
         ),
     },
     "upstream.failure": {

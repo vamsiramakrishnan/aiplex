@@ -337,7 +337,9 @@ What is shared and what is not:
   replica. Each replica sends its own probe after the cooldown, so a recovering
   provider sees one probe per replica, not one for the deployment.
 - A successful probe closes that replica's breaker and deletes the row, so
-  replicas that have not read the row yet do not open from it. A replica that
+  replicas that have not read the row yet do not open from it. For a model with
+  one backend the response head of the probe is enough; if its answer then breaks
+  off, the replica writes a new row. A replica that
   already took the deadline stays open until its own deadline (at most the
   policy's longest cooldown) and then sends its own probe. If the delete is lost,
   a replica that had not read the row can still open until the old deadline.
@@ -397,11 +399,14 @@ is recorded like the other refusals of an access point: one ledger record with
 `error_class` `breaker_open` and `not_sent`, without a price, and it counts in
 `aiplex.routing.breaker.refusals`. After the cooldown one call is sent as the
 probe; others that arrive meanwhile are refused with `Retry-After: 1`. Its success
-closes the breaker, and its failure opens it again for twice as long. A probe that
-AIPlex refuses before sending, or whose caller leaves, decides nothing, and the
-next call is the probe. Opening and closing are logged (a warning and an
-information line naming the tenant, access point, model and surface), at most once
-a minute per breaker; `lines_left_out` counts the lines that were not written.
+closes the breaker, and its failure opens it again for twice as long. The `2xx`
+response head of an HTTP call is enough to close it, so the others do not wait
+until a long answer has been streamed. If that answer breaks off before another
+call has ended well, the probe has failed after all. A probe that AIPlex refuses
+before sending, or whose caller leaves before the response head, decides nothing,
+and the next call is the probe. Opening and closing are logged (a warning and an
+information line naming the tenant, access point, model and surface), each at most
+once a minute per breaker; `lines_left_out` counts the lines that were not written.
 
 Limits:
 

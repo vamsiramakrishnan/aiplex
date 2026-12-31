@@ -221,6 +221,9 @@ func TestBreakerConcurrentUse(t *testing.T) {
 					probes[k].Add(-1)
 				}
 				outcome := outcomes[(worker*7+i)%len(outcomes)]
+				if i%3 == 0 {
+					a = b.AcceptProbe(key, e, a, 200)
+				}
 				if i%11 == 0 {
 					b.Release(key, a)
 				} else {
@@ -242,5 +245,96 @@ func TestBreakerConcurrentUse(t *testing.T) {
 	}
 	if transitions.Load() == 0 {
 		t.Fatal("no breaker changed state; the test does not exercise it")
+	}
+}
+
+// TestBreakerAcceptProbe: the 2xx response head of a probe lets the others through.
+// The backoff is only forgotten once an attempt has ended well.
+func TestBreakerAcceptProbe(t *testing.T) {
+	e, key := upstreamPolicy(), "k"
+	for _, tc := range []struct {
+		name     string
+		then     func(t *testing.T, b *Breakers, probe Admission)
+		state    string
+		failures int
+		next     time.Duration // how long the next opening lasts
+	}{
+		{"it ends well", func(_ *testing.T, b *Breakers, probe Admission) {
+			b.Record(key, e, probe, OutcomeOK, 200)
+		}, StateClosed, 0, 30 * time.Second},
+		{"its caller leaves", func(_ *testing.T, b *Breakers, probe Admission) {
+			b.Record(key, e, probe, OutcomeClientDisconnected, 200)
+		}, StateClosed, 0, time.Minute},
+		{"it breaks off", func(_ *testing.T, b *Breakers, probe Admission) {
+			b.Record(key, e, probe, OutcomeStreamAborted, 200)
+		}, StateOpen, 1, time.Minute},
+		{"it breaks off after another attempt has ended well", func(_ *testing.T, b *Breakers, probe Admission) {
+			b.Record(key, e, b.Allow(key, e), OutcomeOK, 200)
+			b.Record(key, e, probe, OutcomeStreamAborted, 200)
+		}, StateClosed, 1, 30 * time.Second},
+		{"the others fail first", func(t *testing.T, b *Breakers, probe Admission) {
+			fail(t, b, key, e, 5)
+			b.Record(key, e, probe, OutcomeOK, 200) // too late to count
+		}, StateOpen, 5, time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &fakeClock{now: time.Unix(1000, 0)}
+			b := NewBreakers(clock.Now)
+			var changes []string
+			b.OnTransition = func(state string) { changes = append(changes, state) }
+			fail(t, b, key, e, 5)
+			clock.Add(30 * time.Second)
+			probe := b.AcceptProbe(key, e, b.Allow(key, e), 200)
+			if got := strings.Join(changes, ","); got != "open,half_open,closed" {
+				t.Fatalf("changes %s", got)
+			}
+			if a := b.Allow(key, e); !a.Allowed || a.Probe {
+				t.Fatalf("the others wait for the end of the probe: %+v", a)
+			}
+			tc.then(t, b, probe)
+			s := b.State(key)
+			if s.State != tc.state || s.ConsecutiveFailures != tc.failures {
+				t.Fatalf("state %+v", s)
+			}
+			if s.State == StateClosed {
+				fail(t, b, key, e, 5-tc.failures)
+			}
+			if a := b.Allow(key, e); a.Allowed || a.RetryAfter != tc.next {
+				t.Fatalf("next opening %+v, want %s", a, tc.next)
+			}
+		})
+	}
+}
+
+func TestBreakerAcceptsOnlyTheProbeWithSuccess(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(1000, 0)}
+	b := NewBreakers(clock.Now)
+	e, key := upstreamPolicy(), "k"
+	fail(t, b, key, e, 5)
+	clock.Add(30 * time.Second)
+	earlier := b.Allow(key, e)
+	b.Release(key, earlier)
+	probe := b.Allow(key, e)
+	for _, tc := range []struct {
+		name, key string
+		e         Effective
+		a         Admission
+		status    int
+	}{
+		{"a failure", key, e, probe, 503},
+		{"a client error", key, e, probe, 400},
+		{"a handshake", key, e, probe, 101},
+		{"an earlier probe", key, e, earlier, 200},
+		{"no probe", key, e, Admission{Allowed: true, gen: probe.gen}, 200},
+		{"another backend", "other", e, probe, 200},
+		{"no breaker", key, Effective{}, probe, 200},
+	} {
+		if got := b.AcceptProbe(tc.key, tc.e, tc.a, tc.status); got != tc.a || b.State(key).State != StateHalfOpen {
+			t.Errorf("%s closed the breaker: %+v %+v", tc.name, got, b.State(key))
+		}
+	}
+	accepted := b.AcceptProbe(key, e, probe, 200)
+	if accepted == probe || b.State(key).State != StateClosed || b.AcceptProbe(key, e, accepted, 200) != accepted {
+		t.Fatalf("the probe is accepted once: %+v %+v", accepted, b.State(key))
 	}
 }

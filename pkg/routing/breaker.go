@@ -49,6 +49,8 @@ type breaker struct {
 	// adopted is the last deadline from another replica this breaker has
 	// taken into account.
 	adopted time.Time
+	// onTrial is set from the response head of a probe until an attempt ends well.
+	onTrial bool
 }
 
 // Breakers holds the circuit breakers of one process. State is in memory
@@ -98,6 +100,8 @@ type Admission struct {
 	// while a probe is under way, whose answer decides.
 	RetryAfter time.Duration
 	gen        uint64
+	// accepted marks a probe whose response head has closed the breaker.
+	accepted bool
 }
 
 func (s *Breakers) nextGen() uint64 {
@@ -170,7 +174,7 @@ func (s *Breakers) Allow(key string, e Effective) Admission {
 
 // Adopt takes over another replica's open deadline for key: the breaker stays
 // open until then, for at most the policy's longest cooldown from now. It never
-// shortens an open breaker or interrupts a running probe. A deadline value
+// shortens an open breaker or interrupts an undecided probe. A deadline value
 // counts once, so one far in the future cannot keep being renewed. OnTransition
 // and OnChange are not called: the caller would publish the deadline again.
 func (s *Breakers) Adopt(key string, e Effective, until time.Time) {
@@ -195,6 +199,30 @@ func (s *Breakers) Adopt(key string, e Effective, until time.Time) {
 		return
 	}
 	b.state, b.opened, b.openFor, b.gen = StateOpen, now, wait, s.nextGen()
+}
+
+// AcceptProbe closes a half-open breaker on the 2xx response head of its probe, so
+// that other attempts need not wait until the answer has ended. The end is recorded
+// with the admission that it returns. Until an attempt has ended well, the backend
+// is on trial: if this one fails after all, the breaker opens again like after any
+// failed probe. Another status, or an admission that is not the current probe,
+// changes nothing and is returned as it is.
+func (s *Breakers) AcceptProbe(key string, e Effective, a Admission, upstreamStatus int) Admission {
+	if !e.Breaker || !a.Probe || UpstreamStatusClass(upstreamStatus) != OutcomeOK {
+		return a
+	}
+	s.mu.Lock()
+	b := s.m[key]
+	if b == nil || b.gen != a.gen {
+		s.mu.Unlock()
+		return a
+	}
+	b.state, b.failures, b.probing, b.onTrial = StateClosed, 0, false, true
+	b.touched, b.gen = s.now(), s.nextGen()
+	a = Admission{Allowed: true, State: StateClosed, gen: b.gen, accepted: true}
+	s.mu.Unlock()
+	s.transitioned(key, StateClosed)
+	return a
 }
 
 // Record reports an attempt's outcome. A breaker failure counts towards the
@@ -226,14 +254,15 @@ func (s *Breakers) Record(key string, e Effective, a Admission, outcome string, 
 		if b.state != StateClosed {
 			transition = StateClosed
 		}
-		b.state, b.failures = StateClosed, 0
+		b.state, b.failures, b.onTrial = StateClosed, 0, false
 		if a.Probe {
 			b.gen = s.nextGen()
 		}
 	case e.counts(outcome):
 		b.failures++
 		switch {
-		case b.state == StateHalfOpen:
+		case b.state == StateHalfOpen, b.onTrial && (a.accepted || b.failures >= e.BreakerFailures):
+			// Nothing has ended well since the breaker was open: the backoff goes on.
 			b.state, b.opened, b.openFor, b.gen = StateOpen, now, e.reopenFor(b.openFor), s.nextGen()
 			transition = StateOpen
 		case b.state == StateClosed && b.failures >= e.BreakerFailures:
