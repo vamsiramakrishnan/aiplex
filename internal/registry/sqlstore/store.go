@@ -35,6 +35,7 @@ const (
 // Store backs all AIPlex persistence interfaces on SQLite or PostgreSQL.
 type Store struct {
 	db            *sql.DB
+	reader        *sql.DB // SQLite file in WAL: plain reads; else nil
 	dialect       Dialect
 	nonceAttempts atomic.Uint64
 	quotaLanes    quotaLanes
@@ -81,7 +82,8 @@ type Option func(*openOptions)
 
 type openOptions struct{ pool PoolConfig }
 
-// WithPool sets the PostgreSQL pool. SQLite always uses one connection.
+// WithPool sets the PostgreSQL pool. SQLite always writes on one connection; a
+// file database reads resources on up to four more.
 func WithPool(p PoolConfig) Option { return func(o *openOptions) { o.pool = p } }
 
 // Open connects to SQLite or PostgreSQL, configures connection pooling and
@@ -130,7 +132,7 @@ func Open(ctx context.Context, dialect Dialect, dsn string, opts ...Option) (*St
 		return nil, fmt.Errorf("open %s store: %w", dialect, err)
 	}
 	if dialect == DialectSQLite {
-		// One connection serializes access to :memory: and WAL databases.
+		// One connection serializes writes, and all access to :memory:.
 		// The pool respects waiting callers' cancellations. An extra mutex
 		// would block cancelled operations until the current writer returns.
 		db.SetMaxOpenConns(1)
@@ -174,6 +176,10 @@ func Open(ctx context.Context, dialect Dialect, dsn string, opts ...Option) (*St
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate %s schema: %w", dialect, err)
 	}
+	if err := s.openReader(ctx, dsn); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open %s read connections: %w", dialect, err)
+	}
 	return s, nil
 }
 
@@ -188,12 +194,17 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.db.PingContext(ctx)
 }
 
-// Close closes the cached statements and the underlying database pool.
+// Close closes the cached statements and the underlying database pools, the
+// writer's last so that it checkpoints the WAL.
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	return errors.Join(s.statements.close(), s.db.Close())
+	err := s.statements.close()
+	if s.reader != nil {
+		err = errors.Join(err, s.reader.Close())
+	}
+	return errors.Join(err, s.db.Close())
 }
 
 // ModuleResources returns the SQL-backed resources.Store adapter.
