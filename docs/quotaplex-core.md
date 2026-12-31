@@ -160,10 +160,11 @@ so the usage ledger can distinguish it from a provider charge of zero.
 
 Nested managed calls can share an active parent's concurrency permit without
 reserving another slot. The child plan pins `owner_attempt_id` to the original
-owner, and that owner records a reference for each live descendant. Finishing
-the parent's request accounting does not free a permit still used by an admitted,
-dispatching or unknown child. The final child settlement or undispatched abort
-releases it. Siblings and nested descendants keep separate request, rate and
+owner, and that owner records a reference for each live descendant. The parent's own
+end does not free a permit still used by an admitted, dispatching or unknown child,
+whether the parent was settled, aborted or ended by its provider without a usage report
+(`provider_ended`). The permit goes back when the last child has ended in one of these
+ways. Siblings and nested descendants keep separate request, rate and
 spending accounting; only the matching concurrency permit is shared.
 
 **Upgrade boundary:** plans written before shared permit ownership was recorded

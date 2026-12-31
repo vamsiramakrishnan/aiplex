@@ -66,8 +66,10 @@ type quotaHead struct {
 	TenantConfiguration string              `json:"tenant_configuration_digest"`
 }
 
+// quotaHeads reads what is active. A handover keeps the policies that it replaced in a
+// second policy-head, which says nothing about the active one.
 func quotaHeads(ctx context.Context, q querier) (map[quotaHead]bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT tenant_id, kind, value_json FROM quota_records WHERE kind IN ('policy-head', 'quota-host-config')`)
+	rows, err := q.QueryContext(ctx, `SELECT tenant_id, kind, value_json FROM quota_records WHERE kind IN ('policy-head', 'quota-host-config') AND id = 'active'`)
 	if err != nil {
 		return nil, err
 	}

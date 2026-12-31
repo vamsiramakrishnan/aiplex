@@ -616,7 +616,8 @@ Who ended the call decides about its place in the limits on open calls:
 
 - **The provider, tool server or agent** (reason `provider_ended`): it answered with an
   error or without usage, reported an error in its stream, or the connection to it broke.
-  The call is over, and its place is free at once.
+  The call is over, and its place is free at once, or when the last
+  [nested call](quotaplex-core.md) that shares it is over.
 - **The caller, a time limit or AIPlex.** The call may still run at the provider, so it keeps
   its place, like the calls of a lost replica. A caller at the limit gets
   `429 QUOTA_CONCURRENCY_EXHAUSTED`, even if it no longer waits for any of its calls.

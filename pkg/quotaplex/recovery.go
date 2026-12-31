@@ -684,6 +684,13 @@ func (r *Recovery) recoverAttempt(ctx context.Context, tenant string, attempt *o
 	}
 	settled := false
 	switch {
+	case attempt.hasIdlePermit():
+		// The next pass goes on with the usage.
+		if err := r.engine.releaseIdlePermits(ctx, tenant, attempt.id); err != nil {
+			recoveryFailure(report, attempt.id, err)
+		} else {
+			report.Pending++
+		}
 	case attempt.evidence != nil:
 		// Accepted usage settles the attempt and nothing else may. RunOnce does
 		// that; doing it here too covers an event that is not on its list.

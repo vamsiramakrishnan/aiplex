@@ -633,8 +633,9 @@ model aliases and the configured civil window across daylight saving time.
 Wait for every limiting rate bucket. A denial cannot spend scheduling credit.
 A late abort cannot revive an expired loan. Return shared concurrency only
 once when its last owner finishes. A call that the provider ended returns its
-places even if its usage is unknown. One that its caller, a time limit or AIPlex
-ended may still run, and keeps them. Use the same immutable policy generation
+places even if its usage is unknown. A place that nested calls still share goes
+back with the last of them. A call that its caller, a time limit or AIPlex
+ended may still run, and keeps its places. Use the same immutable policy generation
 to decide which access points and meters apply. A changed input or exported
 copy cannot change that decision. Reject stale generations before dispatch.
 Prefer the matching access point over an authorized payer route. Reject
@@ -703,9 +704,10 @@ cannot store, before the target changes. Compare the copy with the source in
 the transaction that replaces the target, and fail when the source changed
 meanwhile. Every table is either copied, derived or named as left out, and so
 is every kind of quota record in a copy of the configuration. A new one cannot
-be forgotten. An export says what its bundle holds and what it does not. An
-import can be repeated until it is complete, and an access point that waits for
-the rest admits nobody.
+be forgotten. The target keeps its quota decisions only while another policy or
+host configuration is active there. An export says what its bundle holds and what
+it does not. An import can be repeated until it is complete, and an access point
+that waits for the rest admits nobody.
 
 ### `recovery.modules` Keep independent capabilities available
 

@@ -57,9 +57,9 @@ The role alone does not grant the read.
 
 An attempt's `plan.concurrency[].owner_attempt_id` identifies an inherited permit.
 The owner's `concurrency_references` map counts live descendants by concurrency
-key. An owner may be `settled` or `aborted` while those references keep its permit
-reserved. Reconcile the child whose provider work remains unknown; parent
-completion alone cannot release its exposure. See the
+key. An owner may be `settled`, `aborted` or `unknown` with the reason `provider_ended`
+while those references keep its permit reserved. Reconcile the child whose provider
+work remains unknown; parent completion alone cannot release its exposure. See the
 [shared-permit upgrade boundary](quotaplex-core.md) before upgrading an existing
 deployment with active nested attempts.
 
