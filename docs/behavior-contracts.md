@@ -633,8 +633,9 @@ model aliases and the configured civil window across daylight saving time.
 Wait for every limiting rate bucket. A denial cannot spend scheduling credit.
 A late abort cannot revive an expired loan. Return shared concurrency only
 once when its last owner finishes. A call that the provider ended returns its
-places even if its usage is unknown. One that its caller, a time limit or AIPlex
-ended may still run, and keeps them. Use the same immutable policy generation
+places even if its usage is unknown. A place that nested calls still share goes
+back with the last of them. A call that its caller, a time limit or AIPlex
+ended may still run, and keeps its places. Use the same immutable policy generation
 to decide which access points and meters apply. A changed input or exported
 copy cannot change that decision. Reject stale generations before dispatch.
 Prefer the matching access point over an authorized payer route. Reject

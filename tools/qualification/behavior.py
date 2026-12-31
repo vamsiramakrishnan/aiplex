@@ -707,6 +707,8 @@ CONTRACTS = {
             "TestSharedConcurrencyConcurrentCompletionReleasesOnce",
             "TestCallEndedByTheProviderGivesItsPlaceBackOnce", "TestCallGivenUpHereKeepsItsPlace",
             "TestLateReportOfAnEndedCallGivesItsPlaceBack", "TestEndedCallsShareAPlace",
+            "TestLastNestedCallGivesThePlaceOfAnEndedCallBack", "TestPlacesAreTakenByCallsThatMayRun",
+            "TestRecoveryGivesAPlaceBackThatAnEarlierReleaseKept",
             "TestAtomicSchedulerQuotaDenialDoesNotSpendFairnessOrPoolCredits",
             "TestFairQueueUsesWeightsForServiceRatherThanRequestCount",
         ),

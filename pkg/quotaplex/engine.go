@@ -127,8 +127,9 @@ type attemptRecord struct {
 	GrossActual      Vector            `json:"gross_actual,omitempty"`
 	ProviderResource string            `json:"provider_resource,omitempty"`
 	// ConcurrencyReferences counts live descendants sharing each permit owned
-	// by this attempt. A terminal owner retains its permit until the last child
-	// settles or aborts; unknown children continue to hold their references.
+	// by this attempt. An owner whose call is over retains its permit until the
+	// last child settles, aborts or is ended by its provider; other unknown
+	// children continue to hold their references.
 	ConcurrencyReferences map[string]int64 `json:"concurrency_references,omitempty"`
 }
 

@@ -1,6 +1,7 @@
 package quotaplex
 
 import (
+	"context"
 	"fmt"
 	"slices"
 )
@@ -85,9 +86,15 @@ func loadConcurrencyOwner(tx Tx, owners map[string]*attemptRecord, id string, ch
 	return nil, ConcurrencyLimit{}, fmt.Errorf("shared concurrency permit is unavailable: %w", ErrConflict)
 }
 
+// endedByProvider reports whether the call of an attempt is over although its usage is not
+// known. Such an attempt holds a permit only for its descendants.
+func (r attemptRecord) endedByProvider() bool {
+	return r.Decision.State == "unknown" && r.UnknownReason == UnknownProviderEnded
+}
+
 // endConcurrency gives back the permits of an attempt whose call is over although its
-// usage is not known. A permit that descendants still use stays until the attempt is
-// settled. What was given back leaves the plan, so that the settlement, also by an earlier
+// usage is not known. A permit that descendants still use stays until the last of them is
+// done. What was given back leaves the plan, so that the settlement, also by an earlier
 // release, does not give it back again.
 func endConcurrency(tx Tx, record *attemptRecord) error {
 	ended := *record
@@ -105,6 +112,35 @@ func endConcurrency(tx Tx, record *attemptRecord) error {
 	}
 	record.Plan.Concurrency = kept
 	return nil
+}
+
+// hasIdlePermit reports whether an attempt whose call the provider ended holds a permit
+// that no descendant uses any more. The last descendant gives it back, but replicas of
+// earlier releases do not do that.
+func (r attemptRecord) hasIdlePermit() bool {
+	return r.endedByProvider() && slices.ContainsFunc(r.Plan.Concurrency, func(limit ConcurrencyLimit) bool {
+		return r.ConcurrencyReferences[limit.Key] == 0
+	})
+}
+
+func (e *Engine) releaseIdlePermits(ctx context.Context, tenant, attempt string) error {
+	footprint, err := e.endingCall(ctx, tenant, attempt, attemptFootprint(attempt))
+	if err != nil {
+		return err
+	}
+	return updateKeys(ctx, e.store, tenant, footprint, func(tx Tx) error {
+		var record attemptRecord
+		if err := tx.Get(attemptKind, attempt, &record); err != nil {
+			return err
+		}
+		if !record.hasIdlePermit() {
+			return nil // settled, or released by another replica, in the meantime
+		}
+		if err := endConcurrency(tx, &record); err != nil {
+			return err
+		}
+		return tx.Put(attemptKind, attempt, record)
+	})
 }
 
 // releaseConcurrency releases exactly one reference per completed attempt.
@@ -131,10 +167,14 @@ func releaseConcurrency(tx Tx, record attemptRecord) error {
 			} else {
 				owner.ConcurrencyReferences[limit.Key] = refs - 1
 			}
-			if refs != 1 || (owner.Decision.State != "settled" && owner.Decision.State != "aborted") {
+			ended := owner.endedByProvider()
+			if refs != 1 || (!ended && !attemptEnded(owner.Decision.State)) {
 				continue
 			}
 			release = owned.Demand
+			if ended { // its settlement is still to come, see endConcurrency
+				owner.Plan.Concurrency = slices.DeleteFunc(owner.Plan.Concurrency, func(l ConcurrencyLimit) bool { return l.Key == limit.Key })
+			}
 		} else {
 			if limit.Demand <= 0 {
 				return fmt.Errorf("shared concurrency owner is unavailable: %w", ErrConflict)

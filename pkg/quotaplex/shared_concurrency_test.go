@@ -8,12 +8,14 @@ import (
 	"time"
 )
 
+// sharedConcurrencyFixture has two limits that apply to the same calls.
 func sharedConcurrencyFixture(t *testing.T, except ...string) (*Engine, time.Time) {
 	t.Helper()
 	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 	policy := engineFixturePolicy(now)
 	policy.Rates = nil
 	policy.Concurrency[0].Limit = 1
+	policy.Concurrency = append(policy.Concurrency, ConcurrencyRule{ID: "caller", Scope: Scope{Kind: "principal"}, Limit: 1})
 	engine := engineFixture(t, policy, func() time.Time { return now }, strictly(NewMemoryStore(), except...))
 	engineActivate(t, engine, "")
 	return engine, now
