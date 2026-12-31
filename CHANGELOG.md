@@ -4,6 +4,10 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+### Changed
+
+- A SQLite file database in WAL mode reads resources (get, list pages and kind fingerprints) on up to four `query_only` connections beside the one that writes, so a model call no longer waits behind the usage ledger's write. Writes, transactions, quota, replay claims, usage, audit and sessions stay on the writer; memory databases, `cache=shared` URIs, databases outside WAL mode and exclusive locking keep one connection, and PostgreSQL is unchanged. `BenchmarkGatewayModelCallSQLite` on one machine, medians of 6: 0.85 ms before, 0.47 ms after; with four callers at once (`BenchmarkGatewayModelCallSQLiteParallel`), 0.61 ms before, 0.21 ms after.
+
 ## [2.5.0] - 2026-12-30
 
 A model call costs less: 4.9x less time and 45x less memory per call in the in-process gateway benchmark with memory stores, and 2.1x less time and 4.4x less memory with SQLite stores. Behaviour is unchanged; the numbers are from in-process benchmarks against a fake provider, not from a deployment.
