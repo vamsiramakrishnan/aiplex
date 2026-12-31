@@ -66,6 +66,15 @@ func TestEveryQuotaKindIsADecisionOrLeftBehind(t *testing.T) {
 // Scope config carries what administrators decided about quotas, unless the
 // target runs on a quota file of its own. Its counters stay in every case.
 func TestMigrateStoreConfigScopeCarriesQuotaDecisions(t *testing.T) {
+	configScopeCarriesQuotaDecisions(t, DialectSQLite)
+}
+
+func TestPostgresMigrateStoreConfigScopeCarriesQuotaDecisions(t *testing.T) {
+	configScopeCarriesQuotaDecisions(t, DialectPostgres)
+}
+
+func configScopeCarriesQuotaDecisions(t *testing.T, target Dialect) {
+	t.Helper()
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	start := now.Add(-time.Hour)
 	policy := func(id string, revision uint64) *quotaplex.CompiledPolicy {
@@ -93,12 +102,13 @@ func TestMigrateStoreConfigScopeCarriesQuotaDecisions(t *testing.T) {
 	}
 	// deploy activates revisions one after the other, gives the tenant its
 	// allocation and admits one call.
-	deploy := func(t *testing.T, addr Address, allocation int64, revisions ...*quotaplex.CompiledPolicy) {
+	deploy := func(t *testing.T, addr Address, allocation int64, handover time.Duration, revisions ...*quotaplex.CompiledPolicy) {
 		t.Helper()
 		var e *quotaplex.Engine
 		previous := ""
 		for _, p := range revisions {
 			e = engine(t, addr, p)
+			e.SetHandover(handover)
 			if err := e.Activate(t.Context(), previous); err != nil {
 				t.Fatal(err)
 			}
@@ -117,53 +127,53 @@ func TestMigrateStoreConfigScopeCarriesQuotaDecisions(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		target     []*quotaplex.CompiledPolicy
+		handover   time.Duration             // of the policies of the target
 		starts     *quotaplex.CompiledPolicy // the target serves this policy afterwards
 		allocation int64
 		consumed   int64
 	}{
-		{"new target", nil, second, ofSource, 0},
-		{"same policy", []*quotaplex.CompiledPolicy{first, second}, second, ofSource, 1},
-		{"earlier revision", []*quotaplex.CompiledPolicy{first}, first, ofTarget, 1},
-		{"another policy", []*quotaplex.CompiledPolicy{other}, other, ofTarget, 1},
+		{"new target", nil, 0, second, ofSource, 0},
+		{"same policy", []*quotaplex.CompiledPolicy{first, second}, 0, second, ofSource, 1},
+		{"same policy after a handover", []*quotaplex.CompiledPolicy{first, second}, time.Minute, second, ofSource, 1},
+		{"earlier revision", []*quotaplex.CompiledPolicy{first}, 0, first, ofTarget, 1},
+		{"another policy", []*quotaplex.CompiledPolicy{other}, 0, other, ofTarget, 1},
 	} {
-		for _, d := range []Dialect{DialectSQLite, DialectPostgres} {
-			t.Run(tc.name+" in "+string(d), func(t *testing.T) {
-				from, to := freshAddress(t, DialectSQLite), freshAddress(t, d)
-				seedStore(t, from, "new", 1)
-				deploy(t, from, ofSource, first, second)
-				if tc.target != nil {
-					deploy(t, to, ofTarget, tc.target...)
-				}
-				report, err := MigrateStore(t.Context(), MigrateOptions{From: from, To: to, Scope: MigrateScopeConfig, Overwrite: true})
-				if err != nil || !report.Verified {
-					t.Fatalf("%+v, %v", report, err)
-				}
-				kept := slices.Contains(report.NotCopied, targetQuotaKept)
-				copied := slices.ContainsFunc(report.Tables, func(r MigrateTableReport) bool { return r.Table == quotaTable })
-				if kept != (tc.allocation == ofTarget) || copied == kept {
-					t.Errorf("the report says kept: %v, copied: %v", kept, copied)
-				}
-				e := engine(t, to, tc.starts)
-				if err := e.Ready(t.Context()); err != nil {
-					t.Fatal("the target does not start: ", err)
-				}
-				allocation, err := e.GetOrganizationAllocation(t.Context(), start)
-				if err != nil || allocation.Grant.Amount != tc.allocation || allocation.Allocated != tc.allocation {
-					t.Errorf("allocation %+v, %v, want %d", allocation, err, tc.allocation)
-				}
-				var attempts int64
-				s, err := openReadOnly(t.Context(), to)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = s.Close() }()
-				if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM quota_records WHERE kind = 'attempt'`).Scan(&attempts); err != nil || attempts != tc.consumed {
-					t.Errorf("the target holds %d attempts, %v, want %d", attempts, err, tc.consumed)
-				}
-				if decision, err := e.Admit(t.Context(), sqliteLinDemand(now, "after the copy", "lender", 1)); err != nil || !decision.Allowed {
-					t.Errorf("a call on the target: %+v, %v", decision, err)
-				}
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			from, to := freshAddress(t, DialectSQLite), freshAddress(t, target)
+			seedStore(t, from, "new", 1)
+			deploy(t, from, ofSource, 0, first, second)
+			if tc.target != nil {
+				deploy(t, to, ofTarget, tc.handover, tc.target...)
+			}
+			report, err := MigrateStore(t.Context(), MigrateOptions{From: from, To: to, Scope: MigrateScopeConfig, Overwrite: true})
+			if err != nil || !report.Verified {
+				t.Fatalf("%+v, %v", report, err)
+			}
+			kept := slices.Contains(report.NotCopied, targetQuotaKept)
+			copied := slices.ContainsFunc(report.Tables, func(r MigrateTableReport) bool { return r.Table == quotaTable })
+			if kept != (tc.allocation == ofTarget) || copied == kept {
+				t.Errorf("the report says kept: %v, copied: %v", kept, copied)
+			}
+			e := engine(t, to, tc.starts)
+			if err := e.Ready(t.Context()); err != nil {
+				t.Fatal("the target does not start: ", err)
+			}
+			allocation, err := e.GetOrganizationAllocation(t.Context(), start)
+			if err != nil || allocation.Grant.Amount != tc.allocation || allocation.Allocated != tc.allocation {
+				t.Errorf("allocation %+v, %v, want %d", allocation, err, tc.allocation)
+			}
+			var attempts int64
+			s, err := openReadOnly(t.Context(), to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM quota_records WHERE kind = 'attempt'`).Scan(&attempts); err != nil || attempts != tc.consumed {
+				t.Errorf("the target holds %d attempts, %v, want %d", attempts, err, tc.consumed)
+			}
+			if decision, err := e.Admit(t.Context(), sqliteLinDemand(now, "after the copy", "lender", 1)); err != nil || !decision.Allowed {
+				t.Errorf("a call on the target: %+v, %v", decision, err)
+			}
+		})
 	}
 }

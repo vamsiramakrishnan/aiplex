@@ -767,7 +767,7 @@ CONTRACTS = {
     "recovery.copy": {
         "internal/registry/sqlstore": (
             "TestMigrateStoreRefusalsLeaveTheTargetAlone", "TestMigrateStoreFullAndConfigScope",
-            "TestEveryQuotaKindIsADecisionOrLeftBehind",
+            "TestEveryQuotaKindIsADecisionOrLeftBehind", "TestMigrateStoreConfigScopeCarriesQuotaDecisions",
         ),
         "internal/apiserver": ("TestExportBundleAccountsForEverythingStored",),
         "cmd/aiplex-cli": (

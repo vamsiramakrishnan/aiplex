@@ -704,9 +704,10 @@ cannot store, before the target changes. Compare the copy with the source in
 the transaction that replaces the target, and fail when the source changed
 meanwhile. Every table is either copied, derived or named as left out, and so
 is every kind of quota record in a copy of the configuration. A new one cannot
-be forgotten. An export says what its bundle holds and what it does not. An
-import can be repeated until it is complete, and an access point that waits for
-the rest admits nobody.
+be forgotten. The target keeps its quota decisions only while another policy or
+host configuration is active there. An export says what its bundle holds and what
+it does not. An import can be repeated until it is complete, and an access point
+that waits for the rest admits nobody.
 
 ### `recovery.modules` Keep independent capabilities available
 
