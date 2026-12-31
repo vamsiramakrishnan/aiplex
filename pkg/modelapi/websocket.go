@@ -449,6 +449,9 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer upstream.Close()
+	if opened := g.options.OnSessionOpen; opened != nil {
+		opened()
+	}
 	upstream.SetReadLimit(g.options.MaxBodyBytes)
 	var adapter wsAdapter
 	var sessionGate wsGate

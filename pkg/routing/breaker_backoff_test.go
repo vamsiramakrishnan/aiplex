@@ -272,6 +272,12 @@ func TestBreakerAcceptProbe(t *testing.T) {
 			b.Record(key, e, b.Allow(key, e), OutcomeOK, 200)
 			b.Record(key, e, probe, OutcomeStreamAborted, 200)
 		}, StateClosed, 1, 30 * time.Second},
+		{"it breaks off after a session has opened", func(_ *testing.T, b *Breakers, probe Admission) {
+			session := b.Allow(key, e)
+			session.Session = true
+			b.Record(key, e, session, OutcomeOK, 101)
+			b.Record(key, e, probe, OutcomeStreamAborted, 200)
+		}, StateOpen, 1, time.Minute},
 		{"the others fail first", func(t *testing.T, b *Breakers, probe Admission) {
 			fail(t, b, key, e, 5)
 			b.Record(key, e, probe, OutcomeOK, 200) // too late to count
@@ -304,6 +310,57 @@ func TestBreakerAcceptProbe(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBreakerSessions: an opened session makes up for sessions that did not open, but
+// not for calls that failed. As the probe it closes the breaker.
+func TestBreakerSessions(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(1000, 0)}
+	b := NewBreakers(clock.Now)
+	e, key := upstreamPolicy(), "k"
+	attempt := func(session bool, outcome string) {
+		a := b.Allow(key, e)
+		a.Session = session
+		b.Record(key, e, a, outcome, 0)
+	}
+	expect := func(when, state string, failures int) {
+		t.Helper()
+		if s := b.State(key); s.State != state || s.ConsecutiveFailures != failures {
+			t.Errorf("%s: %s with %d failures, want %s with %d", when, s.State, s.ConsecutiveFailures, state, failures)
+		}
+	}
+	for range 5 {
+		attempt(true, OutcomeUnavailable)
+		attempt(true, OutcomeOK)
+	}
+	expect("sessions that open in between", StateClosed, 0)
+	attempt(false, OutcomeUnavailable)
+	attempt(true, OutcomeConnectError)
+	attempt(false, OutcomeUnavailable)
+	attempt(true, OutcomeOK)
+	attempt(true, OutcomeOK)
+	expect("two failed calls and an opened session", StateClosed, 2)
+	attempt(true, OutcomeConnectError)
+	attempt(false, OutcomeOK)
+	attempt(true, OutcomeOK)
+	expect("a good call", StateClosed, 0)
+	for range 2 {
+		attempt(true, OutcomeConnectError)
+		attempt(false, OutcomeUnavailable)
+	}
+	attempt(true, OutcomeConnectError)
+	expect("five failures of both kinds", StateOpen, 5)
+	clock.Add(30 * time.Second)
+	b.AcceptProbe(key, e, b.Allow(key, e), 200)
+	attempt(true, OutcomeOK)
+	expect("the head of a probe and an opened session", StateClosed, 0)
+	fail(t, b, key, e, 5)
+	clock.Add(time.Minute)
+	attempt(true, OutcomeOK)
+	expect("the probe opens a session", StateClosed, 0)
+	attempt(false, OutcomeUnavailable)
+	attempt(true, OutcomeOK)
+	expect("a failed call after it", StateClosed, 1)
 }
 
 func TestBreakerAcceptsOnlyTheProbeWithSuccess(t *testing.T) {

@@ -181,8 +181,9 @@ and `retry.on` and `fallback.on` apply to it.
 A WebSocket session has one attempt, because the caller's upgrade comes before the
 connection to the provider. Its outcome is what became of that connection:
 `connect_error`, `transport_error`, the class of the status with which the provider
-refused the session, or `ok`. How an open session ends changes neither the outcome
-nor the breaker.
+refused the session, or `ok`. A session that AIPlex refuses after the upgrade and
+before that connection is `not_granted`, `capacity_refused` or `refused`. How an open
+session ends changes neither the outcome nor the [breaker](#circuit-breakers).
 
 | Outcome class | What it is | Same-backend retry | Next backend | Breaker |
 | --- | --- | --- | --- | --- |
@@ -303,6 +304,11 @@ through as a probe (`half_open`); success closes the breaker, failure reopens
 it. An outcome that is not the backend's fault (a refusal by AIPlex, a client
 error, a skip) does not count either way.
 
+A WebSocket session tells the breaker only whether the provider opened it, and at that
+moment. As the probe, an opened session closes the breaker. Otherwise it makes up for
+sessions that did not open, but not for calls that failed, because the model has not
+answered yet.
+
 A breaker that opens between attempts can stop a retry. The last dispatched
 outcome still determines whether the request may move to another backend.
 For example, with `retry: {}`, `fallback.disabled: true` and a failure threshold
@@ -388,8 +394,8 @@ the caller gets from the provider with its `Retry-After` (a [capacity
 policy](model-providers.md#capacity-policy) acts on rate limits); any other `4xx`; a
 caller that cancelled or left; a refusal of AIPlex (grant, access policy, quota,
 capacity, hook); and an answer that AIPlex refused to deliver (too large, no
-usage, contradicting itself). A success (`2xx`, or an opened session) sets the
-count back to zero.
+usage, contradicting itself). A `2xx` success sets the count back to zero. An opened
+WebSocket session takes back only the [sessions that did not open](#circuit-breakers).
 
 While the breaker is open, a call gets `503 NO_BACKEND_AVAILABLE` in the caller's
 protocol with `Retry-After`, the time until the probe in whole seconds rounded up.

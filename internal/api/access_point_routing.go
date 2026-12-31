@@ -227,14 +227,12 @@ func (a *routeAttempt) instrument(r *http.Request, opts *modelapi.Options, usage
 	a.route.mu.Lock()
 	opts.SentBefore = a.route.sent
 	a.route.mu.Unlock()
+	opts.OnSessionOpen = a.sessionOpened
 	observe := opts.ObserveDispatch
 	opts.ObserveDispatch = func(ctx context.Context, outcome modelapi.DispatchOutcome) {
-		a.mu.Lock()
-		upgraded := a.outcome != ""
-		a.dispatched, a.dispatch, a.outcome = true, outcome, ""
-		a.mu.Unlock()
-		if upgraded {
-			// A session is upgraded, and classified, before its dial. This dial failed.
+		a.set(func(a *routeAttempt) { a.dispatched, a.dispatch, a.outcome = true, outcome, "" })
+		if a.breaker.Session {
+			// The caller was upgraded before the dial, so no status follows. This dial failed.
 			a.classify(outcome.Status)
 		}
 		a.route.mu.Lock()
@@ -260,6 +258,15 @@ func (a *routeAttempt) instrument(r *http.Request, opts *modelapi.Options, usage
 	if a.route.entry.Cache != nil {
 		opts.Cache = &routeCache{attempt: a, usage: usage}
 	}
+}
+
+// sessionOpened classifies a session that the provider has opened, and tells the
+// breaker. How it ends says nothing about the provider.
+func (a *routeAttempt) sessionOpened() {
+	a.classify(http.StatusOK)
+	x := a.route
+	key := routing.BreakerKey(x.tenant, x.ap.ID, x.entry.Name, a.backend)
+	x.h.routeBreakers().Record(key, x.policy, a.breaker, routing.OutcomeOK, http.StatusSwitchingProtocols)
 }
 
 // noteDeliveryFailure records an answer that broke off after the provider's
@@ -479,7 +486,6 @@ func (w *routeWriter) upgrade() {
 		return
 	}
 	w.decided, w.status = true, http.StatusSwitchingProtocols
-	w.attempt.classify(http.StatusOK)
 	w.committed = true
 	out := w.w.Header()
 	for k, v := range w.header {
@@ -768,6 +774,7 @@ backends:
 				break backends
 			}
 			admission := h.allowBackend(ctx, breakers, key, x.policy)
+			admission.Session = accessPointWebSocket(x.in.protocol)
 			if !admission.Allowed {
 				x.noteBreakerWait(admission.RetryAfter)
 				x.addAttempt(usageledger.Attempt{SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, Outcome: routing.OutcomeBreakerOpen, BreakerState: admission.State, Reason: choice.Reason})
@@ -932,6 +939,8 @@ func (h *ConnectedHandler) runRouteAttempt(
 		attempt.classify(http.StatusOK)
 		rw.committed = true
 	}
+	// A session that AIPlex refused after its upgrade is not classified yet.
+	attempt.classify(http.StatusServiceUnavailable)
 	if rw.committed {
 		native.finish()
 	}
@@ -949,11 +958,12 @@ func (x *routeExchange) recordAttemptOutcome(r *http.Request, call *accessPointC
 	if dispatched {
 		*lastDispatch = outcome
 	}
-	switch outcome {
-	case routing.OutcomeNotGranted:
+	switch {
+	case outcome == routing.OutcomeNotGranted:
 		x.captureMissingGrant(r, call, attempt.backend)
 		breakers.Release(key, attempt.breaker)
-	case routing.OutcomeBodyMismatch:
+	case outcome == routing.OutcomeBodyMismatch, outcome == routing.OutcomeOK && !dispatched:
+		// Nothing was sent, or sessionOpened has told the breaker.
 		breakers.Release(key, attempt.breaker)
 	default:
 		breakers.Record(key, x.policy, attempt.breaker, outcome, upstream)

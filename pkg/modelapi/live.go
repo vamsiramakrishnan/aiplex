@@ -180,6 +180,9 @@ func (g *Gateway) dialAndPumpLive(r *http.Request, connection *websocket.Conn, o
 		return
 	}
 	defer upstream.Close()
+	if opened := g.options.OnSessionOpen; opened != nil {
+		opened()
+	}
 	upstream.SetReadLimit(g.options.MaxBodyBytes)
 	if e = upstream.WriteMessage(kind, setup.RequestBody); e != nil {
 		finishLiveLease(gate, run, execution.Result{Err: e})

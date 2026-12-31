@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -438,6 +439,52 @@ func TestRefusedAnswerSurvivesUnresolvedLease(t *testing.T) {
 	}
 }
 
+// The host learns that a session has opened before anything is relayed, but gets no
+// dispatch outcome for it.
+func TestOpenedSessionIsReported(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.created"}`))
+		_ = drain(conn)
+	}))
+	defer upstream.Close()
+	for _, session := range []struct {
+		path, setup string
+		surface     func(string) Surface
+	}{
+		{daLivePath, `{"setup":{"model":"models/model-a"}}`, geminiDASurface(geminiLiveOperation)},
+		{callRealtime.path, "", callRealtime.surface},
+	} {
+		t.Run(session.path, func(t *testing.T) {
+			var opened atomic.Int32
+			g, _ := failureGateway(t, session.surface(upstream.URL), nil, func(o *Options) {
+				var err error
+				if o.LiveDialer, err = NewLiveDialer(&net.Dialer{}, nil); err != nil {
+					t.Fatal(err)
+				}
+				o.OnSessionOpen = func() { opened.Add(1) }
+				o.ObserveDispatch = func(_ context.Context, outcome DispatchOutcome) { t.Errorf("observed %+v", outcome) }
+			})
+			conn, _, err := dialGateway(t, g, session.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if session.setup != "" {
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(session.setup))
+			}
+			if _, _, err = conn.ReadMessage(); err != nil || opened.Load() != 1 {
+				t.Fatalf("reported %d times, %v", opened.Load(), err)
+			}
+		})
+	}
+}
+
 // refusingNetwork has nobody listening.
 type refusingNetwork struct{}
 
@@ -485,6 +532,7 @@ func TestSessionDialFailureIsReported(t *testing.T) {
 						t.Fatal(err)
 					}
 					o.ObserveDispatch = func(_ context.Context, outcome DispatchOutcome) { outcomes = append(outcomes, outcome) }
+					o.OnSessionOpen = func() { t.Error("no session has opened") }
 				})
 				conn, _, err := dialGateway(t, g, session.path, nil)
 				if err != nil {

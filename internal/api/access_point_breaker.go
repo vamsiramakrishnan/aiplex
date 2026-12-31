@@ -74,7 +74,13 @@ func (h *ConnectedHandler) serveOneBackend(w http.ResponseWriter, r, inner *http
 			return
 		}
 		watch := &upstreamWatch{}
-		if admission.Probe && !opensSession(protocol, r.Method) {
+		switch {
+		case opensSession(protocol, r.Method):
+			admission.Session = true
+			watch.onOpen = func() {
+				breakers.Record(key, policy, admission, routing.OutcomeOK, http.StatusSwitchingProtocols)
+			}
+		case admission.Probe:
 			watch.onHead = func(status int) { admission = breakers.AcceptProbe(key, policy, admission, status) }
 		}
 		inner = inner.WithContext(context.WithValue(inner.Context(), upstreamWatchKey{}, watch))
@@ -153,6 +159,8 @@ type upstreamWatch struct {
 	// onHead, when set, receives the status of a response head before the answer
 	// goes to the caller.
 	onHead func(status int)
+	// onOpen, when set, runs when the provider has opened a WebSocket session.
+	onOpen func()
 }
 
 func upstreamWatchFrom(ctx context.Context) *upstreamWatch {
@@ -170,6 +178,7 @@ func (u *upstreamWatch) instrument(opts *modelapi.Options) {
 	if installed {
 		return
 	}
+	opts.OnSessionOpen = u.onOpen
 	observe := opts.ObserveDispatch
 	opts.ObserveDispatch = func(ctx context.Context, outcome modelapi.DispatchOutcome) {
 		u.mu.Lock()
@@ -199,7 +208,7 @@ func (u *upstreamWatch) instrument(opts *modelapi.Options) {
 }
 
 // outcome classifies the call as a routed attempt would be, with the provider's
-// status: "" when nothing was sent to it.
+// status: "" when nothing was sent to it, or when it opened a session.
 func (u *upstreamWatch) outcome(ctx context.Context) (string, int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -213,8 +222,6 @@ func (u *upstreamWatch) outcome(ctx context.Context) (string, int) {
 		return routing.OutcomeConnectError, 0
 	case u.dispatch.Err != nil:
 		return routing.OutcomeTransportError, 0
-	case u.dispatch.Status == http.StatusSwitchingProtocols:
-		return routing.OutcomeOK, u.dispatch.Status
 	}
 	class := routing.UpstreamStatusClass(u.dispatch.Status)
 	if class == routing.OutcomeOK && u.broke {
