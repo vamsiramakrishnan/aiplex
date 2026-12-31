@@ -107,7 +107,11 @@ spec:
             description: "Import the missing prices from the bundled catalogue (`aiplex usage prices catalog` or Console > Usage > Prices) and run cost backfill. If the models have prices, the providers did not report the usage: compare aiplex_usage_unknown_usage_total."
 
         - alert: AIPlexCircuitBreakerOpen
-          expr: max(aiplex_routing_breakers{aiplex_routing_breaker_state="open"}) > 0
+          # A breaker is half open between two openings, so one that keeps opening counts, too.
+          expr: |
+            max(aiplex_routing_breakers{aiplex_routing_breaker_state="open"}) > 0
+            or
+            max(increase(aiplex_routing_breaker_transitions_total{aiplex_routing_breaker_state="open"}[5m])) >= 2
           for: 2m
           labels:
             severity: warning

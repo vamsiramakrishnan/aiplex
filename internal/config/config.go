@@ -110,7 +110,7 @@ type Config struct {
 	// have their own breakers, configured per model.
 	UpstreamBreakerFailures    int           `env:"AIPLEX_UPSTREAM_BREAKER_FAILURES,default=5"`
 	UpstreamBreakerCooldown    time.Duration `env:"AIPLEX_UPSTREAM_BREAKER_COOLDOWN,default=30s"`
-	UpstreamBreakerMaxCooldown time.Duration `env:"AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN,default=5m"`
+	UpstreamBreakerMaxCooldown time.Duration `env:"AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN,default=1m"`
 	// BreakerBackend says who learns that a breaker opened: "memory" (only
 	// this replica) or "store" (every replica on the SQL store).
 	BreakerBackend string `env:"AIPLEX_BREAKER_BACKEND,default=memory"`
@@ -717,6 +717,10 @@ func Load(ctx context.Context) (*Config, error) {
 	}
 	if cfg.QuotaUnknownAutoExpireAfter != 0 && (cfg.QuotaUnknownAutoExpireAfter < time.Minute || cfg.QuotaUnknownAutoExpireAfter > 720*time.Hour) {
 		return nil, fmt.Errorf("AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER must be 0 or between 1m and 720h")
+	}
+	if _, set := os.LookupEnv("AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN"); !set {
+		// A longer cooldown on its own stays valid. It is just not doubled.
+		cfg.UpstreamBreakerMaxCooldown = max(cfg.UpstreamBreakerMaxCooldown, cfg.UpstreamBreakerCooldown)
 	}
 	if err := validateUpstreamBreaker(&cfg); err != nil {
 		return nil, err

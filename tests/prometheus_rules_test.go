@@ -125,4 +125,12 @@ func TestPrometheusRulesCoverQuotaHealth(t *testing.T) {
 			t.Errorf("AIPlexAlertDeliveryFailed expr %q must contain %q", delivery.Expr, part)
 		}
 	}
+
+	// 5. An outage in which no opening of a breaker lasts as long as the alert waits.
+	breaker := byAlert["AIPlexCircuitBreakerOpen"]
+	for _, part := range []string{`max(aiplex_routing_breakers{aiplex_routing_breaker_state="open"}) > 0`, `increase(aiplex_routing_breaker_transitions_total{aiplex_routing_breaker_state="open"}[5m])`} {
+		if !strings.Contains(breaker.Expr, part) {
+			t.Errorf("AIPlexCircuitBreakerOpen expr %q must contain %q", breaker.Expr, part)
+		}
+	}
 }

@@ -376,7 +376,7 @@ settings apply to the whole process:
 | --- | --- | --- |
 | `AIPLEX_UPSTREAM_BREAKER_FAILURES` | `5` | Consecutive failures of the provider that open the breaker, at most 1000. `0` turns it off. |
 | `AIPLEX_UPSTREAM_BREAKER_COOLDOWN` | `30s` | How long it stays open before one probe is let through, `1s` to `1h`. |
-| `AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN` | `5m` | Each probe that fails doubles the time, up to this, which is at least the cooldown and at most `1h`. Set it to the cooldown to keep the time fixed. |
+| `AIPLEX_UPSTREAM_BREAKER_MAX_COOLDOWN` | `1m`, or the cooldown if that is longer | Each probe that fails doubles the time, up to this, which is at least the cooldown and at most `1h`. Set it to the cooldown to keep the time fixed. |
 
 These count as failures of the provider: its `500`, `502`, `503`, `504` and `529`; a
 connection that could not be made, or that broke or reached a time limit before
