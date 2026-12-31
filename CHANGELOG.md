@@ -1,8 +1,12 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.1/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [2.5.1] - 2026-12-31
+
+With a SQLite database file, a model call no longer waits behind the usage ledger's write: 1.8x faster with one caller and 2.9x with four callers at once in the in-process gateway benchmark. Behaviour is unchanged.
 
 ### Changed
 
@@ -1125,7 +1129,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.1...HEAD
+[2.5.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.1...v2.5.0
 [2.4.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.3.3...v2.4.0
