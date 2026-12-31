@@ -40,6 +40,8 @@ type BreakerState struct {
 type breaker struct {
 	state    string
 	failures int
+	// unopened is how many of the failures are sessions that did not open.
+	unopened int
 	opened   time.Time
 	openFor  time.Duration
 	probing  bool
@@ -99,7 +101,10 @@ type Admission struct {
 	// RetryAfter is, for a refusal, how long the breaker stays open: zero
 	// while a probe is under way, whose answer decides.
 	RetryAfter time.Duration
-	gen        uint64
+	// Session marks an attempt to open a WebSocket session. The caller of Allow
+	// sets it.
+	Session bool
+	gen     uint64
 	// accepted marks a probe whose response head has closed the breaker.
 	accepted bool
 }
@@ -217,7 +222,7 @@ func (s *Breakers) AcceptProbe(key string, e Effective, a Admission, upstreamSta
 		s.mu.Unlock()
 		return a
 	}
-	b.state, b.failures, b.probing, b.onTrial = StateClosed, 0, false, true
+	b.state, b.failures, b.unopened, b.probing, b.onTrial = StateClosed, 0, 0, false, true
 	b.touched, b.gen = s.now(), s.nextGen()
 	a = Admission{Allowed: true, State: StateClosed, gen: b.gen, accepted: true}
 	s.mu.Unlock()
@@ -228,7 +233,9 @@ func (s *Breakers) AcceptProbe(key string, e Effective, a Admission, upstreamSta
 // Record reports an attempt's outcome. A breaker failure counts towards the
 // threshold; a success closes the breaker; any other outcome (a refusal by
 // AIPlex, a client error, a skip, a cache hit, which says nothing about the
-// backend) leaves the counts alone but ends a probe.
+// backend) leaves the counts alone but ends a probe. A session has succeeded when
+// the provider has opened it. Its model has not answered yet, so unless it is the
+// probe, it only makes up for sessions that did not open.
 func (s *Breakers) Record(key string, e Effective, a Admission, outcome string, upstreamStatus int) {
 	if !e.Breaker || a.gen == 0 {
 		return
@@ -250,16 +257,21 @@ func (s *Breakers) Record(key string, e Effective, a Admission, outcome string, 
 		b.probing = false
 	}
 	switch {
+	case outcome == OutcomeOK && a.Session && !a.Probe:
+		b.failures, b.unopened = b.failures-b.unopened, 0
 	case outcome == OutcomeOK:
 		if b.state != StateClosed {
 			transition = StateClosed
 		}
-		b.state, b.failures, b.onTrial = StateClosed, 0, false
+		b.state, b.failures, b.unopened, b.onTrial = StateClosed, 0, 0, false
 		if a.Probe {
 			b.gen = s.nextGen()
 		}
 	case e.counts(outcome):
 		b.failures++
+		if a.Session {
+			b.unopened++
+		}
 		switch {
 		case b.state == StateHalfOpen, b.onTrial && (a.accepted || b.failures >= e.BreakerFailures):
 			// Nothing has ended well since the breaker was open: the backoff goes on.

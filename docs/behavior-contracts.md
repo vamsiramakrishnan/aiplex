@@ -517,7 +517,10 @@ quota admission and before anything is sent, and say when to try again. A rate
 limit of the provider, a caller that leaves or a refusal of AIPlex opens no
 breaker. Each failed probe keeps the breaker open longer. The `2xx` response
 head of an HTTP probe lets the other calls through. If its answer breaks off
-before another call has ended well, the probe has failed.
+before another call has ended well, the probe has failed. A probe that opens a
+WebSocket session lets the others through as well. Any other opened session only
+makes up for sessions that did not open. How a session ends carries no health
+verdict.
 
 ### `upstream.failure` Say how an upstream call ended
 

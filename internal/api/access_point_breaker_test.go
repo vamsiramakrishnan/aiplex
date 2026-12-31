@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
+	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -288,7 +290,7 @@ func TestUpstreamWatchOutcome(t *testing.T) {
 		{"no connection", &upstreamWatch{dispatched: true, dispatch: modelapi.DispatchOutcome{Err: broken, NotSent: true}}, context.Background(), routing.OutcomeConnectError},
 		{"connection lost", &upstreamWatch{dispatched: true, dispatch: modelapi.DispatchOutcome{Err: broken}}, context.Background(), routing.OutcomeTransportError},
 		{"overloaded", &upstreamWatch{dispatched: true, dispatch: modelapi.DispatchOutcome{Status: 529}}, context.Background(), routing.OutcomeOverloaded},
-		{"session", &upstreamWatch{dispatched: true, dispatch: modelapi.DispatchOutcome{Status: 101}}, context.Background(), routing.OutcomeOK},
+		{"no valid handshake", &upstreamWatch{dispatched: true, broke: true, dispatch: modelapi.DispatchOutcome{Status: 101}}, context.Background(), routing.OutcomeUpstreamError},
 		{"stream broke", &upstreamWatch{dispatched: true, broke: true, dispatch: modelapi.DispatchOutcome{Status: 200}}, context.Background(), routing.OutcomeStreamAborted},
 		{"error status", &upstreamWatch{dispatched: true, broke: true, dispatch: modelapi.DispatchOutcome{Status: 400}}, context.Background(), routing.OutcomeUpstreamError},
 	} {
@@ -473,5 +475,151 @@ func TestOneBackendBreakerSessionHead(t *testing.T) {
 	}
 	if s := breakers.State(key); s.RetryAt == nil || s.RetryAt.Sub(f.clock()) != time.Minute {
 		t.Fatalf("a failed probe doubles the interval: %+v", s)
+	}
+}
+
+// TestBreakerCountsAnOpenedSession: a WebSocket session tells the breaker whether the
+// provider opens it. As the probe it closes the breaker, so nobody waits until it ends.
+// Otherwise it makes up for sessions that did not open, but not for calls that failed.
+// How it ends says nothing, and neither does a session that AIPlex refuses.
+func TestBreakerCountsAnOpenedSession(t *testing.T) {
+	openAI := &modelapi.Provider{ID: modelapi.ProviderOpenAI}
+	for _, tc := range []struct {
+		name, path, protocol, operation string
+		provider                        *modelapi.Provider
+	}{
+		{"Realtime", "/v1/realtime", modelapi.ProtocolOpenAIRealtime, "openai.v1.realtime", openAI},
+		{"Responses", "/v1/responses", modelapi.ProtocolOpenAIResponses, "openai.v1.responses-websocket", openAI},
+		{"Live", geminiLivePath, clientplex.GenAI, "live.connect", nil},
+	} {
+		for _, routed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/routed=%t", tc.name, routed), func(t *testing.T) {
+				f := newAPFixture(t)
+				var down atomic.Bool
+				f.upstream.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if down.Load() {
+						http.Error(w, "down", http.StatusServiceUnavailable)
+						return
+					}
+					conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+					_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.created"}`))
+					for err == nil {
+						_, _, err = conn.ReadMessage()
+					}
+				})
+				surface := modelapi.Surface{ID: "s", Protocol: tc.protocol, Origin: f.upstream.URL, Models: []string{"m"}, Provider: tc.provider}
+				var err error
+				if tc.provider != nil {
+					surface.Operations, err = modelapi.SelectProviderOperations(tc.provider.ID, tc.operation)
+				} else {
+					surface.APIVersion, surface.Project, surface.Location, surface.Publisher = "v1", "project", "global", "google"
+					surface.Operations, err = modelapi.SelectOperations(tc.operation)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.put("model-surface", "s", ModelConnection{Surface: surface, IdentityRef: "host"})
+				backend := routing.Backend{SurfaceRef: "s", NativeModel: "m"}
+				entry := AccessPointModel{Name: "m", SurfaceRef: "s", NativeModel: "m"}
+				f.h.AccessPoint.UpstreamBreaker = UpstreamBreakerOptions{Failures: 4, Cooldown: 30 * time.Second, MaxCooldown: time.Minute}
+				policy := f.h.AccessPoint.UpstreamBreaker.policy()
+				if routed {
+					entry = AccessPointModel{Name: "m", Backends: []routing.Backend{backend}, Routing: &routing.Routing{Breaker: &routing.Breaker{FailureThreshold: 4, OpenMS: 30000}}}
+					policy = entry.Routing.Effective()
+				}
+				if err = f.h.validateAccessPointModels(context.Background(), "tenant", []AccessPointModel{entry}); err != nil {
+					t.Fatal(err)
+				}
+				f.put(AccessPointKind, "ws", AccessPoint{ID: "ws", CallerKinds: []string{CallerUser}, Models: []AccessPointModel{entry}})
+				f.as(apUser("alice"), "llm:surface:s:*", "llm:model:*")
+				records := attachLedger(t, f.h)
+				var seconds atomic.Int64
+				f.h.Breakers = routing.NewBreakers(func() time.Time { return time.Unix(seconds.Load(), 0) })
+				breakers, key := f.h.routeBreakers(), routing.BreakerKey("tenant", "ws", "m", backend)
+
+				expect := func(when, state string, failures int) {
+					t.Helper()
+					if s := breakers.State(key); s.State != state || s.ConsecutiveFailures != failures {
+						t.Errorf("%s: %s with %d failures, want %s with %d", when, s.State, s.ConsecutiveFailures, state, failures)
+					}
+				}
+				failedCall := func() {
+					breakers.Record(key, policy, breakers.Allow(key, policy), routing.OutcomeUnavailable, http.StatusServiceUnavailable)
+				}
+				session := func(opens bool) (end func()) {
+					t.Helper()
+					served := make(chan struct{})
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						defer close(served)
+						f.router.ServeHTTP(w, r)
+					}))
+					conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ap/ws"+tc.path+"?model=m", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.provider == nil {
+						_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"setup":{"model":"m"}}`))
+					}
+					if _, _, err = conn.ReadMessage(); (err == nil) != opens {
+						t.Fatalf("the session has opened: %t, %v", err == nil, err)
+					}
+					return func() {
+						conn.Close()
+						<-served
+						server.Close()
+					}
+				}
+				failedSession := func() {
+					t.Helper()
+					down.Store(true)
+					session(false)()
+					down.Store(false)
+				}
+				refusedSession := func() {
+					t.Helper()
+					t.Setenv("COHESION_HOST_CREDENTIAL", "")
+					session(false)()
+					t.Setenv("COHESION_HOST_CREDENTIAL", "operator-upstream-token")
+				}
+
+				failedCall()
+				failedSession()
+				expect("a call has failed and a session has not opened", routing.StateClosed, 2)
+				end := session(true)
+				expect("a session has opened", routing.StateClosed, 1)
+				failedCall()
+				failedSession()
+				end()
+				expect("it has ended", routing.StateClosed, 3)
+				refusedSession()
+				expect("AIPlex has refused a session", routing.StateClosed, 3)
+				failedCall()
+				seconds.Add(30)
+				refusedSession()
+				expect("AIPlex has refused the probe", routing.StateHalfOpen, 4)
+				end = session(true)
+				expect("the probe has opened a session", routing.StateClosed, 0)
+				end()
+				expect("the probe has ended", routing.StateClosed, 0)
+
+				var recorded []string
+				for _, record := range records() {
+					recorded = append(recorded, outcomes(record))
+				}
+				slices.Sort(recorded)
+				want := "s:ok s:ok s:refused s:refused s:unavailable s:unavailable"
+				if !routed || tc.name == "Responses" { // no attempts
+					want = "     "
+				}
+				if got := strings.Join(recorded, " "); got != want {
+					t.Errorf("recorded %q, want %q", got, want)
+				}
+			})
+		}
 	}
 }

@@ -145,6 +145,10 @@ type Options struct {
 	// and headers, or the transport error and whether the request provably
 	// never left). A routing layer uses it to classify an attempt.
 	ObserveDispatch func(context.Context, DispatchOutcome)
+	// OnSessionOpen runs when the provider has opened a WebSocket session, before
+	// anything is relayed. ObserveDispatch receives only a session that it did not
+	// open.
+	OnSessionOpen func()
 	// SentBefore says that a routing layer has already sent the same call to a
 	// provider. The caller is then not told that the request was not sent.
 	SentBefore bool
