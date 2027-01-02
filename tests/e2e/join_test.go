@@ -300,6 +300,26 @@ func TestJoinSetsUpOnlyTheClientThatMayCall(t *testing.T) {
 	}
 }
 
+// An access point can serve one of the two clients only. The other one is no
+// reason to set up neither.
+func TestJoinWithAnAccessPointForOneClient(t *testing.T) {
+	e, idp := joinSetup(t)
+	for ap, c := range map[string]struct{ model, works, not string }{
+		"claude-only": {"mock-claude=local-messages", "Claude Code is connected", "Codex was left alone"},
+		"codex-only":  {"mock-responses=local-responses", "Codex is connected", "Claude Code was left alone"},
+	} {
+		e.mustCLI("access-points", "create", ap, "--model", c.model, "--allow-groups", "eng", "--group-provider", "company")
+		l := laptopOf(t, e, idp, "alice:eng")
+		r := l.run("join", e.stack.APIURL+"/join/"+ap, "--yes")
+		if r.Code != 0 {
+			t.Errorf("%s: %s", ap, r)
+			continue
+		}
+		contains(t, r.Out, c.works, ap)
+		contains(t, r.Out, c.not, ap)
+	}
+}
+
 // A person who was refused is added to the group, and runs the command again
 // as the refusal said. The groups are in the token, so that takes a new one.
 func TestJoinAgainAfterAccessWasGiven(t *testing.T) {

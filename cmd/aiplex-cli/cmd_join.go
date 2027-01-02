@@ -379,7 +379,7 @@ func planJoin(cmd *cobra.Command, api *aiplex.Client, ap, who string, ids []stri
 	var plans []clientPlan
 	var skipped []string
 	var offered []aiplex.OfferedModel
-	denied := false
+	asked, denied := false, false
 	for _, id := range ids {
 		target, _ := harness.FindTarget(id)
 		c, err := api.ConnectAccessPoint(cmd.Context(), ap, target.ConnectClient)
@@ -387,13 +387,19 @@ func planJoin(cmd *cobra.Command, api *aiplex.Client, ap, who string, ids []stri
 		if errors.As(err, &refused) && (refused.StatusCode == http.StatusNotFound || refused.StatusCode == http.StatusForbidden) {
 			return nil, noAccessError(fmt.Sprintf("access point %s as %s", ap, who))
 		}
+		if errors.As(err, &refused) && refused.StatusCode == http.StatusUnprocessableEntity {
+			// The access point does not speak this client's protocol.
+			skipped = append(skipped, joinClientName(id)+" was left alone: "+refused.Message)
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("read access point %s: %w", ap, err)
 		}
 		if c.AccessPointID != ap {
 			return nil, newCLIError(exitError, "the deployment answered for another access point")
 		}
-		if len(plans)+len(skipped) == 0 {
+		if !asked {
+			asked = true
 			if offered, err = offeredModels(cmd.Context(), api, c); err != nil {
 				return nil, err
 			}
