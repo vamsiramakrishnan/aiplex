@@ -89,16 +89,24 @@ func (d *JSONDocument) MemberFold(name string) (json.RawMessage, bool) {
 	return nil, false
 }
 
-// eachStringValue visits every string of the document that is not a key, with its
-// quotes and escapes, until visit returns an error.
-func (d *JSONDocument) eachStringValue(visit func(raw []byte) error) error {
+// eachStringOrNumber visits every number of the document and every string that is
+// not a key, with its quotes and escapes, until visit returns an error.
+func (d *JSONDocument) eachStringOrNumber(visit func(raw []byte) error) error {
 	s := jsonScan{b: d.raw}
 	for s.i < len(s.b) {
-		if s.b[s.i] != '"' {
+		start := s.i
+		if c := s.b[start]; c == '-' || '0' <= c && c <= '9' {
+			if !s.number() {
+				return errJSONMemberValue // not in a document
+			}
+			if err := visit(s.b[start:s.i]); err != nil {
+				return err
+			}
+			continue
+		} else if c != '"' {
 			s.i++
 			continue
 		}
-		start := s.i
 		if _, ok := s.str(); !ok {
 			return errJSONMemberValue // not in a document
 		}

@@ -361,15 +361,15 @@ a repeated key (also when two keys differ only in case or in escapes), and at mo
 and arrays. The same pass finds the top-level fields, and the model gateway behind the access point
 uses them instead of reading the body again. This holds for the wires whose JSON body names the model.
 Where the path names it (GenAI, Bedrock, Azure deployment routes), the model gateway copies the body
-once more, and its own pass is the one that checks it; an Azure deployment route checks it twice. Replacing an alias by the native model name and adding
-`stream_options.include_usage` each copy the body once and check only what they put in. Every other
-byte reaches the provider as it was sent.
+once more, and its own pass is the one that checks it; an Azure deployment route checks it twice.
+Replacing an alias by the native model name and adding `stream_options.include_usage` each copy the
+body once and check only what they put in. Every other byte reaches the provider as it was sent.
 
 A hook that changes a request, a bridge and the response cache work on a body of their own and check
 it again. Quota checks of token-metered surfaces still decode the messages of a request.
 
-A declared `Content-Length` takes at most 1 MiB of memory before any of the body has arrived. After
-that, memory is at most eight times what was received and never more than the body limit needs.
+A declared `Content-Length` takes at most 64 KiB of memory before any of the body has arrived. After
+that, memory is at most four times what was received and never more than the body limit needs.
 
 ## Usage observations
 

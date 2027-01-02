@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -833,39 +834,63 @@ func normalizeDataURI(raw string) (string, error) {
 }
 
 // validateDataURIs refuses a Cloud Storage URI outside the surface's data
-// prefixes, wherever a string value of the document holds one.
+// prefixes, wherever a string value of the document holds one. It also refuses a
+// number that does not fit a float64, which JSON allows and decoders do not.
 func (g *Gateway) validateDataURIs(doc *JSONDocument, metadata *Metadata) error {
-	return doc.eachStringValue(func(raw []byte) error {
-		if !mayBeDataURI(raw[1 : len(raw)-1]) {
+	var refused error
+	if err := doc.eachStringOrNumber(func(raw []byte) error {
+		if raw[0] != '"' {
+			if !decodableNumber(raw) {
+				return errors.New("invalid native JSON")
+			}
+			return nil
+		}
+		if refused != nil || !mayBeDataURI(raw[1:len(raw)-1]) {
 			return nil
 		}
 		var v string
 		if json.Unmarshal(raw, &v) != nil {
 			return errors.New("invalid native JSON")
 		}
-		trimmed := strings.TrimSpace(v)
-		if len(trimmed) >= 5 && strings.EqualFold(trimmed[:5], "gs://") {
-			if trimmed != v {
-				return errors.New("invalid Cloud Storage URI")
-			}
-			candidate, e := normalizeDataURI("gs://" + trimmed[5:])
-			if e != nil {
-				return e
-			}
-			allowed := false
-			for _, raw := range g.surface.DataPrefixes {
-				prefix, _ := normalizeDataURI(raw)
-				if candidate == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(candidate, strings.TrimSuffix(prefix, "/")+"/") {
-					allowed = true
-				}
-			}
-			if !allowed {
-				return errors.New("Cloud Storage URI outside surface data prefixes")
-			}
-			metadata.DataURIs = append(metadata.DataURIs, candidate)
-		}
+		refused = g.checkDataURI(v, metadata)
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	return refused
+}
+
+// checkDataURI checks and records a string value if it is a Cloud Storage URI.
+func (g *Gateway) checkDataURI(v string, metadata *Metadata) error {
+	trimmed := strings.TrimSpace(v)
+	if len(trimmed) < 5 || !strings.EqualFold(trimmed[:5], "gs://") {
+		return nil
+	}
+	if trimmed != v {
+		return errors.New("invalid Cloud Storage URI")
+	}
+	candidate, e := normalizeDataURI("gs://" + trimmed[5:])
+	if e != nil {
+		return e
+	}
+	for _, raw := range g.surface.DataPrefixes {
+		prefix, _ := normalizeDataURI(raw)
+		if prefix = strings.TrimSuffix(prefix, "/"); candidate == prefix || strings.HasPrefix(candidate, prefix+"/") {
+			metadata.DataURIs = append(metadata.DataURIs, candidate)
+			return nil
+		}
+	}
+	return errors.New("Cloud Storage URI outside surface data prefixes")
+}
+
+// decodableNumber reports whether a JSON number fits a float64. Without an
+// exponent, only one with more than 308 digits may not.
+func decodableNumber(raw []byte) bool {
+	if len(raw) <= 308 && bytes.IndexByte(raw, 'e') < 0 && bytes.IndexByte(raw, 'E') < 0 {
+		return true
+	}
+	_, err := strconv.ParseFloat(string(raw), 64)
+	return err == nil
 }
 
 // mayBeDataURI is false for the text of a JSON string, as it stands between its

@@ -44,9 +44,20 @@ func checkDataURIs(t *testing.T, body []byte) {
 	if err != nil {
 		return
 	}
+	// Compare the refusal as well as what is found: a decode refuses a number that
+	// does not fit a float64.
+	var decoded any
+	wantErr := json.Unmarshal(body, &decoded)
+	g := &Gateway{}
+	if err := g.validateDataURIs(doc, &Metadata{}); wantErr != nil {
+		if err == nil || err.Error() != "invalid native JSON" {
+			t.Fatalf("%q: %v, decoding says %v", body, err, wantErr)
+		}
+		return
+	}
 	var found []string
-	_ = doc.eachStringValue(func(raw []byte) error {
-		if mayBeDataURI(raw[1 : len(raw)-1]) {
+	_ = doc.eachStringOrNumber(func(raw []byte) error {
+		if raw[0] == '"' && mayBeDataURI(raw[1:len(raw)-1]) {
 			var v string
 			if err := json.Unmarshal(raw, &v); err != nil {
 				t.Fatal(err)
@@ -68,6 +79,7 @@ var dataURISeeds = []string{
 	`{"a":"gs\u003a//b"}`, `{"a":"\n\t\r\f gs://b\n"}`, `{"a":"\u000bgs://b"}`, `{"a":"\u00a0\u2003gs://b"}`, "[\"\u00a0\u3000gs://b\"]",
 	`{"a":"\bgs://b"}`, `{"a":"\\gs://b"}`, `{"a":"\"gs://b"}`, `{"a":"\/gs://b"}`, `{"a":"text gs://b"}`, `"gs://b"`, `"gs:/"`, `"gs://"`, `"g"`, `""`, `" "`, `"\n"`,
 	"[\"\xffgs://b\"]", `["g\u017f://b"]`, `{"k" : "gs://a" , "l":"gs://b"}`,
+	`{"a":1e309,"b":"gs://b"}`, `[-1e400]`, `[1e-400,-0,1.5E+3]`, `{"1e999":"1e999"}`,
 }
 
 func TestDataURIsAreFoundAsByDecoding(t *testing.T) {
@@ -109,6 +121,37 @@ func TestValidateDataURIs(t *testing.T) {
 		}
 		if want == "" && strings.Contains(body, "allowed/data/x") && !slices.Equal(metadata.DataURIs, []string{"gs://allowed/data/x"}) {
 			t.Errorf("%s: recorded %q", body, metadata.DataURIs)
+		}
+	}
+}
+
+// A Google surface refuses a number that encoding/json cannot decode, wherever it
+// stands, and a body that is not an object.
+func TestGoogleBodyRefusals(t *testing.T) {
+	g := &Gateway{surface: Surface{DataPrefixes: []string{"gs://allowed/"}}}
+	validate := func(body string) error {
+		return g.validateBody(t.Context(), Owner{}, Operation{ID: "model.generate"}, &Metadata{Model: "m"}, []byte(body), nil)
+	}
+	long := strings.Repeat("9", 400)
+	for _, n := range []string{"0", "-0", "1", "-1.5e+10", "1e308", "1.7976931348623157e308", "1e309", "-1e400", "1E+999999999999", "1e-400", "0e999", long, "-" + long, "0." + long, long + "e-300", long + ".5", strings.Repeat("9", 308), strings.Repeat("9", 309)} {
+		for _, body := range []string{`{"a":` + n + `}`, `{"a":[1,{"b":` + n + ` }],"c":"1e999"}`, `{"x":"gs://allowed/o","a":[` + n + `]}`} {
+			var decoded any
+			want := json.Unmarshal([]byte(body), &decoded)
+			if got := validate(body); (got == nil) != (want == nil) {
+				t.Errorf("%.80s: %v, decoding says %v", body, got, want)
+			}
+		}
+	}
+	doc, err := ParseJSONDocument([]byte(`{"a":"gs://elsewhere/x","b":1e400}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.validateDataURIs(doc, &Metadata{}); err == nil || err.Error() != "invalid native JSON" {
+		t.Errorf("a number that cannot be decoded behind a refused URI: %v", err)
+	}
+	for body, ok := range map[string]bool{`null`: true, `{}`: true, `[]`: false, `1`: false, `"m"`: false, `true`: false} {
+		if err := validate(body); (err == nil) != ok {
+			t.Errorf("%s: %v", body, err)
 		}
 	}
 }

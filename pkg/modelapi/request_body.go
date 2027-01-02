@@ -9,8 +9,8 @@ import (
 // A declared length takes memory before the body has arrived: at most
 // firstBodyBytes at once, and then at most bodyGrowth times what was received.
 const (
-	firstBodyBytes = 1 << 20
-	bodyGrowth     = 8
+	firstBodyBytes = 64 << 10
+	bodyGrowth     = 4
 )
 
 // ReadBody is io.ReadAll(io.LimitReader(r, limit+1)) for a body whose length is
