@@ -104,16 +104,16 @@ func runJoin(cmd *cobra.Command, raw string, f joinFlags) error {
 		return err
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "AIPlex at %s\n", link.base)
+	_, _ = fmt.Fprintf(out, "AIPlex at %s\n", link.base)
 	j := &joiner{cmd: cmd, link: link, context: name, device: f.device, ids: ids, options: harness.Options{
 		Home: home, Scope: "user", TokenHelper: true, HelperContext: name, HelperCommand: helperProgram()}}
 	plan, err := j.prepare()
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Access point %s\n", plan.accessPoint)
+	_, _ = fmt.Fprintf(out, "Access point %s\n", plan.accessPoint)
 	for _, s := range plan.notes {
-		fmt.Fprintln(out, s)
+		_, _ = fmt.Fprintln(out, s)
 	}
 	return applyJoin(cmd, plan.accessPoint, root, plan.clients, f.yes)
 }
@@ -291,7 +291,7 @@ func (j *joiner) prepare() (joinPlan, error) {
 	}
 	refusal := err
 	if errors.Is(refusal, errNoAccess) {
-		fmt.Fprint(j.cmd.OutOrStdout(), "This sign-in has no access. Signing in again, in case that has changed.\n\n")
+		_, _ = fmt.Fprint(j.cmd.OutOrStdout(), "This sign-in has no access. Signing in again, in case that has changed.\n\n")
 	}
 	entry, err := signIn(j.cmd, j.context, j.link.base, signInOptions{device: j.device, provider: j.link.provider,
 		choose: func(disc identityplex.LoginDiscovery) (*identityplex.LoginProviderMethod, error) {
@@ -301,7 +301,7 @@ func (j *joiner) prepare() (joinPlan, error) {
 	case errors.Is(err, errNoSignIn) && stored != nil && stored.RefreshToken == "" && usable(stored, time.Now(), ""):
 		return j.planUnrenewable(stored, err)
 	case err != nil && errors.Is(refusal, errNoAccess):
-		fmt.Fprintf(j.cmd.ErrOrStderr(), "Signing in again did not work: %v\n", err)
+		_, _ = fmt.Fprintf(j.cmd.ErrOrStderr(), "Signing in again did not work: %v\n", err)
 		return joinPlan{}, refusal
 	case err != nil:
 		return joinPlan{}, err
@@ -394,7 +394,7 @@ func chooseJoinProvider(cmd *cobra.Command, disc identityplex.LoginDiscovery, li
 	if !stdinIsTerminal() || !stderrIsTerminal() {
 		return nil, usageError("there are several ways to sign in, and there is no terminal to ask you", append(hints, "Name one in the link, for example: ?provider="+ways[0].ProviderID)...)
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "\nWhich account do you use at work?\n  %s\nNumber: ", strings.Join(hints, "\n  "))
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\nWhich account do you use at work?\n  %s\nNumber: ", strings.Join(hints, "\n  "))
 	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	n, err := strconv.Atoi(strings.TrimSpace(answer))
 	if err != nil || n < 1 || n > len(ways) {
@@ -449,7 +449,7 @@ func (j *joiner) plan(entry *cliconfig.TokenEntry) (joinPlan, error) {
 	who := firstNonEmpty(id.Identity.Email, id.Identity.Subject)
 	if who != j.who {
 		j.who = who
-		fmt.Fprintf(j.cmd.OutOrStdout(), "Signed in as %s\n", who)
+		_, _ = fmt.Fprintf(j.cmd.OutOrStdout(), "Signed in as %s\n", who)
 	}
 	ap := j.link.accessPoint
 	if ap == "" {
@@ -561,9 +561,9 @@ func applyJoin(cmd *cobra.Command, ap, root string, plans []clientPlan, yes bool
 		for _, c := range p.Plan.Changes {
 			if c.Changed() {
 				if changed++; changed == 1 {
-					fmt.Fprintln(out, "\nFiles to change (your other settings stay as they are):")
+					_, _ = fmt.Fprintln(out, "\nFiles to change (your other settings stay as they are):")
 				}
-				fmt.Fprintf(out, "  %-12s %s\n", joinClientName(p.ID), c.Path)
+				_, _ = fmt.Fprintf(out, "  %-12s %s\n", joinClientName(p.ID), c.Path)
 			}
 		}
 	}
@@ -578,7 +578,7 @@ func applyJoin(cmd *cobra.Command, ap, root string, plans []clientPlan, yes bool
 			return err
 		}
 	}
-	fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out)
 	for _, p := range plans {
 		state := "was already connected"
 		if slices.ContainsFunc(written, func(w writtenClient) bool { return w.id == p.ID }) {
@@ -586,25 +586,25 @@ func applyJoin(cmd *cobra.Command, ap, root string, plans []clientPlan, yes bool
 		}
 		for _, c := range joinClients {
 			if c.id == p.ID {
-				fmt.Fprintf(out, "%s %s. Start it with: %s\n", c.name, state, c.command)
+				_, _ = fmt.Fprintf(out, "%s %s. Start it with: %s\n", c.name, state, c.command)
 			}
 		}
 	}
 	if len(written) > 0 {
-		fmt.Fprintln(out, "Restart a client that is open now.")
+		_, _ = fmt.Fprintln(out, "Restart a client that is open now.")
 	}
 	for _, p := range plans {
 		for _, w := range p.Plan.Conflicts {
-			fmt.Fprintf(out, "Warning: %s\n", w)
+			_, _ = fmt.Fprintf(out, "Warning: %s\n", w)
 		}
 	}
 	for _, name := range overridingEnv {
 		if os.Getenv(name) != "" {
-			fmt.Fprintf(out, "Warning: %s is set in this shell. Remove it: a client that you start here would use it instead of your sign-in.\n", name)
+			_, _ = fmt.Fprintf(out, "Warning: %s is set in this shell. Remove it: a client that you start here would use it instead of your sign-in.\n", name)
 		}
 	}
 	for _, w := range written {
-		fmt.Fprintf(out, "To undo: aiplex connect --undo --client %s\n", w.id)
+		_, _ = fmt.Fprintf(out, "To undo: aiplex connect --undo --client %s\n", w.id)
 	}
 	return nil
 }

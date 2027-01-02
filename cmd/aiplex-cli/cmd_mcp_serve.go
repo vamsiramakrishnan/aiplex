@@ -114,7 +114,7 @@ Treat the output as a secret.`,
 			if err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), tok)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), tok)
 			return nil
 		},
 	})

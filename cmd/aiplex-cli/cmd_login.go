@@ -97,7 +97,7 @@ Examples:
 			if err := storeSession(ctxName, entry); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "\nLogged in to %s.\n", ctxName)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nLogged in to %s.\n", ctxName)
 			return nil
 		},
 	}
@@ -125,7 +125,7 @@ func signIn(cmd *cobra.Command, ctxName, baseURL string, o signInOptions) (*clic
 		reqCtx = context.Background()
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Logging in to %s (%s)...\n\n", ctxName, baseURL)
+	_, _ = fmt.Fprintf(out, "Logging in to %s (%s)...\n\n", ctxName, baseURL)
 
 	if !o.device {
 		disc, discErr := discoverLoginMethods(reqCtx, loginHTTPClientFactory(10*time.Second), baseURL)
@@ -154,21 +154,21 @@ func signIn(cmd *cobra.Command, ctxName, baseURL string, o signInOptions) (*clic
 	}
 
 	// Show user the code
-	fmt.Fprintln(out, "To authorize this CLI, visit:")
-	fmt.Fprintf(out, "  %s\n\n", deviceResp.VerificationURIComplete)
-	fmt.Fprintf(out, "  Or go to: %s\n", deviceResp.VerificationURI)
-	fmt.Fprintf(out, "  Enter code: %s\n", deviceResp.UserCode)
-	fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "To authorize this CLI, visit:")
+	_, _ = fmt.Fprintf(out, "  %s\n\n", deviceResp.VerificationURIComplete)
+	_, _ = fmt.Fprintf(out, "  Or go to: %s\n", deviceResp.VerificationURI)
+	_, _ = fmt.Fprintf(out, "  Enter code: %s\n", deviceResp.UserCode)
+	_, _ = fmt.Fprintln(out)
 
 	// Auto-open browser
 	if err := loginBrowserOpener(deviceResp.VerificationURIComplete); err == nil {
-		fmt.Fprintln(out, "  Browser opened automatically.")
+		_, _ = fmt.Fprintln(out, "  Browser opened automatically.")
 	} else {
-		fmt.Fprintln(out, "  Open the URL above in your browser.")
+		_, _ = fmt.Fprintln(out, "  Open the URL above in your browser.")
 	}
 
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Waiting for authorization...")
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "Waiting for authorization...")
 
 	// Poll for token
 	tokenResp, err := pollForToken(baseURL, deviceResp.DeviceCode, deviceResp.Interval)
@@ -432,6 +432,11 @@ func loginWithPKCE(ctx context.Context, cmd *cobra.Command, provider identityple
 		return nil, err
 	}
 
+	return exchangeLoginCode(ctx, out, provider, code, redirectURI, verifier)
+}
+
+// exchangeLoginCode turns the code of a sign-in into a session.
+func exchangeLoginCode(ctx context.Context, out io.Writer, provider identityplex.LoginProviderMethod, code, redirectURI, verifier string) (*cliconfig.TokenEntry, error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
@@ -504,8 +509,8 @@ func loginWithPKCE(ctx context.Context, cmd *cobra.Command, provider identityple
 
 	renewal := &cliconfig.Renewal{TokenEndpoint: provider.TokenEndpoint, ClientID: provider.ClientID, TokenUse: provider.TokenUse, ProviderID: provider.ProviderID}
 	if tr.RefreshToken == "" {
-		fmt.Fprintf(out, "\nNote: this sign-in ends at %s and cannot be renewed, so you will have to sign in again then.\n", tokenExpiry(chosen, tr.ExpiresIn, time.Now()).Local().Format("15:04"))
-		fmt.Fprintf(out, "An administrator can change that: let provider %s issue refresh tokens, and add the scope offline_access to its login scopes.\n", provider.ProviderID)
+		_, _ = fmt.Fprintf(out, "\nNote: this sign-in ends at %s and cannot be renewed, so you will have to sign in again then.\n", tokenExpiry(chosen, tr.ExpiresIn, time.Now()).Local().Format("15:04"))
+		_, _ = fmt.Fprintf(out, "An administrator can change that: let provider %s issue refresh tokens, and add the scope offline_access to its login scopes.\n", provider.ProviderID)
 	}
 	return newTokenEntry(chosen, tr.RefreshToken, tr.ExpiresIn, renewal, time.Now()), nil
 }

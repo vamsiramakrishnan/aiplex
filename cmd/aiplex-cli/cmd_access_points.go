@@ -600,7 +600,7 @@ func joinLinkFor(c *aiplex.AccessPointConnect) string {
 func spRenderConnect(out io.Writer, c *aiplex.AccessPointConnect) {
 	fmt.Fprintf(out, "Connect to access point %s as %s\n\n", c.AccessPointID, c.Client)
 	if link := joinLinkFor(c); link != "" {
-		fmt.Fprintf(out, "To connect other people, send them this link. It holds no secret: each signs in as themselves.\n  %s\n\n", link)
+		_, _ = fmt.Fprintf(out, "To connect other people, send them this link. It holds no secret: each signs in as themselves.\n  %s\n\n", link)
 	}
 	rows := [][]string{}
 	for _, family := range []string{"openai", "anthropic", "genai", "businessaicode"} {

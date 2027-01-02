@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -114,178 +115,10 @@ func accessPointWireServes(s modelapi.Surface, wire, native string) error {
 // generation on the wire becomes, for a streamed one if stream is set.
 func accessPointWireCall(s modelapi.Surface, wire, native string, stream bool) (surfaceCall, error) {
 	if s.IsBusinessAICode() {
-		has := func(id string) bool {
-			for _, op := range s.Operations {
-				if op.ID == id {
-					return true
-				}
-			}
-			return false
-		}
-		hasGen := has(modelapi.BusinessAICodeGenerateOperation)
-		hasStream := has(modelapi.BusinessAICodeStreamGenerateOperation)
-		switch wire {
-		case WireGenAI:
-			tier := ""
-			if s.BusinessAICode != nil {
-				if s.BusinessAICode.UserTier != "" {
-					tier = s.BusinessAICode.UserTier
-				} else if len(s.BusinessAICode.AllowedUserTiers) > 0 {
-					tier = s.BusinessAICode.AllowedUserTiers[0]
-				}
-			}
-			if tier == "" {
-				return surfaceCall{}, fmt.Errorf("business_ai_code surface %q requires business_ai_code.user_tier or allowed_user_tiers to serve %s", s.ID, WireGenAI)
-			}
-			if !hasGen && !hasStream {
-				return surfaceCall{}, fmt.Errorf("business_ai_code surface %q installs no generation operation", s.ID)
-			}
-			sample := "/v1beta/models/" + native + ":generateContent"
-			if hasStream && (stream || !hasGen) {
-				sample = "/v1beta/models/" + native + ":streamGenerateContent"
-			}
-			probeDoc := map[string]any{
-				"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}},
-			}
-			if s.BusinessAICode.UserTier == "" {
-				probeDoc["entitlement"] = map[string]string{"userTier": tier}
-			}
-			probeBody, _ := json.Marshal(probeDoc)
-			probe := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(probeBody))
-			nativePath, _, err := clientNativePath(s, probe, sample)
-			if err != nil {
-				return surfaceCall{}, err
-			}
-			if _, _, ok := s.OperationFor(http.MethodPost, nativePath); !ok {
-				return surfaceCall{}, fmt.Errorf("surface %q installs no operation for POST %s", s.ID, nativePath)
-			}
-			return surfaceCall{http.MethodPost, nativePath}, nil
-		case WireBusinessAICode:
-			if !hasGen && !hasStream {
-				return surfaceCall{}, fmt.Errorf("business_ai_code surface %q installs no generation operation", s.ID)
-			}
-			if _, err := s.ModelID(native); err != nil {
-				return surfaceCall{}, err
-			}
-			tier := ""
-			if s.BusinessAICode != nil {
-				if s.BusinessAICode.UserTier != "" {
-					tier = s.BusinessAICode.UserTier
-				} else if len(s.BusinessAICode.AllowedUserTiers) > 0 {
-					tier = s.BusinessAICode.AllowedUserTiers[0]
-				}
-			}
-			if tier == "" {
-				return surfaceCall{}, fmt.Errorf("business_ai_code surface %q configures no user_tier or allowed_user_tiers", s.ID)
-			}
-			ver := s.APIVersion
-			if ver == "" {
-				ver = "v1beta"
-			}
-			proj := s.Project
-			if proj == "" {
-				proj = "probe"
-			}
-			loc := s.Location
-			if loc == "" {
-				loc = "global"
-			}
-			sample := "/" + ver + "/projects/" + proj + "/locations/" + loc + ":generateContent"
-			if hasStream && (stream || !hasGen) {
-				sample = "/" + ver + "/projects/" + proj + "/locations/" + loc + ":streamGenerateContent"
-			}
-			probeBody, _ := json.Marshal(map[string]any{
-				"contents":    []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}},
-				"aicode":      map[string]string{"experience": native},
-				"entitlement": map[string]string{"userTier": tier},
-			})
-			probe := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(probeBody))
-			nativePath, _, err := clientNativePath(s, probe, sample)
-			if err != nil {
-				return surfaceCall{}, err
-			}
-			if _, _, ok := s.OperationFor(http.MethodPost, nativePath); !ok {
-				return surfaceCall{}, fmt.Errorf("surface %q installs no operation for POST %s", s.ID, nativePath)
-			}
-			return surfaceCall{http.MethodPost, nativePath}, nil
-		default:
-			return surfaceCall{}, fmt.Errorf("business_ai_code surface %q does not serve %s", s.ID, wire)
-		}
+		return businessAICodeWireCall(s, wire, native, stream)
 	}
 	if s.IsCloudCodePA() {
-		has := func(id string) bool {
-			for _, op := range s.Operations {
-				if op.ID == id {
-					return true
-				}
-			}
-			return false
-		}
-		hasGen := has(modelapi.CloudCodePAGenerateOperation)
-		hasStream := has(modelapi.CloudCodePAStreamGenerateOperation)
-		hasComplete := has(modelapi.CloudCodePACompleteCodeOperation)
-		hasGenCode := has(modelapi.CloudCodePAGenerateCodeOperation)
-		ver := s.APIVersion
-		if ver == "" {
-			ver = "v1internal"
-		}
-		switch wire {
-		case WireGenAI:
-			if !hasGen && !hasStream {
-				return surfaceCall{}, fmt.Errorf("cloudcode_pa surface %q installs no generation operation", s.ID)
-			}
-			sample := "/v1beta/models/" + native + ":generateContent"
-			if hasStream && (stream || !hasGen) {
-				sample = "/v1beta/models/" + native + ":streamGenerateContent"
-			}
-			probeBody, _ := json.Marshal(map[string]any{
-				"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}},
-			})
-			probe := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(probeBody))
-			nativePath, _, err := clientNativePath(s, probe, sample)
-			if err != nil {
-				return surfaceCall{}, err
-			}
-			if _, _, ok := s.OperationFor(http.MethodPost, nativePath); !ok {
-				return surfaceCall{}, fmt.Errorf("surface %q installs no operation for POST %s", s.ID, nativePath)
-			}
-			return surfaceCall{http.MethodPost, nativePath}, nil
-		case WireCloudCodePA:
-			if !hasGen && !hasStream && !hasComplete && !hasGenCode {
-				return surfaceCall{}, fmt.Errorf("cloudcode_pa surface %q installs no inference operation", s.ID)
-			}
-			if _, err := s.ModelID(native); err != nil {
-				return surfaceCall{}, err
-			}
-			var verb string
-			var probeDoc map[string]any
-			switch {
-			case hasGen && !(stream && hasStream):
-				verb = "generateContent"
-				probeDoc = map[string]any{"model": native, "request": map[string]any{"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}}}}
-			case hasStream:
-				verb = "streamGenerateContent"
-				probeDoc = map[string]any{"model": native, "request": map[string]any{"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}}}}
-			case hasComplete:
-				verb = "completeCode"
-				probeDoc = map[string]any{"model": native, "prefix": "hi"}
-			default:
-				verb = "generateCode"
-				probeDoc = map[string]any{"model": native, "prompt": "hi"}
-			}
-			probeBody, _ := json.Marshal(probeDoc)
-			probe := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(probeBody))
-			nativePath, _, err := clientNativePath(s, probe, "/"+ver+":"+verb)
-			if err != nil {
-				return surfaceCall{}, err
-			}
-			if _, _, ok := s.OperationFor(http.MethodPost, nativePath); !ok {
-				return surfaceCall{}, fmt.Errorf("surface %q installs no operation for POST %s", s.ID, nativePath)
-			}
-			return surfaceCall{http.MethodPost, nativePath}, nil
-		default:
-			return surfaceCall{}, fmt.Errorf("cloudcode_pa surface %q does not serve %s", s.ID, wire)
-		}
+		return cloudCodePAWireCall(s, wire, native, stream)
 	}
 	method := http.MethodPost
 	if accessPointWebSocket(wire) {
@@ -311,6 +144,149 @@ func accessPointWireCall(s modelapi.Surface, wire, native string, stream bool) (
 		}
 	}
 	return surfaceCall{method, nativePath}, err
+}
+
+func businessAICodeWireCall(s modelapi.Surface, wire, native string, stream bool) (surfaceCall, error) {
+	has := func(id string) bool {
+		return slices.ContainsFunc(s.Operations, func(op modelapi.Operation) bool { return op.ID == id })
+	}
+	hasGen := has(modelapi.BusinessAICodeGenerateOperation)
+	hasStream := has(modelapi.BusinessAICodeStreamGenerateOperation)
+	switch wire {
+	case WireGenAI:
+		tier := probeUserTier(s)
+		if tier == "" {
+			return surfaceCall{}, fmt.Errorf("business_ai_code surface %q requires business_ai_code.user_tier or allowed_user_tiers to serve %s", s.ID, WireGenAI)
+		}
+		if !hasGen && !hasStream {
+			return surfaceCall{}, fmt.Errorf("business_ai_code surface %q installs no generation operation", s.ID)
+		}
+		sample := "/v1beta/models/" + native + ":generateContent"
+		if hasStream && (stream || !hasGen) {
+			sample = "/v1beta/models/" + native + ":streamGenerateContent"
+		}
+		probeDoc := map[string]any{
+			"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}},
+		}
+		if s.BusinessAICode.UserTier == "" {
+			probeDoc["entitlement"] = map[string]string{"userTier": tier}
+		}
+		return probeSurfaceCall(s, sample, probeDoc)
+	case WireBusinessAICode:
+		if !hasGen && !hasStream {
+			return surfaceCall{}, fmt.Errorf("business_ai_code surface %q installs no generation operation", s.ID)
+		}
+		if _, err := s.ModelID(native); err != nil {
+			return surfaceCall{}, err
+		}
+		tier := probeUserTier(s)
+		if tier == "" {
+			return surfaceCall{}, fmt.Errorf("business_ai_code surface %q configures no user_tier or allowed_user_tiers", s.ID)
+		}
+		ver := s.APIVersion
+		if ver == "" {
+			ver = "v1beta"
+		}
+		proj := s.Project
+		if proj == "" {
+			proj = "probe"
+		}
+		loc := s.Location
+		if loc == "" {
+			loc = "global"
+		}
+		sample := "/" + ver + "/projects/" + proj + "/locations/" + loc + ":generateContent"
+		if hasStream && (stream || !hasGen) {
+			sample = "/" + ver + "/projects/" + proj + "/locations/" + loc + ":streamGenerateContent"
+		}
+		return probeSurfaceCall(s, sample, map[string]any{
+			"contents":    []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}},
+			"aicode":      map[string]string{"experience": native},
+			"entitlement": map[string]string{"userTier": tier},
+		})
+	default:
+		return surfaceCall{}, fmt.Errorf("business_ai_code surface %q does not serve %s", s.ID, wire)
+	}
+}
+
+// probeUserTier is a user tier that the surface accepts, "" if it has none.
+func probeUserTier(s modelapi.Surface) string {
+	switch {
+	case s.BusinessAICode == nil:
+		return ""
+	case s.BusinessAICode.UserTier != "":
+		return s.BusinessAICode.UserTier
+	case len(s.BusinessAICode.AllowedUserTiers) > 0:
+		return s.BusinessAICode.AllowedUserTiers[0]
+	}
+	return ""
+}
+
+func cloudCodePAWireCall(s modelapi.Surface, wire, native string, stream bool) (surfaceCall, error) {
+	has := func(id string) bool {
+		return slices.ContainsFunc(s.Operations, func(op modelapi.Operation) bool { return op.ID == id })
+	}
+	hasGen := has(modelapi.CloudCodePAGenerateOperation)
+	hasStream := has(modelapi.CloudCodePAStreamGenerateOperation)
+	hasComplete := has(modelapi.CloudCodePACompleteCodeOperation)
+	hasGenCode := has(modelapi.CloudCodePAGenerateCodeOperation)
+	ver := s.APIVersion
+	if ver == "" {
+		ver = "v1internal"
+	}
+	switch wire {
+	case WireGenAI:
+		if !hasGen && !hasStream {
+			return surfaceCall{}, fmt.Errorf("cloudcode_pa surface %q installs no generation operation", s.ID)
+		}
+		sample := "/v1beta/models/" + native + ":generateContent"
+		if hasStream && (stream || !hasGen) {
+			sample = "/v1beta/models/" + native + ":streamGenerateContent"
+		}
+		return probeSurfaceCall(s, sample, map[string]any{
+			"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}},
+		})
+	case WireCloudCodePA:
+		if !hasGen && !hasStream && !hasComplete && !hasGenCode {
+			return surfaceCall{}, fmt.Errorf("cloudcode_pa surface %q installs no inference operation", s.ID)
+		}
+		if _, err := s.ModelID(native); err != nil {
+			return surfaceCall{}, err
+		}
+		var verb string
+		var probeDoc map[string]any
+		switch {
+		case hasGen && !(stream && hasStream):
+			verb = "generateContent"
+			probeDoc = map[string]any{"model": native, "request": map[string]any{"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}}}}
+		case hasStream:
+			verb = "streamGenerateContent"
+			probeDoc = map[string]any{"model": native, "request": map[string]any{"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}}}}
+		case hasComplete:
+			verb = "completeCode"
+			probeDoc = map[string]any{"model": native, "prefix": "hi"}
+		default:
+			verb = "generateCode"
+			probeDoc = map[string]any{"model": native, "prompt": "hi"}
+		}
+		return probeSurfaceCall(s, "/"+ver+":"+verb, probeDoc)
+	default:
+		return surfaceCall{}, fmt.Errorf("cloudcode_pa surface %q does not serve %s", s.ID, wire)
+	}
+}
+
+// probeSurfaceCall translates a request with the document to the client path,
+// and checks that the surface installs its operation.
+func probeSurfaceCall(s modelapi.Surface, path string, document any) (surfaceCall, error) {
+	body, _ := json.Marshal(document)
+	nativePath, _, err := clientNativePath(s, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)), path)
+	if err != nil {
+		return surfaceCall{}, err
+	}
+	if _, _, ok := s.OperationFor(http.MethodPost, nativePath); !ok {
+		return surfaceCall{}, fmt.Errorf("surface %q installs no operation for POST %s", s.ID, nativePath)
+	}
+	return surfaceCall{http.MethodPost, nativePath}, nil
 }
 
 type surfaceCall struct{ method, path string }
