@@ -42,12 +42,23 @@ func ValidateJSON(body []byte) error { return validateJSON(body) }
 // Native payloads remain byte-for-byte unchanged, but ambiguous duplicate JSON
 // fields are rejected before security-relevant fields are interpreted.
 func validateJSON(body []byte) error {
-	// Valid JSON is checked on its own bytes. Invalid JSON takes the decoder, which
-	// says what is wrong with it.
-	if json.Valid(body) {
-		return CheckJSONFields(body, JSONFieldRules{MaxDepth: MaxJSONDepth, FoldCase: true})
+	if checkJSON(body, strictJSON) {
+		return nil
 	}
-	return validateJSONDecoder(body)
+	return refusedJSON(body)
+}
+
+// refusedJSON says what is wrong with a body that checkJSON refuses. Only refused
+// bodies take these slower checks. Should they find nothing, the body stays refused.
+func refusedJSON(body []byte) error {
+	check := validateJSONDecoder
+	if json.Valid(body) {
+		check = func(body []byte) error { return CheckJSONFields(body, strictJSON) }
+	}
+	if err := check(body); err != nil {
+		return err
+	}
+	return fmt.Errorf("invalid JSON")
 }
 
 // validateJSONDecoder is the decoder-based check. It copies the body, so only

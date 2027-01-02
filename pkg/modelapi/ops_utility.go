@@ -310,11 +310,11 @@ func utilityObject(body []byte, reserved ...string) (map[string]json.RawMessage,
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil, badRequest("a native JSON request body is required")
 	}
-	if validateJSON(body) != nil {
+	_, doc, err := requestObject(body, nil)
+	if err != nil {
 		return nil, badRequest("invalid native JSON")
 	}
-	var doc map[string]json.RawMessage
-	if json.Unmarshal(body, &doc) != nil || doc == nil {
+	if doc == nil {
 		return nil, badRequest("a native JSON object is required")
 	}
 	if err := rejectCaseVariants(doc, reserved...); err != nil {

@@ -1,67 +1,89 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
-	"strings"
+	"fmt"
+	"net/http"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
 
-// topValue is one top-level value of a request body. Only objects and arrays
-// are dropped, each kept as an empty one of its kind, since routing asks only
-// whether it is there. Every scalar, a long "input", "prompt" or "system"
-// string included, is copied once.
-type topValue []byte
+// requestBody is a body with its document, so that the one pass that checks it
+// also finds the model, answers statefulRequest, places a native model name and
+// serves the gateway behind the access point. The document speaks only for the
+// very bytes it was made from.
+type requestBody struct {
+	data []byte
+	doc  *modelapi.JSONDocument
+}
 
-var emptyObject, emptyArray = topValue("{}"), topValue("[]")
-
-func (v *topValue) UnmarshalJSON(data []byte) error {
-	switch data[0] {
-	case '{':
-		*v = emptyObject
-	case '[':
-		*v = emptyArray
-	default:
-		*v = bytes.Clone(data)
+// documentOf is the document of data, or nil unless data is the very slice that
+// was parsed.
+func (b requestBody) documentOf(data []byte) *modelapi.JSONDocument {
+	if b.doc != nil && len(data) > 0 && len(b.data) == len(data) && &b.data[0] == &data[0] {
+		return b.doc
 	}
 	return nil
-}
-
-// requestBody is the top level of a body, with the bytes it was decoded from,
-// so one decode finds the model and answers statefulRequest.
-type requestBody struct {
-	data   []byte
-	fields map[string]topValue
-}
-
-// fieldsOf is the top level of data, decoded again unless data is the very
-// slice already decoded. It reports false when data does not decode as an object
-// or null.
-func (b requestBody) fieldsOf(data []byte) (map[string]topValue, bool) {
-	if b.fields != nil && len(b.data) == len(data) && len(data) > 0 && &b.data[0] == &data[0] {
-		return b.fields, true
-	}
-	var fields map[string]topValue
-	if json.Unmarshal(data, &fields) != nil {
-		return nil, false
-	}
-	return fields, true
 }
 
 // model is the "model" string, or "". The name is matched without regard to
 // case, as for a struct field; a validated body has at most one such key.
 func (b requestBody) model() string {
-	raw, ok := b.fields["model"]
-	if !ok {
-		for key, value := range b.fields {
-			if strings.EqualFold(key, "model") {
-				raw = value
-				break
-			}
-		}
-	}
+	raw, _ := b.doc.MemberFold("model")
 	var model string
 	if raw == nil || json.Unmarshal(raw, &model) != nil {
 		return ""
 	}
 	return model
+}
+
+// withModel is the body with another value of its top-level "model" string. See
+// rewriteBodyModel.
+func (b requestBody) withModel(model string) (requestBody, error) {
+	if !b.doc.IsObject() {
+		return requestBody{}, fmt.Errorf("request body must be one JSON object")
+	}
+	current, ok := b.doc.Member("model")
+	if !ok {
+		return requestBody{}, fmt.Errorf("request body must name a model")
+	}
+	if current[0] != '"' {
+		return requestBody{}, fmt.Errorf("request body model must be a string")
+	}
+	encoded, err := json.Marshal(model)
+	if err != nil {
+		return requestBody{}, err
+	}
+	doc, err := b.doc.ReplaceMember("model", encoded)
+	if err != nil {
+		return requestBody{}, err
+	}
+	return requestBody{data: doc.Bytes(), doc: doc}, nil
+}
+
+// parsedBody is a replacedBody that hands its document to the model gateway.
+type parsedBody struct {
+	replacedBody
+	doc *modelapi.JSONDocument // nil once taken, or once a part was read
+}
+
+func (b *parsedBody) Read(p []byte) (int, error) {
+	b.doc = nil
+	return b.replacedBody.Read(p)
+}
+
+func (b *parsedBody) TakeJSONDocument() *modelapi.JSONDocument {
+	doc := b.doc
+	if doc != nil {
+		b.doc = nil
+		b.ReadCloser = readCloser(nil) // read to its end
+	}
+	return doc
+}
+
+var _ modelapi.JSONDocumentBody = (*parsedBody)(nil)
+
+// readRequestBody reads the body of r, at most one byte beyond limit.
+func readRequestBody(r *http.Request, limit int64) ([]byte, error) {
+	return modelapi.ReadBody(r.Body, r.ContentLength, limit)
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -100,12 +99,12 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 		writeProviderRequestError(w, e)
 		return
 	}
-	body, e := io.ReadAll(io.LimitReader(r.Body, g.options.MaxBodyBytes+1))
-	if e != nil || int64(len(body)) > g.options.MaxBodyBytes {
+	body, parsed, ok := g.requestBody(r)
+	if !ok {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid or oversized request body")
 		return
 	}
-	if body, e = g.validateProviderBody(r.Context(), owner, op, &metadata, body); e != nil {
+	if body, e = g.validateProviderBody(r.Context(), owner, op, &metadata, body, parsed); e != nil {
 		writeProviderRequestError(w, e)
 		return
 	}
@@ -308,7 +307,9 @@ func (g *Gateway) copyProviderResponseHeaders(out, in http.Header, status int) {
 	}
 }
 
-func (g *Gateway) validateProviderBody(ctx context.Context, owner Owner, op Operation, metadata *Metadata, body []byte) ([]byte, error) {
+// validateProviderBody checks a native body and reads from it what the call needs.
+// parsed is the document of body if it was parsed before, or nil.
+func (g *Gateway) validateProviderBody(ctx context.Context, owner Owner, op Operation, metadata *Metadata, body []byte, parsed *JSONDocument) ([]byte, error) {
 	if out, handled, err := g.utilityBody(ctx, owner, op, metadata, body); handled {
 		return out, err
 	}
@@ -316,11 +317,11 @@ func (g *Gateway) validateProviderBody(ctx context.Context, owner Owner, op Oper
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil, badRequest("a native JSON request body is required")
 	}
-	if err := validateJSON(body); err != nil {
+	parsed, doc, err := requestObject(body, parsed)
+	if err != nil {
 		return nil, badRequest("invalid native JSON")
 	}
-	var doc map[string]json.RawMessage
-	if json.Unmarshal(body, &doc) != nil || doc == nil {
+	if doc == nil {
 		return nil, badRequest("a native JSON object is required")
 	}
 	if err := rejectCaseVariants(doc, "model", "stream", "stream_options", "previous_response_id", "conversation", "modelId", "input"); err != nil {
@@ -362,30 +363,36 @@ func (g *Gateway) validateProviderBody(ctx context.Context, owner Owner, op Oper
 	switch format {
 	case FormatOpenAIChat:
 		if streaming {
-			return g.applyStreamUsage(body, doc)
+			return g.applyStreamUsage(parsed, doc)
 		}
 	case FormatOpenAIResponses:
-		if raw := doc["conversation"]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return nil, forbidden("provider conversations are not ownership-scoped by this surface")
-		}
-		if raw := doc["previous_response_id"]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			var id string
-			if json.Unmarshal(raw, &id) != nil || !validSegment(id) {
-				return nil, badRequest("invalid previous response")
-			}
-			if g.options.Ownership == nil {
-				return nil, forbidden("ownership required")
-			}
-			metadata.References = append(metadata.References, Resource{"response", id})
-			if g.options.Ownership.Check(ctx, owner, Resource{"response", id}) != nil {
-				return nil, forbidden("previous response ownership denied")
-			}
-		}
-		if err := g.checkResponsesInputItemReferences(ctx, owner, doc["input"], metadata); err != nil {
+		if err := g.checkResponsesReferences(ctx, owner, doc, metadata); err != nil {
 			return nil, err
 		}
 	}
 	return body, nil
+}
+
+// checkResponsesReferences checks that the caller owns the response and the items
+// that an OpenAI Responses request continues.
+func (g *Gateway) checkResponsesReferences(ctx context.Context, owner Owner, doc map[string]json.RawMessage, metadata *Metadata) error {
+	if raw := doc["conversation"]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return forbidden("provider conversations are not ownership-scoped by this surface")
+	}
+	if raw := doc["previous_response_id"]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		var id string
+		if json.Unmarshal(raw, &id) != nil || !validSegment(id) {
+			return badRequest("invalid previous response")
+		}
+		if g.options.Ownership == nil {
+			return forbidden("ownership required")
+		}
+		metadata.References = append(metadata.References, Resource{"response", id})
+		if g.options.Ownership.Check(ctx, owner, Resource{"response", id}) != nil {
+			return forbidden("previous response ownership denied")
+		}
+	}
+	return g.checkResponsesInputItemReferences(ctx, owner, doc["input"], metadata)
 }
 
 // checkResponsesInputItemReferences rejects OpenAI Responses input item_reference
@@ -447,10 +454,10 @@ func (g *Gateway) checkResponsesInputItemReferences(ctx context.Context, owner O
 
 // applyStreamUsage enforces the surface stream_usage policy for a streaming
 // Chat Completions request. "inject" is the only body mutation in this path.
-func (g *Gateway) applyStreamUsage(body []byte, doc map[string]json.RawMessage) ([]byte, error) {
+func (g *Gateway) applyStreamUsage(parsed *JSONDocument, doc map[string]json.RawMessage) ([]byte, error) {
 	policy := g.surface.Provider.EffectiveStreamUsage()
 	if policy == StreamUsageOff {
-		return body, nil
+		return parsed.Bytes(), nil
 	}
 	include, present := false, false
 	if raw := doc["stream_options"]; raw != nil && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
@@ -468,49 +475,34 @@ func (g *Gateway) applyStreamUsage(body []byte, doc map[string]json.RawMessage) 
 		}
 	}
 	if include {
-		return body, nil
+		return parsed.Bytes(), nil
 	}
 	if policy == StreamUsageRequire || present {
 		return nil, badRequest("this surface requires stream_options.include_usage: true on streaming requests")
 	}
-	return injectIncludeUsage(body)
+	return injectIncludeUsage(parsed)
 }
 
 // injectIncludeUsage inserts include_usage into the existing top-level
 // stream_options object (or adds that object) without re-encoding any other
 // byte of the caller's payload.
-func injectIncludeUsage(body []byte) ([]byte, error) {
-	d := json.NewDecoder(bytes.NewReader(body))
-	if token, err := d.Token(); err != nil || token != json.Delim('{') {
-		return nil, badRequest("a native JSON object is required")
-	}
-	open := bytes.IndexByte(body, '{')
-	for d.More() {
-		key, err := d.Token()
-		if err != nil {
-			return nil, badRequest("invalid native JSON")
-		}
-		var raw json.RawMessage
-		if err = d.Decode(&raw); err != nil {
-			return nil, badRequest("invalid native JSON")
-		}
-		if key != "stream_options" {
-			continue
-		}
-		end := int(d.InputOffset())
-		start := end - len(raw)
-		var members map[string]json.RawMessage
-		if json.Unmarshal(raw, &members) != nil || start < 0 || body[start] != '{' {
+func injectIncludeUsage(doc *JSONDocument) ([]byte, error) {
+	var out *JSONDocument
+	var err error
+	if raw, ok := doc.Member("stream_options"); ok {
+		if raw[0] != '{' {
 			return nil, badRequest("stream_options must be an object")
 		}
-		insert := `"include_usage":true`
-		if len(members) > 0 {
+		insert := `{"include_usage":true`
+		if bytes.TrimLeft(raw[1:], " \t\r\n")[0] != '}' {
 			insert += ","
 		}
-		out := append(append(append([]byte(nil), body[:start+1]...), insert...), body[start+1:]...)
-		return out, validateJSON(out)
+		out, err = doc.ReplaceMember("stream_options", append([]byte(insert), raw[1:]...))
+	} else {
+		out, err = doc.PrependMember("stream_options", []byte(`{"include_usage":true}`))
 	}
-	// The object is non-empty: a model member is always required before here.
-	out := append(append(append([]byte(nil), body[:open+1]...), `"stream_options":{"include_usage":true},`...), body[open+1:]...)
-	return out, validateJSON(out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }

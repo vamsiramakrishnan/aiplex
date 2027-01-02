@@ -20,6 +20,8 @@ type JSONFieldRules struct {
 // Errors of CheckJSONFields, kept as the decoder-based checks spelled them.
 var (
 	errJSONDuplicateField = fmt.Errorf("duplicate or invalid JSON field")
+	errJSONNoMember       = fmt.Errorf("JSON object has no such member")
+	errJSONMemberValue    = fmt.Errorf("invalid JSON member value")
 )
 
 // CheckJSONFields reports whether body, which must already be valid JSON

@@ -243,11 +243,11 @@ func TranslateGenAIToCloudCodePA(s Surface, model string, body []byte) ([]byte, 
 	if !g.allowedModel(model) {
 		return nil, &providerRequestError{status: http.StatusForbidden, code: "MODEL_NOT_ALLOWED", message: "model is not allowed"}
 	}
-	if err := validateJSON(body); err != nil {
+	_, doc, err := requestObject(body, nil)
+	if err != nil {
 		return nil, badRequest("invalid native JSON: %v", err)
 	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
+	if doc == nil {
 		return nil, badRequest("JSON object required")
 	}
 	if err := rejectCaseVariants(doc, cloudCodePAEnvelopeReservedKeys...); err != nil {
@@ -332,14 +332,14 @@ func (g *Gateway) validateCloudCodePABody(op Operation, metadata *Metadata, body
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil, badRequest("request body is required")
 	}
-	if err := validateJSON(body); err != nil {
+	parsed, doc, err := requestObject(body, nil)
+	if err != nil {
 		return nil, badRequest("invalid native JSON: %v", err)
 	}
-	if err := g.validateDataURIs(body, metadata); err != nil {
+	if err := g.validateDataURIs(parsed, metadata); err != nil {
 		return nil, forbidden(err.Error())
 	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
+	if doc == nil {
 		return nil, badRequest("JSON object required")
 	}
 

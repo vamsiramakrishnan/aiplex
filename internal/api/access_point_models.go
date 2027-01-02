@@ -708,31 +708,30 @@ func accessPointLocalPath(r *http.Request) (string, bool) {
 }
 
 func bodyModel(data []byte) (string, error) {
-	if err := modelapi.ValidateJSON(data); err != nil {
-		return "", fmt.Errorf("request body must be one unambiguous JSON object")
-	}
-	var probe struct {
-		Model *string `json:"model"`
-	}
-	if json.Unmarshal(data, &probe) != nil || probe.Model == nil || *probe.Model == "" {
-		return "", fmt.Errorf("request body must name a model")
-	}
-	return *probe.Model, nil
+	name, _, err := decodeRequestBody(data)
+	return name, err
 }
 
-// decodeRequestBody is bodyModel for the router: it also returns the body's
-// decoded top level, which statefulBody reads.
+// decodeRequestBody is bodyModel for the router: it also returns the body with
+// its document.
 func decodeRequestBody(data []byte) (string, requestBody, error) {
-	if err := modelapi.ValidateJSON(data); err != nil {
-		return "", requestBody{}, fmt.Errorf("request body must be one unambiguous JSON object")
+	body, err := parseRequestBody(data)
+	if err != nil {
+		return "", requestBody{}, err
 	}
-	body := requestBody{data: data}
-	body.fields, _ = body.fieldsOf(data)
 	name := body.model()
 	if name == "" {
 		return "", requestBody{}, fmt.Errorf("request body must name a model")
 	}
 	return name, body, nil
+}
+
+func parseRequestBody(data []byte) (requestBody, error) {
+	doc, err := modelapi.ParseJSONDocument(data)
+	if err != nil {
+		return requestBody{}, fmt.Errorf("request body must be one unambiguous JSON object")
+	}
+	return requestBody{data: data, doc: doc}, nil
 }
 
 // rewriteBodyModel replaces the value of the request's top-level "model"
@@ -743,47 +742,14 @@ func decodeRequestBody(data []byte) (string, requestBody, error) {
 // escapes), are rejected. The response's "model" field is the provider's and
 // stays the native name; only the request is rewritten.
 func rewriteBodyModel(data []byte, model string) ([]byte, error) {
-	if err := modelapi.ValidateJSON(data); err != nil {
-		return nil, fmt.Errorf("request body must be one unambiguous JSON object")
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if open, err := dec.Token(); err != nil || open != json.Delim('{') {
-		return nil, fmt.Errorf("request body must be one JSON object")
-	}
-	start, end := -1, -1
-	for dec.More() {
-		keyToken, err := dec.Token()
-		key, isString := keyToken.(string)
-		if err != nil || !isString {
-			return nil, fmt.Errorf("request body must be one JSON object")
-		}
-		var value json.RawMessage
-		if err = dec.Decode(&value); err != nil {
-			return nil, fmt.Errorf("request body must be one JSON object")
-		}
-		if key != "model" {
-			continue
-		}
-		if start >= 0 {
-			return nil, fmt.Errorf("request body names the model twice")
-		}
-		end = int(dec.InputOffset())
-		start = end - len(value)
-		if start < 0 || !bytes.Equal(data[start:end], value) || len(value) < 2 || value[0] != '"' {
-			return nil, fmt.Errorf("request body model must be a string")
-		}
-	}
-	if start < 0 {
-		return nil, fmt.Errorf("request body must name a model")
-	}
-	encoded, err := json.Marshal(model)
+	body, err := parseRequestBody(data)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]byte, 0, len(data)-(end-start)+len(encoded))
-	out = append(out, data[:start]...)
-	out = append(out, encoded...)
-	return append(out, data[end:]...), nil
+	if body, err = body.withModel(model); err != nil {
+		return nil, err
+	}
+	return body.data, nil
 }
 
 // accessPointBodyModelWire reports whether a wire carries the model as a
@@ -884,7 +850,7 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 		}
 		local, deployment, azure := accessPointAzureLocal(local)
 		maxBody := h.accessPointMaxModelBodyBytesCached(r.Context(), tenant, ap)
-		data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+		data, err := readRequestBody(r, maxBody)
 		if err != nil || int64(len(data)) > maxBody {
 			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(maxBody))
 			return
@@ -1099,7 +1065,8 @@ type accessPointClientRequest struct {
 	method       string // GenAI or Bedrock method from the path
 	bodyHasModel bool
 	bridge       string // opt-in cross-protocol bridge name
-	// top is data as already decoded, until the route has read it.
+	// top is the caller's body as already parsed. It answers only while data is
+	// still that body.
 	top requestBody
 	// surface is a read of the backend's surface made just before, or nil.
 	surface *surfaceRead
@@ -1319,8 +1286,16 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 			// the provider's native model name.
 			if protocol == WireCloudCodePA && !in.bodyHasModel {
 				// insertBodyModel above already wrote backend.NativeModel.
-			} else if body, err = rewriteBodyModel(data, backend.NativeModel); err != nil {
-				return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", err.Error()}
+			} else {
+				if in.top.documentOf(data) == nil {
+					if in.top, err = parseRequestBody(data); err != nil {
+						return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", err.Error()}
+					}
+				}
+				if in.top, err = in.top.withModel(backend.NativeModel); err != nil {
+					return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", err.Error()}
+				}
+				body = in.top.data
 			}
 		case accessPointMultipartModelWire(protocol, r.Header.Get("Content-Type")) && accessPointAliasRewritable(connection.Surface):
 			// The upload is copied through unchanged except for the one
@@ -1353,6 +1328,9 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 	}
 	ctx := withSurfaceRead(withAccessPointModelAlias(withAccessPointCall(r.Context(), call), in.name), read)
 	inner := delegateRequestContext(r, ctx, "/api/v1/llm/gateway/"+backend.SurfaceRef+path, backend.SurfaceRef, body)
+	if doc := in.top.documentOf(body); doc != nil {
+		inner.Body = &parsedBody{replacedBody: replacedBody{readCloser(body), r.Body}, doc: doc}
+	}
 	inner.URL.RawQuery = rawQuery
 	return inner, nil
 }

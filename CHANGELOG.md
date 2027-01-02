@@ -4,6 +4,11 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+### Changed
+
+- A model call with a long prompt costs less. A coding agent sends its whole conversation in every request, and the gateway passed over those bytes five times or more and held several copies of them. An access point now [reads and checks a request body once](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/model-surfaces.md#a-request-body-is-read-and-checked-once). What is accepted, refused and sent to the provider is unchanged. `BenchmarkLongPrompt` on one machine, medians of 5, against a fake provider in the same process: a streamed chat of 512 KiB through a model alias took 11.8 ms and 9.0 MB of memory before and takes 1.5 ms and 1.7 MB now; of 4 MiB, 90.6 ms and 72.8 MB before, 10.0 ms and 13.3 MB now. Sending the same bytes without a gateway takes 0.29 ms and 1.6 ms. Short prompts cost the same as before. These are not latency claims for a deployment.
+- Vertex AI surfaces find `gs://` references in a request without decoding it: checking a body of 512 KiB took 2.6 ms and 1.2 MB of memory before and takes 0.75 ms and 1 KB now.
+
 ## [2.5.2] - 2026-12-31
 
 After an outage, AIPlex resumes traffic as soon as the backend accepts a probe. This release also frees concurrency slots held by completed nested calls and fixes quota configuration copies after a policy handover.
