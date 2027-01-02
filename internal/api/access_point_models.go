@@ -1016,6 +1016,20 @@ func (h *ConnectedHandler) routedModelServedWires(ctx context.Context, tenant st
 	return common
 }
 
+// modelWires returns the protocols on which the access point serves the model,
+// bridges included. backend is the one that describes the model to a caller,
+// and s is its surface.
+func (h *ConnectedHandler) modelWires(ctx context.Context, tenant string, entry AccessPointModel, backend routing.Backend, s modelapi.Surface) []string {
+	var wires []string
+	if entry.routed() {
+		wires = h.routedModelServedWires(ctx, tenant, entry)
+	}
+	if len(wires) == 0 {
+		wires = accessPointServedWiresWithBridge(s, backend.NativeModel, effectiveBackendBridge(entry, backend))
+	}
+	return filterAliasServedWires(entry.Name, wires)
+}
+
 // intersectWires narrows a private list in place, preserving preference order.
 func intersectWires(common, wires []string) []string {
 	return slices.DeleteFunc(common, func(w string) bool { return !slices.Contains(wires, w) })
@@ -1476,19 +1490,13 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 				listed.addGranted(grantedWires(scopes, connection.Surface, backend, effBridge, listed.Protocols))
 				continue
 			}
-			var wires []string
-			if entry.routed() {
-				wires = h.routedModelServedWires(r.Context(), tenant, entry)
-			}
-			if len(wires) == 0 {
-				wires = accessPointServedWiresWithBridge(connection.Surface, backend.NativeModel, effBridge)
-			}
+			wires := h.modelWires(r.Context(), tenant, entry, backend, connection.Surface)
 			genMethods := genAISupportedMethodsForEntry(connection.Surface, effBridge)
 			if slices.Contains(wires, WireGenAI) && len(genMethods) == 0 {
 				genMethods = []string{"generateContent", "streamGenerateContent"}
 			}
 			caps := modelapi.MergeModelCapabilities(connection.Surface.CapabilitiesForModel(backend.NativeModel), entry.Capabilities)
-			listed = &accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: filterAliasServedWires(entry.Name, wires), Granted: []string{}, GenAIMethods: genMethods, Capabilities: caps}
+			listed = &accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: wires, Granted: []string{}, GenAIMethods: genMethods, Capabilities: caps}
 			listed.addGranted(grantedWires(scopes, connection.Surface, backend, effBridge, listed.Protocols))
 		}
 		if listed != nil {

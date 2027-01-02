@@ -148,8 +148,9 @@ func jwtExpiry(tok string) (time.Time, bool) {
 func jwtIssuer(tok string) string { return unverifiedClaims(tok).Iss }
 
 type tokenClaims struct {
-	Exp int64  `json:"exp"`
-	Iss string `json:"iss"`
+	Exp      int64  `json:"exp"`
+	Iss      string `json:"iss"`
+	ClientID string `json:"client_id"`
 }
 
 func unverifiedClaims(tok string) (claims tokenClaims) {

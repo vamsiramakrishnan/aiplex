@@ -16,8 +16,53 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
+
+// A client is offered a model on the protocols that the access point serves it
+// on. A bridge adds one, and a model with several backends has those that they
+// share.
+func TestOverviewConnectOffersBridgedModels(t *testing.T) {
+	f := newAPFixture(t)
+	claude := routing.Backend{SurfaceRef: "claude", NativeModel: "claude-opus-4-6"}
+	bridged := routing.Backend{SurfaceRef: "chat", NativeModel: "chat-model", Bridge: "anthropic-to-openai-chat"}
+	for id, model := range map[string]AccessPointModel{
+		"gemini-wire": {Name: "m", SurfaceRef: "claude", NativeModel: "claude-opus-4-6", Bridge: "genai-to-anthropic"},
+		"chat-wire":   {Name: "m", SurfaceRef: "claude", NativeModel: "claude-opus-4-6", Bridge: "openai-chat-to-anthropic"},
+		"routed":      {Name: "m", Backends: []routing.Backend{bridged, claude}},
+	} {
+		f.put(AccessPointKind, id, AccessPoint{ID: id, CallerKinds: []string{CallerUser}, Models: []AccessPointModel{model}})
+	}
+	oh := NewOverviewHandler(f.h, usageledger.NewMemoryStore(), f.store, nil)
+	router := chi.NewRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := context.WithValue(r.Context(), keyWIFIdentity, f.identity)
+			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, keyWIFAccess, f.access)))
+		})
+	})
+	router.Route("/api/v1", func(r chi.Router) { oh.Mount(r) })
+	f.router = router
+	f.as(apUser("carol", "admins"))
+	for _, test := range []struct {
+		ap, client string
+		want       int
+	}{
+		{"gemini-wire", "antigravity", 200}, {"gemini-wire", "claude-code", 200}, {"gemini-wire", "codex", 422},
+		{"chat-wire", "antigravity", 200}, {"chat-wire", "gemini-cli", 422},
+		{"routed", "claude-code", 200}, {"routed", "codex", 422},
+	} {
+		w := f.do(http.MethodGet, "/api/v1/overview/access-points/"+test.ap+"/connect?client="+test.client, "")
+		if w.Code != test.want || w.Code == 200 && (!strings.Contains(w.Body.String(), "Rendered by ClientPlex")) {
+			t.Errorf("%s for %s: %d, want %d: %s", test.ap, test.client, w.Code, test.want, w.Body.String())
+		}
+	}
+	// The chat protocol of the first backend is not one that both share.
+	if w := f.do(http.MethodGet, "/api/v1/overview/access-points/routed/connect?client=codex", ""); strings.Contains(w.Body.String(), clientplex.OpenAIChat) {
+		t.Errorf("routed: %s", w.Body.String())
+	}
+}
 
 func TestOverviewConnectAccessPolicyFilteringAndPreview(t *testing.T) {
 	f := newAPFixture(t)

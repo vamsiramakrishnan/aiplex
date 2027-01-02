@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -217,7 +218,7 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 	}
 	ap = *apPtr
 
-	wires, wireSurfaces, surfaceProtocols, visibleModels := h.populateConnectModels(r, tenant, ap, restricted, callerKind, policyState, &out)
+	wires, wireSurfaces, modelsByProtocol, visibleModels := h.populateConnectModels(r, tenant, ap, restricted, callerKind, policyState, &out)
 	ap.Models = visibleModels
 	h.populateConnectEndpointsAndMCP(base, apBase, id, ap, wires, wireSurfaces, &out)
 
@@ -225,7 +226,7 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 	if restricted {
 		out.Auth = restrictConnectAuth(out.Auth, callerKind)
 	}
-	if !h.renderConnectClientSnippets(w, r, tenant, client, profile, ap, apBase, wires, wireSurfaces, surfaceProtocols, &out) {
+	if !h.renderConnectClientSnippets(w, r, tenant, client, profile, ap, apBase, wires, wireSurfaces, modelsByProtocol, &out) {
 		return
 	}
 	if len(ap.Subjects.ClientRegistrations) > 0 && !restricted {
@@ -317,10 +318,10 @@ func (h *OverviewHandler) prepareConnectPolicy(w http.ResponseWriter, r *http.Re
 	return &ap, state, true
 }
 
-func (h *OverviewHandler) populateConnectModels(r *http.Request, tenant string, ap AccessPoint, restricted bool, callerKind string, state connectPolicyState, out *OverviewConnect) (map[string]string, map[string]modelapi.Surface, map[string]string, []AccessPointModel) {
+func (h *OverviewHandler) populateConnectModels(r *http.Request, tenant string, ap AccessPoint, restricted bool, callerKind string, state connectPolicyState, out *OverviewConnect) (map[string]string, map[string]modelapi.Surface, map[string][]string, []AccessPointModel) {
 	wires := map[string]string{}
 	wireSurfaces := map[string]modelapi.Surface{}
-	surfaceProtocols := map[string]string{}
+	modelsByProtocol := map[string][]string{}
 	visibleModels := make([]AccessPointModel, 0, len(ap.Models))
 	for _, m := range ap.Models {
 		if state.hasGroupPreview {
@@ -340,12 +341,20 @@ func (h *OverviewHandler) populateConnectModels(r *http.Request, tenant string, 
 		mCopy.NativeModel = chosenBackend.NativeModel
 		mCopy.Backends = nil
 		visibleModels = append(visibleModels, mCopy)
-		conn := chosenConn
-		reach := filterAliasServedWires(mCopy.Name, accessPointServedWires(conn.Surface, mCopy.NativeModel))
+		surface := chosenConn.Surface
+		reach := h.Connected.modelWires(r.Context(), tenant, m, *chosenBackend, surface)
 		out.Models = append(out.Models, OverviewConnectModel{Name: mCopy.Name, Protocols: reach})
-		recordConnectWires(mCopy, conn.Surface, reach, wires, wireSurfaces, surfaceProtocols)
+		for _, wire := range reach {
+			if _, seen := wires[wire]; !seen {
+				wires[wire] = mCopy.Name
+				wireSurfaces[wire] = surface
+			}
+		}
+		for _, protocol := range connectClientProtocols(surface, mCopy.NativeModel, reach) {
+			modelsByProtocol[protocol] = append(modelsByProtocol[protocol], mCopy.Name)
+		}
 	}
-	return wires, wireSurfaces, surfaceProtocols, visibleModels
+	return wires, wireSurfaces, modelsByProtocol, visibleModels
 }
 
 func (h *OverviewHandler) selectConnectBackend(r *http.Request, tenant string, m AccessPointModel, restricted bool, callerKind string, state connectPolicyState) (*routing.Backend, ModelConnection, bool) {
@@ -382,36 +391,36 @@ func (h *OverviewHandler) selectConnectBackend(r *http.Request, tenant string, m
 	return nil, ModelConnection{}, resolvedAny
 }
 
-func recordConnectWires(mCopy AccessPointModel, surface modelapi.Surface, reach []string, wires map[string]string, wireSurfaces map[string]modelapi.Surface, surfaceProtocols map[string]string) {
+// connectClientProtocols returns the client protocols that the wires of a model
+// speak: the surface's own, and that of a wire which a bridge adds.
+func connectClientProtocols(s modelapi.Surface, native string, reach []string) []string {
+	var out []string
+	add := func(protocol string) {
+		if !slices.Contains(out, protocol) {
+			out = append(out, protocol)
+		}
+	}
+	own := accessPointServedWires(s, native)
 	for _, wire := range reach {
-		if _, seen := wires[wire]; !seen {
-			wires[wire] = mCopy.Name
-			wireSurfaces[wire] = surface
-		}
-		if wire == WireGenAI && surface.IsBusinessAICode() {
-			if _, seen := surfaceProtocols[clientplex.GenAI]; !seen {
-				surfaceProtocols[clientplex.GenAI] = mCopy.Name
+		if slices.Contains(own, wire) {
+			if s.Protocol != clientplex.GenAI || wire == WireGenAI || wire == WireGeminiLive {
+				add(s.Protocol)
 			}
-		}
-		if wire == WireBusinessAICode {
-			if _, seen := surfaceProtocols[modelapi.ProtocolBusinessAICode]; !seen {
-				surfaceProtocols[modelapi.ProtocolBusinessAICode] = mCopy.Name
+			if wire == WireGenAI && s.IsBusinessAICode() {
+				add(clientplex.GenAI)
 			}
+			continue
+		}
+		switch wire {
+		case WireOpenAIChat:
+			add(clientplex.OpenAIChat)
+		case WireAnthropic:
+			add(clientplex.Messages)
+		case WireGenAI:
+			add(clientplex.GenAI)
 		}
 	}
-	if len(reach) > 0 && surface.Protocol != clientplex.GenAI {
-		if _, seen := surfaceProtocols[surface.Protocol]; !seen {
-			surfaceProtocols[surface.Protocol] = mCopy.Name
-		}
-	} else if surface.Protocol == clientplex.GenAI {
-		for _, wire := range reach {
-			if wire == WireGenAI || wire == WireGeminiLive {
-				if _, seen := surfaceProtocols[clientplex.GenAI]; !seen {
-					surfaceProtocols[clientplex.GenAI] = mCopy.Name
-				}
-			}
-		}
-	}
+	return out
 }
 
 func (h *OverviewHandler) populateConnectEndpointsAndMCP(base, apBase, id string, ap AccessPoint, wires map[string]string, wireSurfaces map[string]modelapi.Surface, out *OverviewConnect) {
@@ -441,7 +450,7 @@ func (h *OverviewHandler) populateConnectEndpointsAndMCP(base, apBase, id string
 	}
 }
 
-func (h *OverviewHandler) renderConnectClientSnippets(w http.ResponseWriter, r *http.Request, tenant, client string, profile clientplex.Profile, ap AccessPoint, apBase string, wires map[string]string, wireSurfaces map[string]modelapi.Surface, surfaceProtocols map[string]string, out *OverviewConnect) bool {
+func (h *OverviewHandler) renderConnectClientSnippets(w http.ResponseWriter, r *http.Request, tenant, client string, profile clientplex.Profile, ap AccessPoint, apBase string, wires map[string]string, wireSurfaces map[string]modelapi.Surface, modelsByProtocol map[string][]string, out *OverviewConnect) bool {
 	switch client {
 	case "generic":
 		out.Snippets = append(out.Snippets, overviewGenericSnippetsWithSurfaces(*out, wires, wireSurfaces)...)
@@ -454,7 +463,7 @@ func (h *OverviewHandler) renderConnectClientSnippets(w http.ResponseWriter, r *
 		out.Snippets = append(out.Snippets, snippets...)
 		out.Notes = append(out.Notes, notes...)
 	default:
-		snippets, notes, status, message := h.profileSnippets(r.Context(), tenant, profile, ap, apBase, wires, surfaceProtocols)
+		snippets, notes, status, message := h.profileSnippets(r.Context(), tenant, profile, ap, apBase, modelsByProtocol)
 		if status != 0 {
 			Error(w, r, status, "CLIENT_NOT_APPLICABLE", message)
 			return false
@@ -683,7 +692,7 @@ func overviewSharedSnippets(c OverviewConnect) []OverviewSnippet {
 
 // profileSnippets renders a known client profile with ClientPlex's renderer.
 // A non-zero status means the profile cannot use this access point.
-func (h *OverviewHandler) profileSnippets(ctx context.Context, tenant string, profile clientplex.Profile, ap AccessPoint, apBase string, wires, surfaceProtocols map[string]string) ([]OverviewSnippet, []string, int, string) {
+func (h *OverviewHandler) profileSnippets(ctx context.Context, tenant string, profile clientplex.Profile, ap AccessPoint, apBase string, modelsByProtocol map[string][]string) ([]OverviewSnippet, []string, int, string) {
 	type candidate struct{ protocol, model string }
 	profileProtocols := append([]string(nil), profile.Protocols...)
 	if profile.ID == "antigravity" || profile.ID == "antigravity-acp" {
@@ -700,12 +709,12 @@ func (h *OverviewHandler) profileSnippets(ctx context.Context, tenant string, pr
 	}
 	var candidates []candidate
 	for _, p := range profileProtocols {
-		if m, ok := surfaceProtocols[p]; ok {
-			candidates = append(candidates, candidate{protocol: p, model: m})
+		if models := modelsByProtocol[p]; len(models) > 0 {
+			candidates = append(candidates, candidate{protocol: p, model: models[0]})
 		}
 	}
 	if len(candidates) == 0 {
-		offered := overviewSortedKeys(surfaceProtocols)
+		offered := overviewSortedKeys(modelsByProtocol)
 		return nil, nil, http.StatusUnprocessableEntity, fmt.Sprintf("client %s speaks %s, but this access point offers %s", profile.ID, strings.Join(profileProtocols, ", "), orNone(offered))
 	}
 	var (
@@ -720,18 +729,7 @@ func (h *OverviewHandler) profileSnippets(ctx context.Context, tenant string, pr
 		if protocol == clientplex.OpenAIChat || protocol == clientplex.Responses {
 			endpoint += "/v1"
 		}
-		var allowed []string
-		for _, m := range ap.Models {
-			if conn, sErr := h.Connected.accessPointSurface(ctx, tenant, m.SurfaceRef); sErr == nil {
-				served := filterAliasServedWires(m.Name, accessPointServedWires(conn.Surface, m.NativeModel))
-				if len(served) == 0 {
-					continue
-				}
-				if conn.Surface.Protocol == protocol || (conn.Surface.IsBusinessAICode() && (protocol == clientplex.GenAI || protocol == modelapi.ProtocolBusinessAICode)) {
-					allowed = append(allowed, m.Name)
-				}
-			}
-		}
+		allowed := slices.Clone(modelsByProtocol[protocol])
 		sort.Strings(allowed)
 		if !strings.HasPrefix(profile.ID, "antigravity") {
 			// Only Antigravity renders allowed_models (into the client's model list).

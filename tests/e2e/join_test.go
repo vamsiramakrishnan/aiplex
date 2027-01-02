@@ -33,6 +33,7 @@ type joinIDP struct {
 	sessions map[string]string // refresh token to person; each is good for one use
 	left     map[string]bool   // who has left the company
 	moved    map[string]string // the new group of a person who changed teams
+	stale    bool              // a renewal keeps the groups of the sign-in
 	lifetime time.Duration     // of a token
 	refused  int               // renewals with a refresh token that was used or ended
 	asking   chan struct{}     // if set, a renewal waits here for another one
@@ -91,7 +92,7 @@ func (p *joinIDP) token(w http.ResponseWriter, r *http.Request, e *env) {
 		p.signIns++
 	}
 	name, group, _ := strings.Cut(person, ":")
-	if to := p.moved[name]; to != "" {
+	if to := p.moved[name]; to != "" && (!p.stale || r.Form.Get("grant_type") != "refresh_token") {
 		group = to
 	}
 	token, err := e.stack.Federation.IDP.Issuer.Mint(map[string]any{"sub": name, "email": name + "@idp.localhost", "groups": []string{group}}, p.lifetime)
@@ -128,11 +129,17 @@ func joinSetup(t *testing.T) (*env, *joinIDP) {
 		"halfway": {"llm:model:*"}, // without a surface no call is allowed
 		"openai":  {"llm:model:*", "llm:surface:local-responses:*"},
 	} {
-		e.mustCLI("iam", "role-bindings", "apply", "-f", writeFile(t, group+".json", map[string]any{
-			"id": group + "-models", "group": group, "provider": company.IssuerURL(), "pool_id": "user-federation/development", "role": "agent", "scopes": scopes}))
+		grantModels(t, e, group, scopes...)
 	}
-
 	return e, idp
+}
+
+// grantModels gives the scopes to everybody in the group.
+func grantModels(t *testing.T, e *env, group string, scopes ...string) {
+	t.Helper()
+	id := fmt.Sprintf("%s-%d", group, len(scopes))
+	e.mustCLI("iam", "role-bindings", "apply", "-f", writeFile(t, id+".json", map[string]any{
+		"id": id, "group": group, "provider": e.stack.Federation.IDP.IssuerURL(), "pool_id": "user-federation/development", "role": "agent", "scopes": scopes}))
 }
 
 // laptop is a machine with Claude Code and Codex where nothing of AIPlex is
@@ -321,17 +328,145 @@ func TestJoinWithAnAccessPointForOneClient(t *testing.T) {
 }
 
 // A person who was refused is added to the group, and runs the command again
-// as the refusal said. The groups are in the token, so that takes a new one.
+// as the refusal said. The groups are in the token, so that takes a new one:
+// a renewed one, or a new sign-in where the provider renews the old groups.
 func TestJoinAgainAfterAccessWasGiven(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		e, idp := joinSetup(t)
+		idp.stale = stale
+		l := laptopOf(t, e, idp, "dana:design")
+		if r := l.run("join", e.stack.APIURL+"/join/ide", "--yes"); r.Code != 3 {
+			t.Fatalf("before: %s", r)
+		}
+		idp.with(func() { idp.moved["dana"] = "eng" })
+		r := l.run("join", e.stack.APIURL+"/join/ide", "--yes")
+		if want := map[bool]int{false: 1, true: 2}[stale]; r.Code != 0 || idp.signIns != want {
+			t.Fatalf("after, renewals keep the groups: %v, %d sign-ins: %s", stale, idp.signIns, r)
+		}
+		contains(t, r.Out, "Claude Code is connected", "after")
+	}
+}
+
+// The same holds for a person with one client that works already.
+func TestJoinAgainForTheOtherClient(t *testing.T) {
 	e, idp := joinSetup(t)
-	l := laptopOf(t, e, idp, "dana:design")
-	if r := l.run("join", e.stack.APIURL+"/join/ide", "--yes"); r.Code != 3 {
+	l := laptopOf(t, e, idp, "olga:openai")
+	link := e.stack.APIURL + "/join/ide"
+	if r := l.run("join", link, "--yes"); r.Code != 0 || !strings.Contains(r.Out, "Claude Code was left alone") {
 		t.Fatalf("before: %s", r)
 	}
+	// Nothing has changed: no browser opens, and she reads what to do.
+	r := l.run("join", link, "--yes")
+	if r.Code != 0 || idp.signIns != 1 {
+		t.Fatalf("again, %d sign-ins: %s", idp.signIns, r)
+	}
+	contains(t, r.Out, "aiplex login --context", "what to do where a renewal keeps the groups")
+	idp.with(func() { idp.moved["olga"] = "eng" })
+	r = l.run("join", link, "--yes")
+	if r.Code != 0 || idp.signIns != 1 {
+		t.Fatalf("after, %d sign-ins: %s", idp.signIns, r)
+	}
+	contains(t, r.Out, "Claude Code is connected", "after")
+}
+
+// An access policy hides the models from a group. Its people read that they
+// have no access, and the next join finds what they have been given since.
+func TestJoinWhenAPolicyHidesTheModels(t *testing.T) {
+	e, idp := joinSetup(t)
+	grantModels(t, e, "design", "llm:model:*", "llm:surface:local-messages:*", "llm:surface:local-responses:*")
+	for _, m := range []string{"mock-claude", "mock-responses"} {
+		e.mustCLI("policies", "deny-model", "no-"+m, "--rule-id", "deny", "--group", "design", "--group-provider", "company", "--model", m, "--message", "no")
+	}
+	l := laptopOf(t, e, idp, "dana:design")
+	r := l.run("join", e.stack.APIURL+"/join/ide", "--yes")
+	if r.Code != 3 {
+		t.Fatalf("before: %s", r)
+	}
+	contains(t, r.Err, "no access", "the reason")
 	idp.with(func() { idp.moved["dana"] = "eng" })
-	if r := l.run("join", e.stack.APIURL+"/join/ide", "--yes"); r.Code != 0 {
+	if r = l.run("join", e.stack.APIURL+"/join/ide", "--yes"); r.Code != 0 {
 		t.Fatalf("after: %s", r)
 	}
+	contains(t, r.Out, "Codex is connected", "after")
+}
+
+// A wrong link, opened while the browser has another account, does not take
+// away the sign-in that the clients use.
+func TestJoinKeepsASignInThatWorks(t *testing.T) {
+	e, idp := joinSetup(t)
+	l := laptopOf(t, e, idp, "alice:eng")
+	if r := l.run("join", e.stack.APIURL+"/join/ide", "--yes"); r.Code != 0 {
+		t.Fatalf("join: %s", r)
+	}
+	l.env[1] = laptopOf(t, e, idp, "mallory:sales").env[1]
+	if r := l.run("join", e.stack.APIURL+"/join/typo", "--yes"); r.Code != 3 || idp.signIns != 2 {
+		t.Fatalf("the wrong link, %d sign-ins: %s", idp.signIns, r)
+	}
+	r := l.run("whoami")
+	contains(t, r.Out, "alice", "the sign-in of the clients")
+	// Nor does it end that sign-in at the provider.
+	if r = l.run("join", e.stack.APIURL+"/join/ide", "--yes"); r.Code != 0 || idp.signIns != 2 || idp.refused != 0 {
+		t.Fatalf("the right link again, %d sign-ins, %d refused renewals: %s", idp.signIns, idp.refused, r)
+	}
+}
+
+// A model can answer Claude Code through a bridge, as its only backend or as
+// one of several. What the access point serves decides, and not the first
+// backend's own protocol.
+func TestJoinWithABridgedModel(t *testing.T) {
+	e, idp := joinSetup(t)
+	grantModels(t, e, "eng", "llm:model:*", "llm:surface:local-messages:*", "llm:surface:local-models:*")
+	chat := map[string]any{"surface_ref": "local-models", "native_model": "mock-gpt", "bridge": "anthropic-to-openai-chat"}
+	claude := map[string]any{"surface_ref": "local-messages", "native_model": "mock-claude"}
+	for ap, model := range map[string]map[string]any{
+		"bridged":      {"name": "sonnet", "surface_ref": "local-models", "native_model": "mock-gpt", "bridge": "anthropic-to-openai-chat"},
+		"claude-first": {"name": "sonnet", "backends": []any{claude, chat}},
+		"bridge-first": {"name": "sonnet", "backends": []any{chat, claude}},
+	} {
+		e.mustCLI("access-points", "create", ap, "--model", "sonnet=local-messages:mock-claude", "--allow-groups", "eng", "--group-provider", "company")
+		var saved struct{ Spec map[string]any }
+		got := e.do(http.MethodGet, "/api/v1/access-points/"+ap, "", "Authorization", "Bearer "+e.stack.Token)
+		if err := json.Unmarshal([]byte(got.Body), &saved); err != nil || saved.Spec == nil {
+			t.Fatalf("%v: %s", err, got.Body)
+		}
+		saved.Spec["models"] = []any{model}
+		e.mustCLI("access-points", "apply", "-f", writeFile(t, ap+".json", saved.Spec))
+
+		l := laptopOf(t, e, idp, "alice:eng")
+		r := l.run("join", e.stack.APIURL+"/join/"+ap, "--yes", "--client", "claude-code")
+		if r.Code != 0 {
+			t.Errorf("%s: %s", ap, r)
+			continue
+		}
+		contains(t, r.Out, "Claude Code is connected", ap)
+		call := e.do(http.MethodPost, "/ap/"+ap+"/v1/messages", `{"model":"sonnet","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+			"Authorization", "Bearer "+strings.TrimSpace(l.run("auth", "print-token").Out), "Content-Type", "application/json", "anthropic-version", "2023-06-01")
+		if call.Status != http.StatusOK {
+			t.Errorf("%s: the first call: %d %s", ap, call.Status, call.Body)
+		}
+	}
+}
+
+// A deployment without a company sign-in hands out tokens, which people store
+// with aiplex login --token-stdin. Join uses one, and says when it ends.
+func TestJoinWithAStoredToken(t *testing.T) {
+	e, idp := joinSetup(t)
+	e.mustCLI("identity", "user-providers", "delete", "company", "--yes")
+	l := laptopOf(t, e, idp, "nobody:none")
+	if r := l.run("config", "set-context", "local", "--url", e.stack.APIURL); r.Code != 0 {
+		t.Fatal(r)
+	}
+	login := exec.Command(cliBin, "login", "--context", "local", "--token-stdin")
+	login.Env, login.Stdin = append(cleanEnv(), l.env...), strings.NewReader(e.stack.Token)
+	if out, err := login.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	r := l.run("join", e.stack.APIURL+"/join/local", "--yes", "--client", "claude-code")
+	if r.Code != 0 {
+		t.Fatalf("join: %s", r)
+	}
+	contains(t, r.Out, "Claude Code is connected", "the stored token works")
+	contains(t, r.Out, "cannot be renewed", "the token ends")
 }
 
 // A person who leaves the company loses access without anybody doing anything

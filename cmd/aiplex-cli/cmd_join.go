@@ -83,6 +83,9 @@ func runJoin(cmd *cobra.Command, raw string, f joinFlags) error {
 	if err != nil {
 		return err
 	}
+	if f.device && link.provider != "" {
+		return usageError("--device cannot be used with a link that names a provider", "Run it without --device, or take ?provider="+link.provider+" out of the link.")
+	}
 	home, root, err := connectBackupRoot()
 	if err != nil {
 		return err
@@ -102,37 +105,17 @@ func runJoin(cmd *cobra.Command, raw string, f joinFlags) error {
 	}
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "AIPlex at %s\n", link.base)
-	prepare := func(renew bool) (ap string, plans []clientPlan, stored bool, err error) {
-		api, who, stored, err := joinSession(cmd, name, link, f.device, renew)
-		if err != nil {
-			return "", nil, stored, err
-		}
-		fmt.Fprintf(out, "Signed in as %s\n", who)
-		if ap = link.accessPoint; ap == "" {
-			if ap, err = onlyAccessPoint(cmd.Context(), api, link.base); err != nil {
-				return "", nil, stored, err
-			}
-		}
-		plans, err = planJoin(cmd, api, ap, who, ids, harness.Options{
-			Home: home, Scope: "user", TokenHelper: true, HelperContext: name, HelperCommand: helperProgram()})
-		return ap, plans, stored, err
-	}
-	ap, plans, stored, err := prepare(false)
-	if stored && errors.Is(err, errNoAccess) {
-		// A token says which groups the person was in when it was issued, and
-		// the stored one may be of another account.
-		fmt.Fprint(out, "This sign-in has no access. Signing in again, in case that has changed.\n\n")
-		refusal := err
-		ap, plans, _, err = prepare(true)
-		if err != nil && !errors.Is(err, errNoAccess) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Signing in again did not work: %v\n", err)
-			err = refusal
-		}
-	}
+	j := &joiner{cmd: cmd, link: link, context: name, device: f.device, ids: ids, options: harness.Options{
+		Home: home, Scope: "user", TokenHelper: true, HelperContext: name, HelperCommand: helperProgram()}}
+	plan, err := j.prepare()
 	if err != nil {
 		return err
 	}
-	return applyJoin(cmd, ap, root, plans, f.yes)
+	fmt.Fprintf(out, "Access point %s\n", plan.accessPoint)
+	for _, s := range plan.notes {
+		fmt.Fprintln(out, s)
+	}
+	return applyJoin(cmd, plan.accessPoint, root, plan.clients, f.yes)
 }
 
 // joinLink is what a join link says: the deployment, and optionally the access
@@ -258,54 +241,132 @@ func joinContext(base string) (string, error) {
 	return name, nil
 }
 
-// joinSession returns a client that is signed in, and who it is signed in as.
-// It uses the stored session, and says so, if the deployment still accepts it;
-// renew asks for a new one in any case.
-func joinSession(cmd *cobra.Command, name string, link joinLink, device, renew bool) (api *aiplex.Client, who string, stored bool, err error) {
-	ctx := cmd.Context()
-	signedIn := func() (*aiplex.Client, string, error) {
-		renewCtx, cancel := context.WithTimeout(ctx, renewalTimeout)
-		defer cancel()
-		entry, err := currentSession(renewCtx, authHTTPClient(10*time.Second), name, link.base, time.Now, "")
-		if err != nil {
-			return nil, "", err
-		}
-		api := withoutRedirects(clientForTarget(target{URL: link.base, Token: entry.AccessToken, Context: name}))
-		who, err := api.GetIdentity(ctx)
-		if err != nil {
-			return nil, "", err
-		}
-		return api, firstNonEmpty(who.Identity.Email, who.Identity.Subject), nil
-	}
-	var refused *aiplex.Error
-	if !renew && lastingSession(name, link.provider) {
-		api, who, err = signedIn()
-		if err == nil || errors.As(err, &refused) && refused.StatusCode != http.StatusUnauthorized {
-			return api, who, true, err
-		}
-	}
-	// Not signed in, ended, or refused: a new sign-in settles each of these,
-	// and reports a deployment that cannot be reached.
-	choose := func(disc identityplex.LoginDiscovery) (*identityplex.LoginProviderMethod, error) {
-		return chooseJoinProvider(cmd, disc, link)
-	}
-	if err := signIn(cmd, name, link.base, signInOptions{device: device, provider: link.provider, choose: choose}); err != nil {
-		return nil, "", false, err
-	}
-	api, who, err = signedIn()
-	if errors.As(err, &refused) && refused.StatusCode == http.StatusUnauthorized {
-		err = newCLIError(exitAuth, "you signed in, but the deployment does not accept that account",
-			"Sign in with your company account. If you did, send this message to whoever sent you the link.")
-	}
-	return api, who, false, err
+// joiner is one run of aiplex join, for the context of the deployment.
+type joiner struct {
+	cmd     *cobra.Command
+	link    joinLink
+	context string
+	device  bool
+	ids     []string
+	options harness.Options
+	who     string // who the person was last told to be signed in as
 }
 
-// lastingSession says whether the stored session can be renewed, and was
-// signed in at the provider, if one is named.
-func lastingSession(name, provider string) bool {
-	entry, err := storedSession(name)
-	return err == nil && entry.RefreshToken != "" &&
-		(provider == "" || entry.Renewal != nil && entry.Renewal.ProviderID == provider)
+// joinPlan is what a sign-in gets set up. limited says that a client was left
+// alone for a reason that other access could remove.
+type joinPlan struct {
+	accessPoint string
+	clients     []clientPlan
+	notes       []string
+	limited     bool
+}
+
+var (
+	errNotSignedIn = errors.New("not signed in")
+	errNoAccess    = errors.New("no access")
+)
+
+// prepare finds a sign-in that has access, and plans the clients with it. It
+// asks as little of the person as it can: first it uses the stored session,
+// then it renews that one, and only then it opens the browser. A token says
+// which groups the person was in when it was issued, so each step can find
+// access that the one before did not have.
+func (j *joiner) prepare() (joinPlan, error) {
+	stored, err := storedSession(j.context)
+	if err != nil {
+		stored = nil
+	}
+	var plan joinPlan
+	err = errNotSignedIn
+	if stored != nil && j.lasts(stored) {
+		if plan, err = j.planStored(); err == nil {
+			if plan.limited {
+				plan.notes = append(plan.notes, "Were you given more access? Sign in again with: aiplex login --context "+shellQuoteArg(j.context)+", and run this command again.")
+			}
+			return plan, nil
+		}
+		if !errors.Is(err, errNotSignedIn) && !errors.Is(err, errNoAccess) {
+			return joinPlan{}, err
+		}
+	}
+	refusal := err
+	if errors.Is(refusal, errNoAccess) {
+		fmt.Fprint(j.cmd.OutOrStdout(), "This sign-in has no access. Signing in again, in case that has changed.\n\n")
+	}
+	entry, err := signIn(j.cmd, j.context, j.link.base, signInOptions{device: j.device, provider: j.link.provider,
+		choose: func(disc identityplex.LoginDiscovery) (*identityplex.LoginProviderMethod, error) {
+			return chooseJoinProvider(j.cmd, disc, j.link)
+		}})
+	switch {
+	case errors.Is(err, errNoSignIn) && stored != nil && stored.RefreshToken == "" && usable(stored, time.Now(), ""):
+		return j.planUnrenewable(stored, err)
+	case err != nil && errors.Is(refusal, errNoAccess):
+		fmt.Fprintf(j.cmd.ErrOrStderr(), "Signing in again did not work: %v\n", err)
+		return joinPlan{}, refusal
+	case err != nil:
+		return joinPlan{}, err
+	}
+	plan, err = j.plan(entry)
+	if errors.Is(err, errNotSignedIn) {
+		return joinPlan{}, newCLIError(exitAuth, "you signed in, but the deployment does not accept that account",
+			"Sign in with your company account. If you did, send this message to whoever sent you the link.")
+	}
+	// The clients of this machine may be using the stored session: one without
+	// access does not take its place.
+	if err == nil || stored == nil && errors.Is(err, errNoAccess) {
+		if saveErr := storeSession(j.context, entry); saveErr != nil {
+			return joinPlan{}, saveErr
+		}
+	}
+	return plan, err
+}
+
+// lasts says whether the session can be renewed, and is from the provider that
+// the link names, if it names one.
+func (j *joiner) lasts(entry *cliconfig.TokenEntry) bool {
+	return entry.RefreshToken != "" &&
+		(j.link.provider == "" || entry.Renewal != nil && entry.Renewal.ProviderID == j.link.provider)
+}
+
+// planStored plans with the stored session, and with a renewed one if the first
+// has less access than it could have.
+func (j *joiner) planStored() (joinPlan, error) {
+	current := func(refused string) (*cliconfig.TokenEntry, error) {
+		ctx, cancel := context.WithTimeout(j.cmd.Context(), renewalTimeout)
+		defer cancel()
+		return currentSession(ctx, authHTTPClient(10*time.Second), j.context, j.link.base, time.Now, refused)
+	}
+	entry, err := current("")
+	if err != nil {
+		// A new sign-in settles this, and reports a deployment that is down.
+		return joinPlan{}, errNotSignedIn
+	}
+	plan, err := j.plan(entry)
+	if !plan.limited && !errors.Is(err, errNoAccess) && !errors.Is(err, errNotSignedIn) {
+		return plan, err
+	}
+	renewed, renewErr := current(entry.AccessToken)
+	if renewErr != nil {
+		return plan, err
+	}
+	if again, againErr := j.plan(renewed); againErr == nil || err != nil {
+		return again, againErr
+	}
+	return plan, err
+}
+
+// planUnrenewable plans with a stored token where there is no way to sign in.
+func (j *joiner) planUnrenewable(stored *cliconfig.TokenEntry, noSignIn error) (joinPlan, error) {
+	plan, err := j.plan(stored)
+	if errors.Is(err, errNotSignedIn) {
+		return joinPlan{}, noSignIn
+	}
+	end := "at some point"
+	if exp := storedEntryExpiry(stored); !exp.IsZero() {
+		end = "at " + exp.Local().Format("2006-01-02 15:04")
+	}
+	plan.notes = append(plan.notes, fmt.Sprintf("Warning: your token ends %s and cannot be renewed. Your clients stop working then, until you store a new one with: aiplex login --context %s --token-stdin", end, shellQuoteArg(j.context)))
+	return plan, err
 }
 
 // chooseJoinProvider never picks a provider on its own when there are several:
@@ -364,83 +425,100 @@ func onlyAccessPoint(ctx context.Context, api *aiplex.Client, base string) (stri
 	return "", usageError("you have access to more than one access point; choose one", hints...)
 }
 
-var errNoAccess = errors.New("no access")
-
 func noAccessError(what string) error {
 	return &cliError{code: exitAuth, err: errNoAccess, msg: "you have no access to " + what + " yet; your clients were not changed", hints: []string{
 		"Ask whoever sent you the link to add you, then run the same command again.",
 		"Not your work account? Sign out of it in your browser first."}}
 }
 
-// planJoin checks that the access point serves this person, and plans the
-// files. Nothing is written for somebody whose calls would be refused.
-func planJoin(cmd *cobra.Command, api *aiplex.Client, ap, who string, ids []string, o harness.Options) ([]clientPlan, error) {
-	out := cmd.OutOrStdout()
-	var plans []clientPlan
-	var skipped []string
-	var offered []aiplex.OfferedModel
-	asked, denied := false, false
-	for _, id := range ids {
-		target, _ := harness.FindTarget(id)
-		c, err := api.ConnectAccessPoint(cmd.Context(), ap, target.ConnectClient)
-		var refused *aiplex.Error
-		if errors.As(err, &refused) && (refused.StatusCode == http.StatusNotFound || refused.StatusCode == http.StatusForbidden) {
-			return nil, noAccessError(fmt.Sprintf("access point %s as %s", ap, who))
+// plan checks that the access point serves the person of this sign-in, and
+// plans the files. It writes nothing. The error is errNotSignedIn if the
+// deployment does not accept the token, and errNoAccess if calls would be
+// refused.
+func (j *joiner) plan(entry *cliconfig.TokenEntry) (joinPlan, error) {
+	ctx := j.cmd.Context()
+	api := withoutRedirects(clientForTarget(target{URL: j.link.base, Token: entry.AccessToken, Context: j.context}))
+	var refused *aiplex.Error
+	id, err := api.GetIdentity(ctx)
+	if errors.As(err, &refused) && refused.StatusCode == http.StatusUnauthorized {
+		return joinPlan{}, errNotSignedIn
+	}
+	if err != nil {
+		return joinPlan{}, err
+	}
+	who := firstNonEmpty(id.Identity.Email, id.Identity.Subject)
+	if who != j.who {
+		j.who = who
+		fmt.Fprintf(j.cmd.OutOrStdout(), "Signed in as %s\n", who)
+	}
+	ap := j.link.accessPoint
+	if ap == "" {
+		if ap, err = onlyAccessPoint(ctx, api, j.link.base); err != nil {
+			return joinPlan{}, err
 		}
+	}
+	offered, err := offeredModels(ctx, api, ap, who)
+	if err != nil {
+		return joinPlan{}, err
+	}
+	plan := joinPlan{accessPoint: ap}
+	denied := false
+	for _, id := range j.ids {
+		leave := func(why string) { plan.notes = append(plan.notes, joinClientName(id)+" was left alone: "+why) }
+		target, _ := harness.FindTarget(id)
+		c, err := api.ConnectAccessPoint(ctx, ap, target.ConnectClient)
 		if errors.As(err, &refused) && refused.StatusCode == http.StatusUnprocessableEntity {
-			// The access point does not speak this client's protocol.
-			skipped = append(skipped, joinClientName(id)+" was left alone: "+refused.Message)
+			// Nothing that this person may see speaks the client's protocol.
+			plan.limited = true
+			leave(refused.Message)
 			continue
 		}
+		if noSuchAccessPoint(err) {
+			return joinPlan{}, noAccessError(fmt.Sprintf("access point %s as %s", ap, who))
+		}
 		if err != nil {
-			return nil, fmt.Errorf("read access point %s: %w", ap, err)
+			return joinPlan{}, fmt.Errorf("read access point %s: %w", ap, err)
 		}
 		if c.AccessPointID != ap {
-			return nil, newCLIError(exitError, "the deployment answered for another access point")
-		}
-		if !asked {
-			asked = true
-			if offered, err = offeredModels(cmd.Context(), api, c); err != nil {
-				return nil, err
-			}
+			return joinPlan{}, newCLIError(exitError, "the deployment answered for another access point")
 		}
 		if !keepCallable(c, offered, joinClientProtocol(id)) {
-			denied = true
-			skipped = append(skipped, fmt.Sprintf("%s was left alone: you have no access yet to a model that it can use", joinClientName(id)))
+			plan.limited, denied = true, true
+			leave("you have no access yet to a model that it can use")
 			continue
 		}
-		plan, err := target.Plan(c, o)
+		files, err := target.Plan(c, j.options)
 		if err != nil {
-			skipped = append(skipped, joinClientName(id)+" was left alone: "+err.Error())
+			leave(err.Error())
 			continue
 		}
-		plans = append(plans, clientPlan{ID: id, Plan: plan})
+		plan.clients = append(plan.clients, clientPlan{ID: id, Plan: files})
 	}
-	if len(plans) == 0 && denied {
-		return nil, noAccessError("a model of access point " + ap + " that your clients can use")
+	if len(plan.clients) > 0 {
+		return plan, nil
 	}
-	if len(plans) == 0 {
-		return nil, newCLIError(exitError, "nothing could be set up", skipped...)
+	if denied {
+		return plan, noAccessError("a model of access point " + ap + " that your clients can use")
 	}
-	fmt.Fprintf(out, "Access point %s\n", ap)
-	for _, s := range skipped {
-		fmt.Fprintf(out, "%s\n", s)
-	}
-	return plans, nil
+	return plan, newCLIError(exitError, "nothing could be set up", plan.notes...)
+}
+
+func noSuchAccessPoint(err error) bool {
+	var refused *aiplex.Error
+	return errors.As(err, &refused) && (refused.StatusCode == http.StatusForbidden || refused.StatusCode == http.StatusNotFound)
 }
 
 // offeredModels asks the access point itself, on the path and with the token
 // that the clients will use.
-func offeredModels(ctx context.Context, api *aiplex.Client, c *aiplex.AccessPointConnect) ([]aiplex.OfferedModel, error) {
-	models, err := api.ListAccessPointModels(ctx, c.AccessPointID)
-	var refused *aiplex.Error
+func offeredModels(ctx context.Context, api *aiplex.Client, ap, who string) ([]aiplex.OfferedModel, error) {
+	models, err := api.ListAccessPointModels(ctx, ap)
 	switch {
-	case errors.As(err, &refused) && (refused.StatusCode == http.StatusForbidden || refused.StatusCode == http.StatusNotFound):
-		return nil, noAccessError("access point " + c.AccessPointID)
+	case noSuchAccessPoint(err):
+		return nil, noAccessError(fmt.Sprintf("access point %s as %s", ap, who))
 	case err != nil:
-		return nil, fmt.Errorf("access point %s does not answer: %w", c.AccessPointID, err)
-	case len(models) == 0 && len(c.BaseURLs) > 0:
-		return nil, noAccessError("any model of access point " + c.AccessPointID)
+		return nil, fmt.Errorf("access point %s does not answer: %w", ap, err)
+	case len(models) == 0:
+		return nil, noAccessError("any model of access point " + ap)
 	}
 	return models, nil
 }

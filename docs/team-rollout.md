@@ -112,7 +112,7 @@ To enforce settings that people cannot change, use the [managed profiles](integr
 
 ## When everybody joins on one morning
 
-AIPlex counts people who have not signed in by their network address, which an office or a load balancer shares. Each replica answers 600 sign-in lookups a minute for one address. Beyond that `aiplex join` tells the person that the deployment is busy, waits as long as the server asks, and tries again, up to ten times. The join page itself is not limited and does not use the database. To shorten the wait, raise `AIPLEX_ADMIN_RATE_LIMIT_RPM`, and set [`TRUSTED_PROXY_HOPS`](authorization.md#rate-limits) so that people behind a load balancer are told apart.
+AIPlex counts people who have not signed in by their network address, which an office or a load balancer shares. Each replica answers 600 sign-in lookups a minute for one address. Beyond that `aiplex join` tells the person that the deployment is busy, waits as long as the server asks, and tries again, up to ten times. If the server asks for more than ten minutes, it stops and says so. The join page itself is not limited and does not use the database. To shorten the wait, raise `AIPLEX_ADMIN_RATE_LIMIT_RPM`, and set [`TRUSTED_PROXY_HOPS`](authorization.md#rate-limits) so that people behind a load balancer are told apart.
 
 Once signed in, each person has limits of their own.
 

@@ -23,10 +23,13 @@ var (
 	errNoLoginDiscovery = errors.New("the deployment publishes no sign-in methods")
 )
 
+// gatewayClientID is this program to AIPlex's own OAuth server.
+const gatewayClientID = "aiplex-cli"
+
 // gatewayRenewal renews a session at AIPlex's own OAuth token endpoint, which
 // the device flow signs in to.
 func gatewayRenewal(baseURL string) *cliconfig.Renewal {
-	return &cliconfig.Renewal{TokenEndpoint: strings.TrimRight(baseURL, "/") + "/oauth2/token", ClientID: "aiplex-cli"}
+	return &cliconfig.Renewal{TokenEndpoint: strings.TrimRight(baseURL, "/") + "/oauth2/token", ClientID: gatewayClientID}
 }
 
 func newTokenEntry(accessToken, refreshTok string, expiresIn int, renewal *cliconfig.Renewal, now time.Time) *cliconfig.TokenEntry {
@@ -134,17 +137,14 @@ func renewSession(ctx context.Context, client *http.Client, baseURL string, entr
 }
 
 // findRenewal finds out where a session of an older release was signed in: at
-// the provider that issued its token. A refresh token is not sent to a
-// provider on a guess.
+// the provider that issued its token, or at AIPlex with the device flow. A
+// refresh token is not sent to anybody on a guess.
 func findRenewal(ctx context.Context, client *http.Client, baseURL, accessToken string) (*cliconfig.Renewal, error) {
 	if _, err := validateLoginEndpointURL(strings.TrimRight(baseURL, "/")+"/.well-known/aiplex-auth", "discovery"); err != nil {
 		return nil, err
 	}
 	disc, err := discoverLoginMethods(ctx, client, baseURL)
-	if errors.Is(err, errNoLoginDiscovery) {
-		return gatewayRenewal(baseURL), nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoLoginDiscovery) {
 		return nil, err
 	}
 	issuer := jwtIssuer(accessToken)
@@ -154,15 +154,21 @@ func findRenewal(ctx context.Context, client *http.Client, baseURL, accessToken 
 			issued = append(issued, p)
 		}
 	}
-	switch len(issued) {
-	case 0:
-		return gatewayRenewal(baseURL), nil // the device flow
-	case 1:
-	default:
+	if len(issued) == 0 && fromDeviceFlow(accessToken) {
+		return gatewayRenewal(baseURL), nil
+	}
+	if len(issued) != 1 {
 		return nil, errSessionEnded
 	}
 	p := issued[0]
 	return &cliconfig.Renewal{TokenEndpoint: p.TokenEndpoint, ClientID: p.ClientID, TokenUse: p.TokenUse, ProviderID: p.ProviderID}, nil
+}
+
+// fromDeviceFlow says whether AIPlex issued the token to this program: it
+// names this client, or it names no issuer, which a company's token does.
+func fromDeviceFlow(accessToken string) bool {
+	claims := unverifiedClaims(accessToken)
+	return claims.ClientID == gatewayClientID || claims.Iss == ""
 }
 
 // renewalError says whether signing in again helps.

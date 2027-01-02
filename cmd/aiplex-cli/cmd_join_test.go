@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 )
@@ -56,6 +58,9 @@ func joinServer(t *testing.T, aps string, models string) *httptest.Server {
 			fmt.Fprint(w, strings.Replace(spConnectJSON, `"models":[]`, `"models":[{"name":"m","protocols":["anthropic-messages"]}]`, 1))
 		case "/ap/ide/v1/models":
 			fmt.Fprint(w, models)
+		case "/oauth2/token":
+			w.WriteHeader(http.StatusBadRequest) // nor renew the sign-in
+			fmt.Fprint(w, `{"error":"invalid_grant"}`)
 		case "/.well-known/aiplex-auth":
 			w.WriteHeader(http.StatusInternalServerError) // nobody can sign in again
 		default:
@@ -235,6 +240,68 @@ func TestSignInWaitsForItsTurn(t *testing.T) {
 		if err != nil || len(disc.Providers) != 1 || asked.Load() != 2 {
 			t.Fatalf("%d: %+v, %v, asked %d times", status, disc, err, asked.Load())
 		}
+	}
+}
+
+// The wait is the one that the deployment asks for, in either form. One that
+// gives no time is down and not busy, and one that asks for an hour is told to
+// the person instead of waited for.
+func TestSignInWaitsAsLongAsItIsAsked(t *testing.T) {
+	for _, test := range []struct {
+		status          int
+		retryAfter      string
+		atLeast, atMost time.Duration // 0 for no wait
+	}{
+		{http.StatusServiceUnavailable, "30", 30 * time.Second, 30 * time.Second},
+		{http.StatusServiceUnavailable, "120", 2 * time.Minute, 2 * time.Minute},
+		{http.StatusServiceUnavailable, longPast.Format(http.TimeFormat), 5 * time.Second, 5 * time.Second},
+		{http.StatusServiceUnavailable, farFuture.Format(http.TimeFormat), 0, 0},
+		{http.StatusServiceUnavailable, "", 0, 0},
+		{http.StatusServiceUnavailable, "3600", 0, 0},
+		{http.StatusTooManyRequests, "", 5 * time.Second, 5 * time.Second},
+		{http.StatusTooManyRequests, "soon", 5 * time.Second, 5 * time.Second},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if test.retryAfter != "" {
+				w.Header().Set("Retry-After", test.retryAfter)
+			}
+			w.WriteHeader(test.status)
+		}))
+		_, err := fetchLoginMethods(t.Context(), authHTTPClient(time.Second), s.URL)
+		s.Close()
+		var busy errDiscoveryBusy
+		if errors.As(err, &busy); err == nil || busy.wait < test.atLeast || busy.wait > test.atMost {
+			t.Errorf("%d, Retry-After %q: waits %s (%v)", test.status, test.retryAfter, busy.wait, err)
+		}
+	}
+}
+
+// A deployment for several tenants cannot say which company's sign-in to use.
+// The device flow works there, as it did before.
+func TestLoginWithoutATenantUsesTheDeviceFlow(t *testing.T) {
+	asked := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/aiplex-auth" {
+			(&api.IdentityPlexHandler{}).DiscoverLogin(w, r)
+			return
+		}
+		asked++
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer s.Close()
+	setupLoginTestContext(t, s.URL)
+	if _, _, err := runCLI(t, "login"); asked != 1 || exitCodeOf(err) != exitAuth {
+		t.Fatalf("the device flow was asked %d times: %v", asked, err)
+	}
+}
+
+// The device flow has no choice of provider, so a link that names one is
+// refused there, as aiplex login does.
+func TestJoinWithADeviceCodeRefusesAProvider(t *testing.T) {
+	discoveryEnv(t)
+	t.Setenv("AIPLEX_TOKEN", "")
+	if _, _, err := runCLI(t, "join", "https://gw.example.invalid/join/ide?provider=okta", "--yes", "--device", "--client", "codex"); exitCodeOf(err) != exitUsage {
+		t.Errorf("error %v", err)
 	}
 }
 

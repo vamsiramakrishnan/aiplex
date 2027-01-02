@@ -192,10 +192,10 @@ func TestLoginSaysWhenItCannotBeRenewed(t *testing.T) {
 // at AIPlex, and its refresh token is shown to nobody else, also when there is
 // only one other place it could be from.
 func TestPrintTokenRenewsASessionOfAnOlderRelease(t *testing.T) {
-	for _, test := range []struct{ name, issuer, want string }{
-		{"company", companyIssuer, "/idp/token"},
-		{"device flow", "https://aiplex.example.com/", "/oauth2/token"},
-		{"device flow with an opaque token", "", "/oauth2/token"},
+	for _, test := range []struct{ name, issuer, client, want string }{
+		{"company", companyIssuer, "", "/idp/token"},
+		{"device flow", "https://aiplex.example.com/", "aiplex-cli", "/oauth2/token"},
+		{"device flow with an opaque token", "", "", "/oauth2/token"},
 	} {
 		for _, providers := range []int{1, 2} {
 			t.Run(fmt.Sprintf("%s, %d providers", test.name, providers), func(t *testing.T) {
@@ -222,7 +222,7 @@ func TestPrintTokenRenewsASessionOfAnOlderRelease(t *testing.T) {
 				setupLoginTestContext(t, s.URL)
 				old := "opaque"
 				if test.issuer != "" {
-					old = tokenIssuedBy(test.issuer)
+					old = tokenIssuedBy(test.issuer, test.client)
 				}
 				creds, err := cliconfig.LoadCredentials()
 				if err != nil {
@@ -240,8 +240,43 @@ func TestPrintTokenRenewsASessionOfAnOlderRelease(t *testing.T) {
 	}
 }
 
-func tokenIssuedBy(issuer string) string {
-	claims, _ := json.Marshal(map[string]any{"iss": issuer, "sub": "dev", "exp": longPast.Unix()})
+// A company that AIPlex no longer publishes, or under another issuer, cannot
+// be asked. Its refresh token is not for AIPlex either: the person signs in.
+func TestPrintTokenKeepsACompanyRefreshToken(t *testing.T) {
+	for _, mode := range []string{"no provider", "another issuer", "no discovery"} {
+		t.Run(mode, func(t *testing.T) {
+			var s *httptest.Server
+			s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/.well-known/aiplex-auth" {
+					t.Errorf("%s was asked", r.URL.Path)
+				}
+				if mode == "no discovery" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				var disc identityplex.LoginDiscovery
+				if mode == "another issuer" {
+					disc.Providers = []identityplex.LoginProviderMethod{{ProviderID: "okta", Issuer: companyIssuer + "/v2", AuthorizationEndpoint: s.URL + "/a", TokenEndpoint: s.URL + "/idp/token", ClientID: "c", TokenUse: "id_token"}}
+				}
+				_ = json.NewEncoder(w).Encode(disc)
+			}))
+			defer s.Close()
+			setupLoginTestContext(t, s.URL)
+			if err := updateCredentials(func(c *cliconfig.Credentials) {
+				c.SetToken("testctx", &cliconfig.TokenEntry{AccessToken: tokenIssuedBy(companyIssuer, ""), RefreshToken: "rt", TokenType: "bearer", ExpiresAt: longPast.Format(time.RFC3339)})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := printToken(); err == nil || !strings.Contains(err.Error(), "ended") {
+				t.Errorf("error %v", err)
+			}
+		})
+	}
+}
+
+// tokenIssuedBy is a token that has run out. AIPlex's own name the client.
+func tokenIssuedBy(issuer, client string) string {
+	claims, _ := json.Marshal(map[string]any{"iss": issuer, "sub": "dev", "exp": longPast.Unix(), "client_id": client})
 	return "e30." + base64.RawURLEncoding.EncodeToString(claims) + ".sig"
 }
 

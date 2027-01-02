@@ -24,6 +24,7 @@ One link connects a whole team. Each person signs in with the company account an
 - `aiplex login` asks Google for a refresh token, and says so when a provider returned none, with the setting that changes it.
 - `aiplex login` reports a deployment that fails or cannot be reached, instead of "Device sign-in is unavailable".
 - `aiplex auth print-token` tells a session that has ended from a provider that cannot be reached.
+- `aiplex connect` and the Console's connect dialog offer a client whose protocol a model speaks through a [bridge](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/model-surfaces.md#opt-in-cross-protocol-bridges-accesspointmodelbridge-and-backendsbridge). They refused it, although its calls were answered. A model with several backends is offered on the protocols that it is served on, and no longer on those of its first backend.
 
 ## [2.5.3] - 2027-01-02
 
