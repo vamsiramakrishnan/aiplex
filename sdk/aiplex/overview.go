@@ -478,6 +478,29 @@ func (c *Client) ConnectAccessPoint(ctx context.Context, id, client string) (*Ac
 	return c.ConnectAccessPointForGroup(ctx, id, client, "", "")
 }
 
+// OfferedModel is a model that an access point offers the caller.
+type OfferedModel struct {
+	Name string `json:"id"`
+	// Granted are the protocols on which the caller has the grants to call the
+	// model. It is nil if the deployment is too old to say.
+	Granted []string `json:"granted_protocols"`
+}
+
+// ListAccessPointModels asks the access point itself, as a client would, which
+// models it offers this caller. It makes no model call.
+func (c *Client) ListAccessPointModels(ctx context.Context, id string) ([]OfferedModel, error) {
+	if err := validateResourceID(id); err != nil {
+		return nil, err
+	}
+	var out struct {
+		Data []OfferedModel `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/ap/"+url.PathEscape(id)+"/v1/models", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Data, nil
+}
+
 // ConnectAccessPointForGroup returns client configuration optionally filtered
 // to the models allowed for one operator-specified group reference.
 func (c *Client) ConnectAccessPointForGroup(ctx context.Context, id, client, groupSource, groupID string) (*AccessPointConnect, error) {

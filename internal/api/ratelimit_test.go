@@ -104,7 +104,7 @@ func TestRateLimitLeavesOutCallbacksSettlementsAndSignIn(t *testing.T) {
 		"/internal/tape/events": false, EnvoyAuthorizationPath + "/ap/team/v1/messages": false,
 		EgressSettlePath: false, "/api/v1/egress/evaluate": true,
 		// What a client reads before it signs in.
-		"/auth/login": false,
+		"/auth/login": false, "/join": false, "/join/ide": false,
 		"/.well-known/oauth-protected-resource/ap/team":    false,
 		"/ap/team/.well-known/oauth-protected-resource":    false,
 		"/mcp/client-metadata/slack.json":                  false,

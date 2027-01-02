@@ -212,6 +212,8 @@ var publicDiscoveryMatchers = []publicDiscoveryMatcher{
 	{exactPath: true, value: "/.well-known/aiplex-auth"},
 	{value: "/.well-known/oauth-protected-resource/"},
 	{value: "/mcp/client-metadata/"},
+	{exactPath: true, value: "/join"}, // the page behind a join link
+	{value: "/join/"},
 }
 
 func (m publicDiscoveryMatcher) routeMatch() *routev3.RouteMatch {

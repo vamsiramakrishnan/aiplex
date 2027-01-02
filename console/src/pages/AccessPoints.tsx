@@ -7,7 +7,7 @@ import {
 } from '../api/accessPoints'
 import { describeApiError, isRevisionRequired } from '../api/errors'
 import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
-import { connectErrorMessage, getConnect, listAllOverviewAccessPoints } from '../api/overview'
+import { connectErrorMessage, getConnect, joinLink, listAllOverviewAccessPoints } from '../api/overview'
 import { CoverageCell } from '../components/AccessPointStrip'
 import ConnectWizard from '../components/ConnectWizard'
 import AccessPointForm from '../components/AccessPointForm'
@@ -309,6 +309,7 @@ function OperatorDetail() {
   const [deleting, setDeleting] = useState<AccessPointRecord | null>(null)
   const [connecting, setConnecting] = useState(false)
   const connect = useQuery({ queryKey: ['ap-connect', id, 'generic'], queryFn: () => getConnect(id, 'generic'), retry: false })
+  const invite = joinLink(connect.data)
 
   const remove = useMutation({
     mutationFn: (r: AccessPointRecord) => deleteAccessPoint(r.id, r.revision),
@@ -391,6 +392,13 @@ function OperatorDetail() {
           empty="No subject constraints: every caller of an allowed kind is admitted."
         />
       </Section>
+
+      {invite && (
+        <Section title="Invite people" description="Send this link to the people who may call this access point. Each signs in with their own account and runs one command to connect Claude Code and Codex.">
+          <Code copyText={invite} copyLabel="join link">{invite}</Code>
+          <p className="text-sm text-muted">The link holds no secret and grants no access.</p>
+        </Section>
+      )}
 
       <Section title="Resources">
         {!!spec.models?.length && (

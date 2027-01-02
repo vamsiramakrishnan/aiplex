@@ -17,8 +17,9 @@ Examples:
   aiplex auth print-token
 
 Available Commands:
-  print-token Print the access token this CLI would use, for a client's credential helper
-  token-proxy Run a zero-MITM loopback-only WIF token-refresh reverse proxy
+  print-token   Print the access token this CLI would use, for a client's credential helper
+  print-headers Print the Authorization header as JSON, for a client's MCP headers helper
+  token-proxy   Run a zero-MITM loopback-only WIF token-refresh reverse proxy
 
 Flags:
   -h, --help[=true|false]   help for auth
@@ -64,6 +65,44 @@ Examples:
 
 Flags:
   -h, --help[=true|false]   help for print-token
+
+Global Flags:
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex auth print-headers`
+
+```text
+Prints {"Authorization": "Bearer <token>"} with the token of "aiplex auth
+print-token" and nothing else. Claude Code runs it as the headersHelper of an
+MCP server, and Codex as its http_headers_helper. "aiplex join" and
+"aiplex connect --write --token-helper" configure exactly that.
+
+Exits 3 when there is no token or it has expired. Treat the output as a secret.
+
+Usage:
+  aiplex auth print-headers [flags]
+
+Examples:
+  aiplex auth print-headers
+  aiplex --context prod auth print-headers
+
+Flags:
+  -h, --help[=true|false]   help for print-headers
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

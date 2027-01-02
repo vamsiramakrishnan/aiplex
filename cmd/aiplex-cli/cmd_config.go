@@ -242,8 +242,7 @@ func configDeleteContextCmd() *cobra.Command {
 				return fmt.Errorf("load credentials: %w", err)
 			}
 			if _, ok := creds.Tokens[name]; ok {
-				delete(creds.Tokens, name)
-				if err := creds.Save(); err != nil {
+				if err := updateCredentials(func(c *cliconfig.Credentials) { delete(c.Tokens, name) }); err != nil {
 					return fmt.Errorf("save credentials: %w", err)
 				}
 			}

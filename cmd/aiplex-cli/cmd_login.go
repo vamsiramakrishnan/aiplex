@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/userfederation"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -78,74 +81,23 @@ Examples:
 			}
 			// If --token was passed globally, just store it
 			if token != "" {
-				return storeToken(ctxName, token, "", 0)
+				return storeToken(ctxName, token, "", 0, nil)
 			}
 			if useDevice && providerID != "" {
 				return usageError("--provider cannot be combined with --device")
 			}
 
-			reqCtx := cmd.Context()
-			if reqCtx == nil {
-				reqCtx = context.Background()
+			choose := func(disc identityplex.LoginDiscovery) (*identityplex.LoginProviderMethod, error) {
+				return selectInteractiveLoginProvider(disc, providerID)
 			}
-			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Logging in to %s (%s)...\n\n", ctxName, cliCtx.URL)
-
-			if !useDevice {
-				disc, discErr := discoverLoginMethods(reqCtx, cliCtx.URL)
-				if discErr == nil {
-					selected, selErr := selectInteractiveLoginProvider(disc, providerID)
-					if selErr != nil {
-						return selErr
-					}
-					if selected != nil {
-						return loginWithPKCE(reqCtx, cmd, ctxName, *selected)
-					}
-				} else if providerID != "" {
-					return fmt.Errorf("cannot discover login provider %q at %s: %w", providerID, cliCtx.URL, discErr)
-				}
-			}
-
-			// Fallback: Request device code from Hydra
-			deviceResp, err := requestDeviceCode(cliCtx.URL)
+			entry, err := signIn(cmd, ctxName, cliCtx.URL, signInOptions{device: useDevice, provider: providerID, choose: choose})
 			if err != nil {
-				if _, writeErr := fmt.Fprintf(out, "Device sign-in is unavailable. To sign in manually, open %s/auth/login in your browser.\n"+
-					"Pipe the access token to aiplex login --context %s --token-stdin.\n", cliCtx.URL, shellQuoteArg(ctxName)); writeErr != nil {
-					return fmt.Errorf("write sign-in instructions: %w", writeErr)
-				}
-				return newCLIError(exitAuth, "device sign-in unavailable; credentials were not updated")
-			}
-
-			// Show user the code
-			fmt.Fprintln(out, "To authorize this CLI, visit:")
-			fmt.Fprintf(out, "  %s\n\n", deviceResp.VerificationURIComplete)
-			fmt.Fprintf(out, "  Or go to: %s\n", deviceResp.VerificationURI)
-			fmt.Fprintf(out, "  Enter code: %s\n", deviceResp.UserCode)
-			fmt.Fprintln(out)
-
-			// Auto-open browser
-			if err := loginBrowserOpener(deviceResp.VerificationURIComplete); err == nil {
-				fmt.Fprintln(out, "  Browser opened automatically.")
-			} else {
-				fmt.Fprintln(out, "  Open the URL above in your browser.")
-			}
-
-			fmt.Fprintln(out)
-			fmt.Fprintln(out, "Waiting for authorization...")
-
-			// Poll for token
-			tokenResp, err := pollForToken(cliCtx.URL, deviceResp.DeviceCode, deviceResp.Interval)
-			if err != nil {
-				return fmt.Errorf("authorization failed: %w", err)
-			}
-
-			// Store credentials
-			if err := storeToken(ctxName, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn); err != nil {
 				return err
 			}
-
-			fmt.Fprintln(out)
-			fmt.Fprintf(out, "Logged in to %s.\n", ctxName)
+			if err := storeSession(ctxName, entry); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nLogged in to %s.\n", ctxName)
 			return nil
 		},
 	}
@@ -155,6 +107,76 @@ Examples:
 	cmd.Flags().BoolVar(&tokenStdin, "token-stdin", false, "Store a single raw token from a pipe or redirected file (up to 64 KiB)")
 	cmd.Flags().BoolVar(&useDevice, "device", false, "Use OAuth 2.0 Device Authorization Grant instead of PKCE discovery")
 	return cmd
+}
+
+// signInOptions says how a person signs in. choose picks one of the published
+// providers, or none (nil) for the device flow.
+type signInOptions struct {
+	device   bool
+	provider string // named by the person; "" when choose decides
+	choose   func(identityplex.LoginDiscovery) (*identityplex.LoginProviderMethod, error)
+}
+
+// signIn signs the person in to the API at baseURL, for the context ctxName.
+// The caller stores the session.
+func signIn(cmd *cobra.Command, ctxName, baseURL string, o signInOptions) (*cliconfig.TokenEntry, error) {
+	reqCtx := cmd.Context()
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	out := cmd.OutOrStdout()
+	_, _ = fmt.Fprintf(out, "Logging in to %s (%s)...\n\n", ctxName, baseURL)
+
+	if !o.device {
+		disc, discErr := discoverLoginMethods(reqCtx, loginHTTPClientFactory(10*time.Second), baseURL)
+		if discErr == nil {
+			selected, selErr := o.choose(disc)
+			if selErr != nil {
+				return nil, selErr
+			}
+			if selected != nil {
+				return loginWithPKCE(reqCtx, cmd, *selected)
+			}
+		} else if o.provider != "" {
+			return nil, fmt.Errorf("cannot discover login provider %q at %s: %w", o.provider, baseURL, discErr)
+		} else if !errors.Is(discErr, errNoLoginDiscovery) {
+			return nil, newCLIError(exitUnreachable, fmt.Sprintf("cannot find out how to sign in at %s: %v", baseURL, discErr),
+				"Check the address and your network, then try again. If it goes on, tell whoever runs the deployment.")
+		}
+	}
+
+	// Fallback: Request device code from Hydra
+	deviceResp, err := requestDeviceCode(baseURL)
+	if err != nil {
+		return nil, &cliError{code: exitAuth, err: errNoSignIn, msg: "device sign-in unavailable; credentials were not updated", hints: []string{
+			"To sign in by hand, open " + baseURL + "/auth/login in your browser.",
+			"Then pipe the access token to: aiplex login --context " + shellQuoteArg(ctxName) + " --token-stdin"}}
+	}
+
+	// Show user the code
+	_, _ = fmt.Fprintln(out, "To authorize this CLI, visit:")
+	_, _ = fmt.Fprintf(out, "  %s\n\n", deviceResp.VerificationURIComplete)
+	_, _ = fmt.Fprintf(out, "  Or go to: %s\n", deviceResp.VerificationURI)
+	_, _ = fmt.Fprintf(out, "  Enter code: %s\n", deviceResp.UserCode)
+	_, _ = fmt.Fprintln(out)
+
+	// Auto-open browser
+	if err := loginBrowserOpener(deviceResp.VerificationURIComplete); err == nil {
+		_, _ = fmt.Fprintln(out, "  Browser opened automatically.")
+	} else {
+		_, _ = fmt.Fprintln(out, "  Open the URL above in your browser.")
+	}
+
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "Waiting for authorization...")
+
+	// Poll for token
+	tokenResp, err := pollForToken(baseURL, deviceResp.DeviceCode, deviceResp.Interval)
+	if err != nil {
+		return nil, fmt.Errorf("authorization failed: %w", err)
+	}
+
+	return newTokenEntry(tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn, gatewayRenewal(baseURL), time.Now()), nil
 }
 
 // Keep credentials out of argv, shell history, and error strings. Reject
@@ -175,23 +197,99 @@ func loginFromPipe(in io.Reader, ctxName string) error {
 	if len(raw) == 0 || len(raw) > limit || strings.IndexFunc(raw, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
 		return usageError("expected one non-empty token of at most 64 KiB without whitespace")
 	}
-	return storeToken(ctxName, raw, "", 0)
+	return storeToken(ctxName, raw, "", 0, nil)
 }
 
-func discoverLoginMethods(ctx context.Context, baseURL string) (identityplex.LoginDiscovery, error) {
+// errNoSignIn is a deployment that offers no way to sign in with this command.
+var errNoSignIn = errors.New("no way to sign in")
+
+// errDiscoveryBusy is an answer of 429 or 503 with the wait that the deployment
+// asks for.
+type errDiscoveryBusy struct {
+	status int
+	wait   time.Duration
+}
+
+func (e errDiscoveryBusy) Error() string {
+	return fmt.Sprintf("the deployment is busy (HTTP %d)", e.status)
+}
+
+// discoverLoginMethods reads how to sign in. A deployment counts the requests
+// of people who have not signed in by their address, which an office shares:
+// when a whole team joins at once, this waits for its turn.
+func discoverLoginMethods(ctx context.Context, client *http.Client, baseURL string) (identityplex.LoginDiscovery, error) {
+	for turn := 1; ; turn++ {
+		disc, err := fetchLoginMethods(ctx, client, baseURL)
+		var busy errDiscoveryBusy
+		if !errors.As(err, &busy) || turn == discoveryTurns {
+			return disc, err
+		}
+		// Everybody who waits is told the same time: spread them out after it.
+		wait := busy.wait + mathrand.N(min(busy.wait, time.Minute)+time.Second)
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait {
+			return disc, err
+		}
+		fmt.Fprintf(os.Stderr, "The deployment is busy. Trying again in %s.\n", wait.Round(time.Second))
+		select {
+		case <-ctx.Done():
+			return disc, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+// discoveryTurns is how often discoverLoginMethods asks a busy deployment.
+const discoveryTurns = 10
+
+// longestTurn is the longest that a person is made to wait for one turn.
+const longestTurn = 10 * time.Minute
+
+// retryAfterWait reads a Retry-After header: seconds, or the time to return at.
+func retryAfterWait(value string) time.Duration {
+	// A number out of range is read as the largest one, and is a long wait.
+	if seconds, err := strconv.ParseInt(value, 10, 64); (err == nil || errors.Is(err, strconv.ErrRange)) && seconds > 0 {
+		return time.Duration(min(seconds, 24*60*60)) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil && time.Until(at) > 0 {
+		return time.Until(at)
+	}
+	return 5 * time.Second
+}
+
+func fetchLoginMethods(ctx context.Context, client *http.Client, baseURL string) (identityplex.LoginDiscovery, error) {
 	u := strings.TrimRight(baseURL, "/") + "/.well-known/aiplex-auth"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return identityplex.LoginDiscovery{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := loginHTTPClientFactory(10 * time.Second).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return identityplex.LoginDiscovery{}, err
 	}
 	defer resp.Body.Close()
 	if rerr := aiplex.RefusedRedirect(req.URL, resp); rerr != nil {
 		return identityplex.LoginDiscovery{}, rerr
+	}
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return identityplex.LoginDiscovery{}, errNoLoginDiscovery
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		retryAfter := resp.Header.Get("Retry-After")
+		if resp.StatusCode == http.StatusServiceUnavailable && retryAfter == "" {
+			break // it is down, and not only busy
+		}
+		wait := retryAfterWait(retryAfter)
+		if wait > longestTurn {
+			return identityplex.LoginDiscovery{}, fmt.Errorf("the deployment is busy and asks to try again in %s", wait.Round(time.Minute))
+		}
+		return identityplex.LoginDiscovery{}, errDiscoveryBusy{resp.StatusCode, wait}
+	case http.StatusBadRequest:
+		// A deployment for several tenants cannot tell whose providers to name.
+		var refused aiplex.Error
+		if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&refused) == nil && refused.Code == "TENANT_REQUIRED" {
+			return identityplex.LoginDiscovery{}, errNoLoginDiscovery
+		}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return identityplex.LoginDiscovery{}, fmt.Errorf("discovery returned HTTP %d", resp.StatusCode)
@@ -267,28 +365,28 @@ func randomPKCE32() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
-func loginWithPKCE(ctx context.Context, cmd *cobra.Command, ctxName string, provider identityplex.LoginProviderMethod) error {
+func loginWithPKCE(ctx context.Context, cmd *cobra.Command, provider identityplex.LoginProviderMethod) (*cliconfig.TokenEntry, error) {
 	authBase, err := validateLoginEndpointURL(provider.AuthorizationEndpoint, "authorization_endpoint")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := validateLoginEndpointURL(provider.TokenEndpoint, "token_endpoint"); err != nil {
-		return err
+		return nil, err
 	}
 	verifier, err := randomPKCE32()
 	if err != nil {
-		return fmt.Errorf("generate PKCE verifier: %w", err)
+		return nil, fmt.Errorf("generate PKCE verifier: %w", err)
 	}
 	state, err := randomPKCE32()
 	if err != nil {
-		return fmt.Errorf("generate OAuth state: %w", err)
+		return nil, fmt.Errorf("generate OAuth state: %w", err)
 	}
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return fmt.Errorf("listen on loopback callback: %w", err)
+		return nil, fmt.Errorf("listen on loopback callback: %w", err)
 	}
 	defer ln.Close()
 	redirectURI := "http://" + ln.Addr().String() + "/callback"
@@ -309,6 +407,12 @@ func loginWithPKCE(ctx context.Context, cmd *cobra.Command, ctxName string, prov
 	if provider.HostedDomain != "" {
 		q.Set("hd", provider.HostedDomain)
 	}
+	if provider.Preset == userfederation.PresetGoogleWorkspace {
+		// Google has no offline_access scope, and issues a refresh token again
+		// only after a new consent.
+		q.Set("access_type", "offline")
+		q.Set("prompt", "consent")
+	}
 	authURL.RawQuery = q.Encode()
 
 	out := cmd.OutOrStdout()
@@ -326,9 +430,14 @@ func loginWithPKCE(ctx context.Context, cmd *cobra.Command, ctxName string, prov
 	defer cancel()
 	code, _, err := waitForOAuthCallback(cbCtx, ln, "/callback", state)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
+	return exchangeLoginCode(ctx, out, provider, code, redirectURI, verifier)
+}
+
+// exchangeLoginCode turns the code of a sign-in into a session.
+func exchangeLoginCode(ctx context.Context, out io.Writer, provider identityplex.LoginProviderMethod, code, redirectURI, verifier string) (*cliconfig.TokenEntry, error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
@@ -338,22 +447,22 @@ func loginWithPKCE(ctx context.Context, cmd *cobra.Command, ctxName string, prov
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.TokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return fmt.Errorf("construct token request: %w", err)
+		return nil, fmt.Errorf("construct token request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := loginHTTPClientFactory(15 * time.Second).Do(req)
 	if err != nil {
-		return fmt.Errorf("token exchange failed: %w", err)
+		return nil, fmt.Errorf("token exchange failed: %w", err)
 	}
 	defer resp.Body.Close()
 	if rerr := aiplex.RefusedRedirect(req.URL, resp); rerr != nil {
-		return rerr
+		return nil, rerr
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil || len(body) > 1<<20 {
-		return fmt.Errorf("token response unreadable or exceeded size limit")
+		return nil, fmt.Errorf("token response unreadable or exceeded size limit")
 	}
 
 	var tr struct {
@@ -367,21 +476,21 @@ func loginWithPKCE(ctx context.Context, cmd *cobra.Command, ctxName string, prov
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(&tr); err != nil || dec.Decode(new(any)) != io.EOF {
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("token endpoint returned HTTP %d", resp.StatusCode)
+			return nil, fmt.Errorf("token endpoint returned HTTP %d", resp.StatusCode)
 		}
-		return fmt.Errorf("malformed token response")
+		return nil, fmt.Errorf("malformed token response")
 	}
 	if resp.StatusCode != http.StatusOK || tr.Error != "" {
 		if tr.Error != "" {
-			return fmt.Errorf("token exchange rejected: %s", sanitizeOAuthErrorParam(tr.Error))
+			return nil, fmt.Errorf("token exchange rejected: %s", sanitizeOAuthErrorParam(tr.Error))
 		}
-		return fmt.Errorf("token endpoint returned HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("token endpoint returned HTTP %d", resp.StatusCode)
 	}
 	if tr.TokenType != "" && !strings.EqualFold(tr.TokenType, "Bearer") {
-		return fmt.Errorf("token endpoint did not return a Bearer token")
+		return nil, fmt.Errorf("token endpoint did not return a Bearer token")
 	}
 	if tr.ExpiresIn < 0 || tr.ExpiresIn > 365*24*3600 {
-		return fmt.Errorf("token response contained invalid expires_in")
+		return nil, fmt.Errorf("token response contained invalid expires_in")
 	}
 
 	chosen := tr.AccessToken
@@ -389,22 +498,22 @@ func loginWithPKCE(ctx context.Context, cmd *cobra.Command, ctxName string, prov
 		chosen = tr.IDToken
 	}
 	if strings.TrimSpace(chosen) == "" || strings.ContainsAny(chosen, "\x00\r\n") {
-		return errors.New("token response missing required token")
+		return nil, errors.New("token response missing required token")
 	}
 	if exp, ok := jwtExpiry(chosen); ok {
 		if !exp.After(time.Now()) {
-			return errors.New("token response returned an already-expired JWT")
+			return nil, errors.New("token response returned an already-expired JWT")
 		}
 	} else if tr.ExpiresIn <= 0 {
-		return errors.New("token response missing valid expires_in")
+		return nil, errors.New("token response missing valid expires_in")
 	}
 
-	if err := storeToken(ctxName, chosen, tr.RefreshToken, tr.ExpiresIn); err != nil {
-		return err
+	renewal := &cliconfig.Renewal{TokenEndpoint: provider.TokenEndpoint, ClientID: provider.ClientID, TokenUse: provider.TokenUse, ProviderID: provider.ProviderID}
+	if tr.RefreshToken == "" {
+		_, _ = fmt.Fprintf(out, "\nNote: this sign-in ends at %s and cannot be renewed, so you will have to sign in again then.\n", tokenExpiry(chosen, tr.ExpiresIn, time.Now()).Local().Format("15:04"))
+		_, _ = fmt.Fprintf(out, "An administrator can change that: let provider %s issue refresh tokens, and add the scope offline_access to its login scopes.\n", provider.ProviderID)
 	}
-	fmt.Fprintln(out)
-	fmt.Fprintf(out, "Logged in to %s.\n", ctxName)
-	return nil
+	return newTokenEntry(chosen, tr.RefreshToken, tr.ExpiresIn, renewal, time.Now()), nil
 }
 
 // authHTTPClient is the client for the sign-in requests, which carry a device
@@ -505,41 +614,17 @@ func pollForToken(baseURL, deviceCode string, interval int) (*tokenResponse, err
 	}
 }
 
-func storeToken(contextName, accessToken, refreshTok string, expiresIn int) error {
-	dir, err := saveToken(contextName, accessToken, refreshTok, expiresIn)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Credentials stored in %s/credentials.json\n", dir)
-	return nil
+func storeToken(contextName, accessToken, refreshTok string, expiresIn int, renewal *cliconfig.Renewal) error {
+	return storeSession(contextName, newTokenEntry(accessToken, refreshTok, expiresIn, renewal, time.Now()))
 }
 
-// saveToken stores a token for a context without printing anything, so a
-// refresh in the middle of a command cannot add a line to its output. It
-// returns the configuration directory.
-func saveToken(contextName, accessToken, refreshTok string, expiresIn int) (string, error) {
-	creds, err := cliconfig.LoadCredentials()
-	if err != nil {
-		return "", fmt.Errorf("load credentials: %w", err)
+func storeSession(contextName string, entry *cliconfig.TokenEntry) error {
+	if err := updateCredentials(func(c *cliconfig.Credentials) { c.SetToken(contextName, entry) }); err != nil {
+		return fmt.Errorf("save credentials: %w", err)
 	}
-
-	entry := &cliconfig.TokenEntry{
-		AccessToken: accessToken,
-		TokenType:   "bearer",
-		ExpiresAt:   tokenExpiry(accessToken, expiresIn, time.Now()).Format(time.RFC3339),
-	}
-	if refreshTok != "" {
-		entry.RefreshToken = refreshTok
-	}
-
-	creds.SetToken(contextName, entry)
-
-	if err := creds.Save(); err != nil {
-		return "", fmt.Errorf("save credentials: %w", err)
-	}
-
 	dir, _ := cliconfig.Dir()
-	return dir, nil
+	fmt.Printf("Credentials stored in %s/credentials.json\n", dir)
+	return nil
 }
 
 // tokenExpiry is the expiry the CLI records for a token, which decides when
@@ -569,12 +654,7 @@ func logoutCmd() *cobra.Command {
 				return newCLIError(exitUsage, "no context is selected, so there is no stored token to remove",
 					"A token in AIPLEX_TOKEN is not stored by the CLI; unset it with: unset AIPLEX_TOKEN")
 			}
-			creds, err := cliconfig.LoadCredentials()
-			if err != nil {
-				return fmt.Errorf("load credentials: %w", err)
-			}
-			delete(creds.Tokens, cfg.CurrentContext)
-			if err := creds.Save(); err != nil {
+			if err := updateCredentials(func(c *cliconfig.Credentials) { delete(c.Tokens, cfg.CurrentContext) }); err != nil {
 				return fmt.Errorf("save credentials: %w", err)
 			}
 			fmt.Printf("Logged out of %s.\n", cfg.CurrentContext)
@@ -587,31 +667,4 @@ func logoutCmd() *cobra.Command {
 // We add it via the init import pattern if needed.
 func init() {
 	// logoutCmd is added in main.go via root.AddCommand
-}
-
-// refreshToken attempts to exchange a refresh token for a new access token.
-func refreshToken(baseURL, refreshTok string) (*tokenResponse, error) {
-	data := url.Values{
-		"grant_type":    {"refresh_token"},
-		"refresh_token": {refreshTok},
-		"client_id":     {"aiplex-cli"},
-	}
-
-	resp, err := authHTTPClient(10*time.Second).PostForm(baseURL+"/oauth2/token", data)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if err := aiplex.RefusedRedirect(resp.Request.URL, resp); err != nil {
-		return nil, err
-	}
-
-	var tr tokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
-		return nil, err
-	}
-	if tr.Error != "" {
-		return nil, fmt.Errorf("refresh failed: %s", tr.Error)
-	}
-	return &tr, nil
 }

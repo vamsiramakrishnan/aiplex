@@ -4,6 +4,28 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+One link connects a whole team. Each person signs in with the company account and runs one command, and Claude Code and Codex work, with nothing to set by hand.
+
+### Added
+
+- `aiplex join <link>` signs a person in, checks that the access point serves them and sets up Claude Code and Codex. The link, `<public URL>/join/<access point>`, holds no secret. It opens a page with the command. The Console shows it on the access point's page, `aiplex connect <access point>` prints it. See [Roll out to a team](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/team-rollout.md). The chart's route sends `/join` to the API; add it to a route of your own.
+- The setup check `SIGN_IN_NOT_RENEWED` names an identity provider whose sign-in does not ask for a refresh token.
+- `GET /ap/{id}/v1/models` names, in `granted_protocols`, the protocols on which the caller may call each model. The list itself does not check the grant of the surface.
+- `aiplex auth print-headers` prints the request headers that an MCP client needs, as JSON.
+
+### Changed
+
+- `aiplex connect --token-helper` also covers the MCP server of Claude Code and Codex in user scope. They no longer need `AIPLEX_TOKEN` exported in the shell that starts them. Run the command again to change an existing setup.
+- `aiplex login` waits for its turn when many people sign in at once from one address, or the deployment sheds load, instead of failing with HTTP 429 or 503.
+
+### Fixed
+
+- Claude Code and Codex stay signed in after `aiplex login` with a company identity provider. Until now `aiplex auth print-token`, which they run for a new token, sent the renewal to AIPlex's own token endpoint instead of the provider's, so the person had to sign in again whenever a token ran out. A sign-in now records where it is renewed. A session of an older release is renewed at the provider that issued its token. Several clients on one machine now renew one at a time: a provider that replaces the refresh token on every use could end the session when two did it at once.
+- `aiplex login` asks Google for a refresh token, and says so when a provider returned none, with the setting that changes it.
+- `aiplex login` reports a deployment that fails or cannot be reached, instead of "Device sign-in is unavailable".
+- `aiplex auth print-token` tells a session that has ended from a provider that cannot be reached.
+- `aiplex connect` and the Console's connect dialog offer a client whose protocol a model speaks through a [bridge](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/model-surfaces.md#opt-in-cross-protocol-bridges-accesspointmodelbridge-and-backendsbridge). They refused it, although its calls were answered. A model with several backends is offered on the protocols that it is served on, and no longer on those of its first backend.
+
 ## [2.5.3] - 2027-01-02
 
 Long prompts pass through the gateway faster and with less memory: a streamed chat of 512 KiB through a model alias takes 1.6 ms instead of 12.1 ms in the in-process gateway benchmark. Behaviour is unchanged.

@@ -546,6 +546,20 @@ describe('detail endpoint URLs from the server', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect a client' }))
     expect(await screen.findByRole('dialog', { name: 'Connect a client to ide-team' })).toBeInTheDocument()
   })
+
+  it('offers the join link when Claude Code or Codex can use the access point', async () => {
+    vi.mocked(overview.getConnect).mockResolvedValue({ ...connectInfo, base_urls: { openai: 'https://public.example.com/ap/ide-team/v1' } })
+    show('/access-points/ide-team')
+    const invite = await screen.findByRole('region', { name: 'Invite people' })
+    expect(within(invite).getByText('https://public.example.com/join/ide-team')).toBeInTheDocument()
+    expect(within(invite).getByRole('button', { name: 'Copy join link' })).toBeInTheDocument()
+    cleanup()
+
+    vi.mocked(overview.getConnect).mockResolvedValue(connectInfo)
+    show('/access-points/ide-team')
+    await screen.findByText('https://public.example.com/ap/ide-team/skills')
+    expect(screen.queryByRole('region', { name: 'Invite people' })).toBeNull()
+  })
 })
 
 describe('routing panel: missing and empty values', () => {

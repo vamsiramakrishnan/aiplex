@@ -27,7 +27,6 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/harness"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
-	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -257,39 +256,6 @@ func newProxyAuthHTTPClient(timeout time.Duration, rootCAs *x509.CertPool) *http
 	return client
 }
 
-func discoverOIDCRefreshProvider(ctx context.Context, client *http.Client, baseURL string) (*identityplex.LoginProviderMethod, bool) {
-	u := strings.TrimRight(baseURL, "/") + "/.well-known/aiplex-auth"
-	if _, err := validateLoginEndpointURL(u, "discovery"); err != nil {
-		return nil, false
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, false
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, false
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if aiplex.RefusedRedirect(req.URL, resp) != nil || resp.StatusCode != http.StatusOK {
-		return nil, false
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthRefreshBytes+1))
-	if err != nil || len(raw) > maxOAuthRefreshBytes {
-		return nil, false
-	}
-	var disc identityplex.LoginDiscovery
-	if err := json.Unmarshal(raw, &disc); err != nil {
-		return nil, false
-	}
-	selected, err := selectInteractiveLoginProvider(disc, "")
-	if err != nil || selected == nil {
-		return nil, false
-	}
-	return selected, true
-}
-
 func exchangeRefreshToken(ctx context.Context, client *http.Client, tokenEndpoint, clientID, refreshTok, tokenUse string, now time.Time) (accessTok, keptRefresh string, expiresIn int, err error) {
 	if _, err := validateLoginEndpointURL(tokenEndpoint, "token_endpoint"); err != nil {
 		return "", "", 0, err
@@ -335,6 +301,9 @@ func exchangeRefreshToken(ctx context.Context, client *http.Client, tokenEndpoin
 		return "", "", 0, errors.New("malformed token refresh response")
 	}
 	if resp.StatusCode != http.StatusOK || tr.Error != "" {
+		if tr.Error == "invalid_grant" {
+			return "", "", 0, errSessionEnded
+		}
 		if tr.Error != "" {
 			return "", "", 0, fmt.Errorf("token refresh rejected: %s", sanitizeOAuthErrorParam(tr.Error))
 		}
@@ -380,14 +349,13 @@ func storedEntryExpiry(entry *cliconfig.TokenEntry) time.Time {
 	return exp
 }
 
+// storedTokenFetcher gives the token proxy the token of the current context.
 type storedTokenFetcher struct {
-	targetBaseURL    string
-	httpClient       *http.Client
-	now              func() time.Time
-	mu               sync.Mutex
-	cachedProvider   *identityplex.LoginProviderMethod
-	discoveryChecked bool
-	lastToken        string
+	targetBaseURL string
+	httpClient    *http.Client
+	now           func() time.Time
+	mu            sync.Mutex
+	lastToken     string // what the last fetch returned
 }
 
 func (f *storedTokenFetcher) clock() time.Time {
@@ -397,51 +365,10 @@ func (f *storedTokenFetcher) clock() time.Time {
 	return time.Now()
 }
 
-func (f *storedTokenFetcher) resolveOIDCProvider(ctx context.Context, ctxURL string) *identityplex.LoginProviderMethod {
-	f.mu.Lock()
-	checked := f.discoveryChecked
-	cached := f.cachedProvider
-	f.mu.Unlock()
-	if checked {
-		return cached
-	}
-	prov, ok := discoverOIDCRefreshProvider(ctx, f.httpClient, ctxURL)
-	f.mu.Lock()
-	f.discoveryChecked = true
-	if ok {
-		f.cachedProvider = prov
-	}
-	f.mu.Unlock()
-	return prov
-}
-
-func (f *storedTokenFetcher) refreshOAuth(ctx context.Context, ctxName, ctxURL, refreshTok string) (string, time.Time, error) {
-	now := f.clock()
-	tokenEndpoint := strings.TrimRight(ctxURL, "/") + "/oauth2/token"
-	clientID := "aiplex-cli"
-	tokenUse := ""
-	if prov := f.resolveOIDCProvider(ctx, ctxURL); prov != nil {
-		tokenEndpoint = prov.TokenEndpoint
-		clientID = prov.ClientID
-		tokenUse = prov.TokenUse
-	}
-	chosen, keptRefresh, expiresIn, err := exchangeRefreshToken(ctx, f.httpClient, tokenEndpoint, clientID, refreshTok, tokenUse, now)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	// Persist silently (no stdout output) with encrypted 0600 credentials file.
-	_, _ = saveToken(ctxName, chosen, keptRefresh, expiresIn)
-	f.mu.Lock()
-	f.lastToken = chosen
-	f.mu.Unlock()
-	return chosen, tokenExpiry(chosen, expiresIn, now), nil
-}
-
 func (f *storedTokenFetcher) fetch(ctx context.Context, forceRefresh bool) (string, time.Time, error) {
-	now := f.clock()
 	if envTok := explicitTokenFromFlagsOrEnv(); envTok != "" {
 		exp, _ := jwtExpiry(envTok)
-		if !exp.IsZero() && !now.Before(exp) {
+		if !exp.IsZero() && !f.clock().Before(exp) {
 			return "", time.Time{}, errors.New("access token expired")
 		}
 		return envTok, exp, nil
@@ -450,53 +377,26 @@ func (f *storedTokenFetcher) fetch(ctx context.Context, forceRefresh bool) (stri
 	if err != nil || cfg == nil || cfg.CurrentContext == "" {
 		return "", time.Time{}, errors.New("no access token available")
 	}
-	ctxName := cfg.CurrentContext
 	cliCtx, _ := cfg.Current()
 	if !matchesContextURL(cliCtx, f.targetBaseURL) {
 		return "", time.Time{}, errors.New("token proxy URL differs from the current context; check with aiplex config check")
 	}
-	creds, err := cliconfig.LoadCredentials()
-	if err != nil {
-		return "", time.Time{}, errors.New("cannot load stored credentials")
-	}
-	entry := creds.GetToken(ctxName)
-	if entry == nil || entry.AccessToken == "" {
-		return "", time.Time{}, errors.New("no access token available")
-	}
-	exp := storedEntryExpiry(entry)
-	expired := !exp.IsZero() && !now.Before(exp)
-	withinSkew := !exp.IsZero() && now.After(exp.Add(-storedTokenRefreshSkew))
-
-	f.mu.Lock()
-	prev := f.lastToken
-	f.mu.Unlock()
-
-	if !expired && !withinSkew && (!forceRefresh || (prev != "" && entry.AccessToken != prev)) {
+	// A forced refresh replaces the token that this proxy used last, unless
+	// another process has replaced it already.
+	refused := ""
+	if forceRefresh {
 		f.mu.Lock()
-		f.lastToken = entry.AccessToken
+		refused = f.lastToken
 		f.mu.Unlock()
-		return entry.AccessToken, exp, nil
 	}
-	if entry.RefreshToken != "" {
-		tok, newExp, rerr := f.refreshOAuth(ctx, ctxName, cliCtx.URL, entry.RefreshToken)
-		if rerr == nil {
-			return tok, newExp, nil
-		}
-		if !expired && !forceRefresh {
-			f.mu.Lock()
-			f.lastToken = entry.AccessToken
-			f.mu.Unlock()
-			return entry.AccessToken, exp, nil
-		}
-		return "", time.Time{}, rerr
-	}
-	if expired {
-		return "", time.Time{}, errors.New("access token expired")
+	entry, err := currentSession(ctx, f.httpClient, cfg.CurrentContext, cliCtx.URL, f.clock, refused)
+	if err != nil {
+		return "", time.Time{}, err
 	}
 	f.mu.Lock()
 	f.lastToken = entry.AccessToken
 	f.mu.Unlock()
-	return entry.AccessToken, exp, nil
+	return entry.AccessToken, storedEntryExpiry(entry), nil
 }
 
 func explicitTokenFromFlagsOrEnv() string {

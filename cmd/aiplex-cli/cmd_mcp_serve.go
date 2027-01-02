@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
@@ -75,6 +76,20 @@ steps; the token is never included. Diagnostics go to stderr, never to stdout.`,
 	}
 }
 
+// helperToken is the token a client's helper hands over: one that works now.
+func helperToken() (string, error) {
+	t := resolveTarget()
+	switch {
+	case t.Token == "":
+		return "", newCLIError(exitAuth, "no access token: not signed in", "Sign in with: aiplex login", "or export AIPLEX_TOKEN")
+	case t.RenewErr != nil:
+		return "", renewalError(t)
+	case !t.ExpiresAt.IsZero() && time.Now().After(t.ExpiresAt):
+		return "", newCLIError(exitAuth, "the access token has expired", "Sign in again with: aiplex login")
+	}
+	return t.Token, nil
+}
+
 func authCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "auth",
@@ -95,15 +110,31 @@ Treat the output as a secret.`,
 		Example: "  aiplex auth print-token\n  aiplex --context prod auth print-token",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			t := resolveTarget()
-			if t.Token == "" {
-				return newCLIError(exitAuth, "no access token: not signed in", "Sign in with: aiplex login", "or export AIPLEX_TOKEN")
+			tok, err := helperToken()
+			if err != nil {
+				return err
 			}
-			if !t.ExpiresAt.IsZero() && time.Now().After(t.ExpiresAt) {
-				return newCLIError(exitAuth, "the access token has expired", "Sign in again with: aiplex login")
-			}
-			fmt.Fprintln(cmd.OutOrStdout(), t.Token)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), tok)
 			return nil
+		},
+	})
+	cmd.AddCommand(&cobra.Command{
+		Use:   "print-headers",
+		Short: "Print the Authorization header as JSON, for a client's MCP headers helper",
+		Long: `Prints {"Authorization": "Bearer <token>"} with the token of "aiplex auth
+print-token" and nothing else. Claude Code runs it as the headersHelper of an
+MCP server, and Codex as its http_headers_helper. "aiplex join" and
+"aiplex connect --write --token-helper" configure exactly that.
+
+Exits 3 when there is no token or it has expired. Treat the output as a secret.`,
+		Example: "  aiplex auth print-headers\n  aiplex --context prod auth print-headers",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			tok, err := helperToken()
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"Authorization": "Bearer " + tok})
 		},
 	})
 	cmd.AddCommand(authTokenProxyCmd())

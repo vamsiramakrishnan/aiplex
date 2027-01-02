@@ -370,12 +370,8 @@ func useDevContext(name, url, tok string) (string, error) {
 	if err := cfg.Save(); err != nil {
 		return "", fmt.Errorf("save CLI config: %w", err)
 	}
-	creds, err := cliconfig.LoadCredentials()
-	if err != nil {
-		return "", fmt.Errorf("load CLI credentials: %w", err)
-	}
-	creds.SetToken(name, &cliconfig.TokenEntry{AccessToken: tok, TokenType: "bearer", ExpiresAt: time.Now().Add(devstack.DevTokenTTL).UTC().Format(time.RFC3339)})
-	if err := creds.Save(); err != nil {
+	entry := &cliconfig.TokenEntry{AccessToken: tok, TokenType: "bearer", ExpiresAt: time.Now().Add(devstack.DevTokenTTL).UTC().Format(time.RFC3339)}
+	if err := updateCredentials(func(c *cliconfig.Credentials) { c.SetToken(name, entry) }); err != nil {
 		return "", fmt.Errorf("save CLI credentials: %w", err)
 	}
 	return previous, nil
@@ -385,10 +381,7 @@ func useDevContext(name, url, tok string) (string, error) {
 // `aiplex dev` and removes the local context's token, which is useless once
 // the local issuer's key is gone.
 func restoreContext(name, previous string) {
-	if creds, err := cliconfig.LoadCredentials(); err == nil {
-		delete(creds.Tokens, name)
-		_ = creds.Save()
-	}
+	_ = updateCredentials(func(c *cliconfig.Credentials) { delete(c.Tokens, name) })
 	cfg, err := cliconfig.Load()
 	if err != nil {
 		return

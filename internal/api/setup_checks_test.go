@@ -15,6 +15,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
+	"github.com/vamsiramakrishnan/aiplex/pkg/userfederation"
 )
 
 func setupCodes(checks []SetupCheck) []string {
@@ -226,5 +227,22 @@ func TestSetupChecksReportOperationsWithoutQuotaBindings(t *testing.T) {
 	}
 	if found == nil || found.Severity != SetupSeverityError || strings.Contains(found.Message, "tools/call:search;") || !strings.Contains(found.Message, "QUOTA_COVERAGE_UNAVAILABLE") || !strings.Contains(found.Fix, "aiplex quota deployment-file") {
 		t.Fatalf("missing bindings: %+v", report.Checks)
+	}
+}
+
+func TestSetupChecksFindSignInsThatCannotBeRenewed(t *testing.T) {
+	login := func(scopes ...string) *userfederation.LoginConfig {
+		return &userfederation.LoginConfig{Enabled: true, Scopes: scopes}
+	}
+	got := signInRenewalChecks([]userfederation.Provider{
+		{ID: "okta", Preset: "oidc", Login: login("openid", "email")},
+		{ID: "entra", Preset: "oidc", Login: login("openid", "offline_access")},
+		{ID: "google", Preset: userfederation.PresetGoogleWorkspace, Login: login("openid")},
+		{ID: "off", Preset: "oidc", Login: &userfederation.LoginConfig{}},
+		{ID: "disabled", Preset: "oidc", Disabled: true, Login: login()},
+		{ID: "workloads", Preset: "oidc"},
+	})
+	if len(got) != 1 || got[0].Code != SetupSignInNotRenewed || got[0].Subject != "okta" || got[0].Severity != SetupSeverityWarning {
+		t.Fatalf("%+v", got)
 	}
 }

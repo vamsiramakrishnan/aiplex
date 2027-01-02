@@ -1,10 +1,11 @@
 # Harness onboarding
 
-How to sign in to AIPlex, manage delegated OAuth sessions, point a coding agent (Claude Code, Codex, Gemini CLI, Antigravity) or Branchyard's model gateway at an access point, configure browser/OS MDM policies, and let that agent inspect AIPlex itself. Four pieces:
+How to sign in to AIPlex, manage delegated OAuth sessions, point a coding agent (Claude Code, Codex, Gemini CLI, Antigravity) or Branchyard's model gateway at an access point, configure browser/OS MDM policies, and let that agent inspect AIPlex itself. Five pieces:
 
 | Piece | What it is |
 | --- | --- |
 | `aiplex login` and `aiplex identity` | Discovers sign-in methods via `GET /.well-known/aiplex-auth`, runs PKCE S256 login (or device flow), and authorizes per-user `delegated-oauth` profiles |
+| `aiplex join <link>` | Signs a person in and sets up Claude Code and Codex, in one command |
 | `aiplex connect <access-point> --client <client> --write` | Merges the connection settings into the client's own config file, with a diff, a backup and an undo |
 | `aiplex mcp serve` | A stdio MCP server with read-only tools, using your own token |
 | `aiplex mdm export` and `integrations/` | Zero-secret OS/browser MDM packages (`chrome-enterprise`, `edge-enterprise`, `antigravity-web`, harnesses), a Claude Code plugin, a Gemini CLI extension, and `AGENTS.md` |
@@ -28,6 +29,25 @@ aiplex identity revoke google-ws
 ```
 
 When `--device` is omitted, `aiplex login` queries `GET /.well-known/aiplex-auth`, excludes `delegated_oauth` profiles, opens the browser for S256 PKCE authorization on an ephemeral loopback callback (`127.0.0.1:0/callback`), exchanges the code directly at `token_endpoint` (no redirects followed), validates expiry, and writes `~/.aiplex/credentials.json`. Use `aiplex identity authorize <profile-id>` (with `--no-browser` / `--no-listen` / `--code` `--state` in headless environments) to grant or inspect per-user `delegated-oauth` sessions ([IdentityPlex](identityplex.md)).
+
+## `aiplex join`
+
+```bash
+aiplex join https://aiplex.example.com/join/engineering
+```
+
+One command for a person who was sent a link. It signs in, checks that the access point serves this person, and sets up Claude Code and Codex, whichever are installed, as `aiplex connect --write --token-helper` would. [Roll out to a team](team-rollout.md) describes the administrator's side.
+
+- The link is the public URL of the deployment, `/join`, and the access point. `GET /join` and `GET /join/{access point}` serve a public page with the command. The page does not say whether the access point exists, and a command never contains the `Host` header of a request.
+- A context for the same address is used again, and so is its sign-in. Otherwise a new context is made, named after the host. The current context does not change, except when there was none.
+- A client is set up only if this person has the [grants](access-points.md#admission-is-not-a-grant) for a model on the protocol that the client speaks, and with such a model. The other client is left alone, with the reason, also when the access point does not speak its protocol. Nothing is written for a person without access. A deployment older than this command does not say which protocols are granted; then a listed model is enough.
+- A model counts on each protocol that the access point serves it on, [bridges](model-surfaces.md#opt-in-cross-protocol-bridges-accesspointmodelbridge-and-backendsbridge) included.
+- A person who was added to a group runs the same command again. Groups are in the token, so a stored sign-in without access to all of it is renewed first, without a browser. If there is still no access at all, join signs in again. If one client still has none, it prints the command for a new sign-in, for providers that renew a token with the old groups.
+- Join also signs in again if the stored sign-in cannot be renewed, or is from another provider than the one in the link. A new sign-in takes the place of the stored one only if it has access, so a wrong link or account does not disconnect clients that work. Where there is no way to sign in, a token stored with `aiplex login --token-stdin` is used, with a warning about when it ends.
+- `--device` is refused with a link that names a provider, because the device flow does not offer a choice.
+- The helper is written with the absolute path of `aiplex`, because a client that an IDE starts may have another `PATH`.
+- It warns when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `AIPLEX_TOKEN` or `AIPLEX_URL` is set: a client would use that instead of the sign-in.
+- Undo it with `aiplex connect --undo --client claude-code` and `--client codex`.
 
 ## `aiplex connect --write`
 
@@ -64,11 +84,12 @@ Supported clients and the files they touch (user scope; paths are under your hom
 
 ### Tokens are never written
 
-Configuration refers to a token and never contains one. The model-side credential and the MCP header both read the `AIPLEX_TOKEN` environment variable:
+Configuration refers to a token and never contains one. Without `--token-helper`, the model-side credential and the MCP header both read the `AIPLEX_TOKEN` environment variable:
 
 - The MCP entries use `Authorization: Bearer ${AIPLEX_TOKEN}` (Claude Code, Gemini CLI) or `bearer_token_env_var = "AIPLEX_TOKEN"` (Codex).
 - Codex's provider uses `env_key = "AIPLEX_TOKEN"`.
 - Claude Code settings files cannot reference an environment variable, and its model credential comes from `ANTHROPIC_AUTH_TOKEN` or `apiKeyHelper`. Without `--token-helper`, the command prints the remaining step (`export ANTHROPIC_AUTH_TOKEN="$AIPLEX_TOKEN"`) instead of writing a value.
+- With `--token-helper`, the MCP server of Claude Code and Codex also asks `aiplex`: `headersHelper` in `~/.claude.json` and `http_headers_helper` in `config.toml` run `aiplex --context NAME auth print-headers`, which prints `{"Authorization": "Bearer ..."}`. An entry that read `AIPLEX_TOKEN` is replaced. Project scope keeps the variable, because `.mcp.json` is shared with people whose contexts have other names.
 - `--token-helper` writes `apiKeyHelper: "aiplex --context NAME auth print-token"` for Claude Code, `[model_providers.aiplex.auth]` with `command = "aiplex"`, `args = ["--context", "NAME", "auth", "print-token"]` for Codex, and `auth = "token-proxy"` with `token_proxy = { access_point = "<id>" }` (omitting `[secrets]`) for Branchyard. For Claude Code and Codex, NAME is the context in effect for the `connect` command (`--context`, `AIPLEX_CONTEXT` or the current context): the client runs the helper later, where it would otherwise resolve the default context and return the wrong token. The name is shell-quoted in the single-string form. Because the helper reads a stored token, `--token-helper` on Claude Code and Codex is refused when the context in effect has none (credentials from `--token`, `AIPLEX_TOKEN` or `AIPLEX_URL` only): create and sign in to a context first with `aiplex config set-context NAME --url URL` and `aiplex login --context NAME`. Re-running with the same context is a no-op; a different context is a visible diff. `aiplex --context NAME auth print-token` prints that context's token (flag, `AIPLEX_TOKEN`, or the stored token, refreshed) and exits 3 if there is none. `aiplex` must be on the client's `PATH`; the shell quoting is for POSIX shells.
 
 Gemini CLI and Antigravity have no file-based credential helper setting. For static or short-lived environment tokens, `aiplex connect` prints `export GOOGLE_GEMINI_BASE_URL=<genai base URL>` and `export GEMINI_API_KEY="$AIPLEX_TOKEN"` (Gemini CLI). For rotating OIDC / WIF tokens, run the loopback-only token proxy (`aiplex auth token-proxy <access-point> --listen 127.0.0.1:0`), which confines paths strictly to `/ap/<access-point>/` and `/otlp/v1/`, strips placeholder client API keys (`x-goog-api-key`, `x-api-key`, `api-key`), cookies and forwarding headers (`X-Forwarded-*`, `Forwarded`), and injects the current, periodically refreshed `Authorization: Bearer` token from the CLI's signed-in context without installing a local TLS CA. A client's `Connection` header cannot remove the injected token. Antigravity log events (`antigravity.*`) sent to `/otlp/v1/logs` are also mapped into `source=reported` usage records.

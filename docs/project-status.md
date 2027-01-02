@@ -164,6 +164,7 @@ Exercised against live services ([details](model-providers.md#exercised-against-
 
 - The Gemini Developer API and z.ai (as `openai-compatible` and through the `anthropic` provider). Ledger usage matched the provider's responses.
 - Claude Code, Gemini CLI and Codex loading the files `aiplex connect --write` writes. Codex was run against the mock model only. Antigravity CLI loaded its MCP server entry; a model turn was not observed.
+- Claude Code 2.1.358 and Codex 0.180.0 answering through the files `aiplex join` writes, with their token helpers for models and for the MCP server, against `aiplex dev` and mock models on 2 January 2027.
 - Claude Code telemetry sent to the OTLP receiver and recorded as reported usage.
 - Branchyard's real `by` against a real `aiplex dev` on 14 November 2026, with mock providers and a stand-in agent (no model): the configuration `connect --client branchyard --write` produces, the ledger join by Branchyard's call id, the tags, a refusal being final, an outage failing closed, and a Branchyard server (`by serve` on loopback) authenticating with a token it signs, verified through the `branchyard` federation preset. The records are in the Branchyard repository ([details](branchyard.md#status-what-was-tested)).
 
@@ -178,6 +179,7 @@ Not validated:
   separately deployed. Network enforcement and
   installed-client behavior need the [acceptance checks](enforced-egress.md#prove-enforcement-before-enabling-it-for-a-fleet).
 
+- [`aiplex join`](team-rollout.md) with a live company identity provider, on Windows, or by more than 24 people at once.
 - Any run against live OpenAI or Anthropic first-party endpoints, or against Azure, Bedrock or Vertex.
 - Any comparison of AIPlex's usage or cost figures against a provider invoice, and the Presidio and LLM Guard adapters against the real services.
 - A deployment to a live cloud project, and load, availability or backup-restore behaviour. The Google Cloud permissions table, the preflight, the custom deployer role and the narrowed runtime grants have not been run against a live project.

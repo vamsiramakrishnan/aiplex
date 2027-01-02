@@ -51,6 +51,8 @@ var intendedRoutePolicy = map[string]string{
 	"GET /readyz":                  "public/t",
 	"GET /auth/login":              "public/t",
 	"GET /.well-known/aiplex-auth": "public/t",
+	"GET /join":                    "public/t",
+	"GET /join/*":                  "public/t",
 	"GET /.well-known/oauth-protected-resource/ap/{apid}/mcp":              "public/t",
 	"GET /.well-known/oauth-protected-resource/ap/{apid}/mcp/{connection}": "public/t",
 	"GET /ap/{apid}/.well-known/oauth-protected-resource":                  "public/t",

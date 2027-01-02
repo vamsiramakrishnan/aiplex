@@ -1016,6 +1016,20 @@ func (h *ConnectedHandler) routedModelServedWires(ctx context.Context, tenant st
 	return common
 }
 
+// modelWires returns the protocols on which the access point serves the model,
+// bridges included. backend is the one that describes the model to a caller,
+// and s is its surface.
+func (h *ConnectedHandler) modelWires(ctx context.Context, tenant string, entry AccessPointModel, backend routing.Backend, s modelapi.Surface) []string {
+	var wires []string
+	if entry.routed() {
+		wires = h.routedModelServedWires(ctx, tenant, entry)
+	}
+	if len(wires) == 0 {
+		wires = accessPointServedWiresWithBridge(s, backend.NativeModel, effectiveBackendBridge(entry, backend))
+	}
+	return filterAliasServedWires(entry.Name, wires)
+}
+
 // intersectWires narrows a private list in place, preserving preference order.
 func intersectWires(common, wires []string) []string {
 	return slices.DeleteFunc(common, func(w string) bool { return !slices.Contains(wires, w) })
@@ -1354,6 +1368,7 @@ type accessPointListedModel struct {
 	ModelID      string
 	Publisher    string
 	Protocols    []string
+	Granted      []string // the protocols on which the caller may call it
 	GenAIMethods []string
 	Capabilities *modelapi.ModelCapabilities
 }
@@ -1403,6 +1418,14 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 		// Fail closed: never disclose models if access policy state cannot be loaded.
 		return out
 	}
+	access := GetWIFAccess(r.Context())
+	if access == nil {
+		return out
+	}
+	scopes, err := h.effectiveScopes(r.Context(), GetWIFIdentity(r.Context()), access.Scopes)
+	if err != nil {
+		return out
+	}
 	var apCaller accesspolicy.Caller
 	var apFacts accesspolicy.AccessPoint
 	now := time.Now().UTC()
@@ -1411,16 +1434,19 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 		apFacts = accesspolicy.AccessPoint{ID: ap.ID, Labels: ap.Labels}
 	}
 	for _, entry := range ap.Models {
+		var listed *accessPointListedModel
 		// A routed model is listed when the caller may use any backend; it
 		// is described by the first such backend (backends serve the same
-		// wires, which is checked when the access point is saved).
+		// wires, which is checked when the access point is saved). A call
+		// goes to another backend when the first is not granted, so the
+		// grants of each count.
 		for _, backend := range entry.allBackends() {
 			connection, err := h.accessPointSurface(r.Context(), tenant, backend.SurfaceRef)
 			if err != nil {
 				continue
 			}
 			modelID, err := connection.Surface.ModelID(backend.NativeModel)
-			if err != nil || h.authorize(r, "llm:model:"+modelID) != nil {
+			if err != nil || !scopeAllowed(scopes, "llm:model:"+modelID) {
 				continue
 			}
 			if len(compiled) > 0 {
@@ -1460,23 +1486,62 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 				}
 			}
 			effBridge := effectiveBackendBridge(entry, backend)
-			var wires []string
-			if entry.routed() {
-				wires = h.routedModelServedWires(r.Context(), tenant, entry)
+			if listed != nil {
+				listed.addGranted(grantedWires(scopes, connection.Surface, backend, effBridge, listed.Protocols))
+				continue
 			}
-			if len(wires) == 0 {
-				wires = accessPointServedWiresWithBridge(connection.Surface, backend.NativeModel, effBridge)
-			}
+			wires := h.modelWires(r.Context(), tenant, entry, backend, connection.Surface)
 			genMethods := genAISupportedMethodsForEntry(connection.Surface, effBridge)
 			if slices.Contains(wires, WireGenAI) && len(genMethods) == 0 {
 				genMethods = []string{"generateContent", "streamGenerateContent"}
 			}
 			caps := modelapi.MergeModelCapabilities(connection.Surface.CapabilitiesForModel(backend.NativeModel), entry.Capabilities)
-			out = append(out, accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: filterAliasServedWires(entry.Name, wires), GenAIMethods: genMethods, Capabilities: caps})
-			break
+			listed = &accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: wires, Granted: []string{}, GenAIMethods: genMethods, Capabilities: caps}
+			listed.addGranted(grantedWires(scopes, connection.Surface, backend, effBridge, listed.Protocols))
+		}
+		if listed != nil {
+			out = append(out, *listed)
 		}
 	}
 	return out
+}
+
+func (m *accessPointListedModel) addGranted(wires []string) {
+	for _, wire := range wires {
+		if !slices.Contains(m.Granted, wire) {
+			m.Granted = append(m.Granted, wire)
+		}
+	}
+}
+
+// grantedWires returns those of the wires on which the caller has the grant of
+// the surface operation that a call becomes. That is the streamed operation if
+// there is one, because that is what coding clients use. The grant of the
+// model is checked before.
+func grantedWires(scopes []string, s modelapi.Surface, backend routing.Backend, bridgeName string, wires []string) []string {
+	var granted []string
+	for _, wire := range wires {
+		target := wire
+		if matchModelBridge(bridgeName, wire, s.Protocol) {
+			spec, _ := bridge.LookupSpec(bridgeName)
+			target = spec.TargetWire
+		}
+		for _, stream := range []bool{true, false} {
+			call, err := accessPointWireCall(s, target, backend.NativeModel, stream)
+			if err != nil {
+				continue
+			}
+			op, _, ok := s.OperationFor(call.method, call.path)
+			if !ok {
+				continue
+			}
+			if scopeAllowed(scopes, "llm:surface:"+backend.SurfaceRef+":"+op.ID) {
+				granted = append(granted, wire)
+			}
+			break
+		}
+	}
+	return granted
 }
 
 func modelCapabilitiesPayload(c *modelapi.ModelCapabilities) map[string]any {
@@ -1546,7 +1611,7 @@ func (h *ConnectedHandler) AccessPointListModels(w http.ResponseWriter, r *http.
 	data := make([]map[string]any, 0, len(listed))
 	for _, m := range listed {
 		if protocol == WireAnthropic {
-			item := map[string]any{"type": "model", "id": m.Entry.Name, "display_name": m.Entry.Name, "created_at": "1970-01-01T00:00:00Z", "protocols": m.Protocols}
+			item := map[string]any{"type": "model", "id": m.Entry.Name, "display_name": m.Entry.Name, "created_at": "1970-01-01T00:00:00Z", "protocols": m.Protocols, "granted_protocols": m.Granted}
 			if caps := modelCapabilitiesPayload(m.Capabilities); caps != nil {
 				item["capabilities"] = caps
 			}
@@ -1557,7 +1622,7 @@ func (h *ConnectedHandler) AccessPointListModels(w http.ResponseWriter, r *http.
 		if owner == "" {
 			owner = "aiplex"
 		}
-		item := map[string]any{"id": m.Entry.Name, "object": "model", "created": 0, "owned_by": owner, "protocols": m.Protocols}
+		item := map[string]any{"id": m.Entry.Name, "object": "model", "created": 0, "owned_by": owner, "protocols": m.Protocols, "granted_protocols": m.Granted}
 		if caps := modelCapabilitiesPayload(m.Capabilities); caps != nil {
 			item["capabilities"] = caps
 		}

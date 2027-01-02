@@ -1219,3 +1219,39 @@ func TestBranchyardNotesNeverCarrySecretValues(t *testing.T) {
 		t.Errorf("a secret value reached a note:\n%s", n)
 	}
 }
+
+// With a token helper, the MCP server gets its token from the helper as well:
+// no variable to export, and a token that is renewed.
+func TestTokenHelperCoversTheMCPServer(t *testing.T) {
+	home := isolate(t)
+	opts := Options{Home: home, TokenHelper: true, HelperContext: "prod", HelperCommand: "/opt/my tools/aiplex"}
+	claude, err := PlanClaudeCode(connectFixture(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(t, home, claude)
+	codex, err := PlanCodex(connectFixture(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(t, home, codex)
+	const line = `'/opt/my tools/aiplex' --context prod auth print-headers`
+	if got := read(t, filepath.Join(home, ".claude.json")); !strings.Contains(got, `"headersHelper": "`+line+`"`) || strings.Contains(got, TokenEnv) {
+		t.Errorf(".claude.json:\n%s", got)
+	}
+	if got := read(t, filepath.Join(home, ".codex", "config.toml")); !strings.Contains(got, `http_headers_helper = "`+line+`"`) || strings.Contains(got, TokenEnv) {
+		t.Errorf("config.toml:\n%s", got)
+	}
+	if left := strings.Join(append(claude.Remaining, codex.Remaining...), "\n"); strings.Contains(left, TokenEnv) {
+		t.Errorf("still asks for the variable:\n%s", left)
+	}
+
+	// A project's .mcp.json is shared with others: it keeps the variable.
+	project, err := PlanClaudeCode(connectFixture(), Options{Home: home, Cwd: t.TempDir(), Scope: "project", TokenHelper: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(project.Remaining, "\n"), TokenEnv) {
+		t.Error("the project's MCP server needs the variable, and the plan does not say so")
+	}
+}
