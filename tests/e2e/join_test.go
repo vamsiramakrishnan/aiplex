@@ -390,6 +390,39 @@ func TestJoinWhenAPolicyHidesTheModels(t *testing.T) {
 	contains(t, r.Out, "Codex is connected", "after")
 }
 
+// The renewed token is the one that the clients use from then on. If it has
+// less access than the old one, join does not go by the old one.
+func TestJoinAgainAfterAccessWasTaken(t *testing.T) {
+	e, idp := joinSetup(t)
+	l := laptopOf(t, e, idp, "olga:openai")
+	if r := l.run("join", e.stack.APIURL+"/join/ide", "--yes"); r.Code != 0 {
+		t.Fatalf("before: %s", r)
+	}
+	idp.with(func() { idp.moved["olga"] = "sales" })
+	r := l.run("join", e.stack.APIURL+"/join/ide", "--yes")
+	if r.Code != 3 {
+		t.Fatalf("after: %s", r)
+	}
+	notContains(t, r.Out, "connected", "her calls are refused")
+}
+
+// Join cannot tell a model that is hidden from one that is not there. It opens
+// no browser for a client that can never work, and says what to do.
+func TestJoinWithNothingToSetUp(t *testing.T) {
+	e, idp := joinSetup(t)
+	e.mustCLI("access-points", "create", "codex-only", "--model", "mock-responses=local-responses", "--allow-groups", "eng", "--group-provider", "company")
+	l := laptopOf(t, e, idp, "alice:eng")
+	for range 2 {
+		r := l.run("join", e.stack.APIURL+"/join/codex-only", "--yes", "--client", "claude-code")
+		if r.Code == 0 || idp.signIns != 1 {
+			t.Fatalf("%d sign-ins: %s", idp.signIns, r)
+		}
+		contains(t, r.Err, "Claude Code was left alone", "the reason")
+	}
+	r := l.run("join", e.stack.APIURL+"/join/codex-only", "--yes", "--client", "claude-code")
+	contains(t, r.Err, "aiplex login --context", "what to do if she has been given access")
+}
+
 // A wrong link, opened while the browser has another account, does not take
 // away the sign-in that the clients use.
 func TestJoinKeepsASignInThatWorks(t *testing.T) {

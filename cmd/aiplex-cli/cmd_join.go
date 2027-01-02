@@ -262,9 +262,14 @@ type joinPlan struct {
 }
 
 var (
-	errNotSignedIn = errors.New("not signed in")
-	errNoAccess    = errors.New("no access")
+	errNotSignedIn    = errors.New("not signed in")
+	errNoAccess       = errors.New("no access")
+	errNothingToSetUp = errors.New("nothing could be set up")
 )
+
+func nothingToSetUp(why []string) error {
+	return &cliError{code: exitError, err: errNothingToSetUp, msg: errNothingToSetUp.Error(), hints: why}
+}
 
 // prepare finds a sign-in that has access, and plans the clients with it. It
 // asks as little of the person as it can: first it uses the stored session,
@@ -272,6 +277,7 @@ var (
 // which groups the person was in when it was issued, so each step can find
 // access that the one before did not have.
 func (j *joiner) prepare() (joinPlan, error) {
+	moreAccess := "Were you given more access? Sign in again with: aiplex login --context " + shellQuoteArg(j.context) + ", and run this command again."
 	stored, err := storedSession(j.context)
 	if err != nil {
 		stored = nil
@@ -281,9 +287,12 @@ func (j *joiner) prepare() (joinPlan, error) {
 	if stored != nil && j.lasts(stored) {
 		if plan, err = j.planStored(); err == nil {
 			if plan.limited {
-				plan.notes = append(plan.notes, "Were you given more access? Sign in again with: aiplex login --context "+shellQuoteArg(j.context)+", and run this command again.")
+				plan.notes = append(plan.notes, moreAccess)
 			}
 			return plan, nil
+		}
+		if errors.Is(err, errNothingToSetUp) {
+			return joinPlan{}, nothingToSetUp(append(plan.notes, moreAccess))
 		}
 		if !errors.Is(err, errNotSignedIn) && !errors.Is(err, errNoAccess) {
 			return joinPlan{}, err
@@ -313,7 +322,7 @@ func (j *joiner) prepare() (joinPlan, error) {
 	}
 	// The clients of this machine may be using the stored session: one without
 	// access does not take its place.
-	if err == nil || stored == nil && errors.Is(err, errNoAccess) {
+	if err == nil || stored == nil {
 		if saveErr := storeSession(j.context, entry); saveErr != nil {
 			return joinPlan{}, saveErr
 		}
@@ -349,10 +358,7 @@ func (j *joiner) planStored() (joinPlan, error) {
 	if renewErr != nil {
 		return plan, err
 	}
-	if again, againErr := j.plan(renewed); againErr == nil || err != nil {
-		return again, againErr
-	}
-	return plan, err
+	return j.plan(renewed) // the clients use this one from now on
 }
 
 // planUnrenewable plans with a stored token where there is no way to sign in.
@@ -500,7 +506,7 @@ func (j *joiner) plan(entry *cliconfig.TokenEntry) (joinPlan, error) {
 	if denied {
 		return plan, noAccessError("a model of access point " + ap + " that your clients can use")
 	}
-	return plan, newCLIError(exitError, "nothing could be set up", plan.notes...)
+	return plan, nothingToSetUp(plan.notes)
 }
 
 func noSuchAccessPoint(err error) bool {

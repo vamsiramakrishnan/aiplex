@@ -258,6 +258,7 @@ func TestSignInWaitsAsLongAsItIsAsked(t *testing.T) {
 		{http.StatusServiceUnavailable, farFuture.Format(http.TimeFormat), 0, 0},
 		{http.StatusServiceUnavailable, "", 0, 0},
 		{http.StatusServiceUnavailable, "3600", 0, 0},
+		{http.StatusServiceUnavailable, "99999999999999999999", 0, 0},
 		{http.StatusTooManyRequests, "", 5 * time.Second, 5 * time.Second},
 		{http.StatusTooManyRequests, "soon", 5 * time.Second, 5 * time.Second},
 	} {

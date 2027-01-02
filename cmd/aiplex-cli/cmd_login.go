@@ -225,7 +225,7 @@ func discoverLoginMethods(ctx context.Context, client *http.Client, baseURL stri
 			return disc, err
 		}
 		// Everybody who waits is told the same time: spread them out after it.
-		wait := busy.wait + mathrand.N(busy.wait+time.Second)
+		wait := busy.wait + mathrand.N(min(busy.wait, time.Minute)+time.Second)
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait {
 			return disc, err
 		}
@@ -246,8 +246,9 @@ const longestTurn = 10 * time.Minute
 
 // retryAfterWait reads a Retry-After header: seconds, or the time to return at.
 func retryAfterWait(value string) time.Duration {
-	if seconds, err := strconv.ParseInt(value, 10, 32); err == nil && seconds > 0 {
-		return time.Duration(seconds) * time.Second
+	// A number out of range is read as the largest one, and is a long wait.
+	if seconds, err := strconv.ParseInt(value, 10, 64); (err == nil || errors.Is(err, strconv.ErrRange)) && seconds > 0 {
+		return time.Duration(min(seconds, 24*60*60)) * time.Second
 	}
 	if at, err := http.ParseTime(value); err == nil && time.Until(at) > 0 {
 		return time.Until(at)

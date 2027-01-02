@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +20,27 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
+
+// The wires that a model is served on decide which clients it is offered to,
+// and not the protocol of the surface: backends can share the image wire alone.
+func TestConnectClientProtocols(t *testing.T) {
+	for _, test := range []struct{ wires, want []string }{
+		{[]string{WireOpenAIResponses, WireOpenAIImages}, []string{clientplex.Responses, WireOpenAIImages}},
+		{[]string{WireOpenAIImages}, []string{WireOpenAIImages}},
+		{[]string{WireOpenAIChat, WireAnthropic}, []string{clientplex.OpenAIChat, clientplex.Messages}},
+		{[]string{WireGeminiLive}, []string{clientplex.GenAI}},
+		{[]string{WireGenAI, WireBusinessAICode}, []string{clientplex.GenAI, modelapi.ProtocolBusinessAICode}},
+		// Gemini's wire is what Cloud Code shares with a Gemini surface. On its
+		// own, it is set up as Cloud Code.
+		{[]string{WireGenAI}, []string{clientplex.GenAI}},
+		{[]string{WireGenAI, WireCloudCodePA}, []string{clientplex.CloudCodePA}},
+		{nil, nil},
+	} {
+		if got := connectClientProtocols(test.wires); !slices.Equal(got, test.want) {
+			t.Errorf("%v: %v, want %v", test.wires, got, test.want)
+		}
+	}
+}
 
 // A client is offered a model on the protocols that the access point serves it
 // on. A bridge adds one, and a model with several backends has those that they

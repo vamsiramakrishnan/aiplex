@@ -350,7 +350,7 @@ func (h *OverviewHandler) populateConnectModels(r *http.Request, tenant string, 
 				wireSurfaces[wire] = surface
 			}
 		}
-		for _, protocol := range connectClientProtocols(surface, mCopy.NativeModel, reach) {
+		for _, protocol := range connectClientProtocols(reach) {
 			modelsByProtocol[protocol] = append(modelsByProtocol[protocol], mCopy.Name)
 		}
 	}
@@ -391,33 +391,25 @@ func (h *OverviewHandler) selectConnectBackend(r *http.Request, tenant string, m
 	return nil, ModelConnection{}, resolvedAny
 }
 
-// connectClientProtocols returns the client protocols that the wires of a model
-// speak: the surface's own, and that of a wire which a bridge adds.
-func connectClientProtocols(s modelapi.Surface, native string, reach []string) []string {
+// connectClientProtocols returns the client protocols of the wires that a model
+// is served on. A wire that no client is set up for stands for itself, to say
+// what the access point offers.
+func connectClientProtocols(wires []string) []string {
 	var out []string
-	add := func(protocol string) {
-		if !slices.Contains(out, protocol) {
-			out = append(out, protocol)
-		}
-	}
-	own := accessPointServedWires(s, native)
-	for _, wire := range reach {
-		if slices.Contains(own, wire) {
-			if s.Protocol != clientplex.GenAI || wire == WireGenAI || wire == WireGeminiLive {
-				add(s.Protocol)
-			}
-			if wire == WireGenAI && s.IsBusinessAICode() {
-				add(clientplex.GenAI)
-			}
-			continue
-		}
+	for _, wire := range wires {
+		protocol := wire
 		switch wire {
 		case WireOpenAIChat:
-			add(clientplex.OpenAIChat)
-		case WireAnthropic:
-			add(clientplex.Messages)
+			protocol = clientplex.OpenAIChat
+		case WireGeminiLive:
+			protocol = clientplex.GenAI
 		case WireGenAI:
-			add(clientplex.GenAI)
+			if slices.Contains(wires, WireCloudCodePA) {
+				continue // its clients speak Cloud Code
+			}
+		}
+		if !slices.Contains(out, protocol) {
+			out = append(out, protocol)
 		}
 	}
 	return out
