@@ -26,9 +26,9 @@ import (
 
 // joinClients are the clients that `aiplex join` can set up completely: each
 // gets its tokens, for models and for tools, by running aiplex itself.
-var joinClients = []struct{ id, name, command string }{
-	{"claude-code", "Claude Code", "claude"},
-	{"codex", "Codex", "codex"},
+var joinClients = []struct{ id, name, command, protocol string }{
+	{"claude-code", "Claude Code", "claude", "anthropic-messages"},
+	{"codex", "Codex", "codex", "openai-responses"},
 }
 
 // overridingEnv are the variables that a client, or the aiplex it runs, would
@@ -102,22 +102,37 @@ func runJoin(cmd *cobra.Command, raw string, f joinFlags) error {
 	}
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "AIPlex at %s\n", link.base)
-	api, who, err := joinSession(cmd, name, link, f.device)
-	if err != nil {
-		return err
+	prepare := func(renew bool) (ap string, plans []clientPlan, stored bool, err error) {
+		api, who, stored, err := joinSession(cmd, name, link, f.device, renew)
+		if err != nil {
+			return "", nil, stored, err
+		}
+		fmt.Fprintf(out, "Signed in as %s\n", who)
+		if ap = link.accessPoint; ap == "" {
+			if ap, err = onlyAccessPoint(cmd.Context(), api, link.base); err != nil {
+				return "", nil, stored, err
+			}
+		}
+		plans, err = planJoin(cmd, api, ap, who, ids, harness.Options{
+			Home: home, Scope: "user", TokenHelper: true, HelperContext: name, HelperCommand: helperProgram()})
+		return ap, plans, stored, err
 	}
-	fmt.Fprintf(out, "Signed in as %s\n", who)
-	if link.accessPoint == "" {
-		if link.accessPoint, err = onlyAccessPoint(cmd.Context(), api, link.base); err != nil {
-			return err
+	ap, plans, stored, err := prepare(false)
+	if stored && errors.Is(err, errNoAccess) {
+		// A token says which groups the person was in when it was issued, and
+		// the stored one may be of another account.
+		fmt.Fprint(out, "This sign-in has no access. Signing in again, in case that has changed.\n\n")
+		refusal := err
+		ap, plans, _, err = prepare(true)
+		if err != nil && !errors.Is(err, errNoAccess) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Signing in again did not work: %v\n", err)
+			err = refusal
 		}
 	}
-	plans, err := planJoin(cmd, api, link.accessPoint, who, ids, harness.Options{
-		Home: home, Scope: "user", TokenHelper: true, HelperContext: name, HelperCommand: helperProgram()})
 	if err != nil {
 		return err
 	}
-	return applyJoin(cmd, link.accessPoint, root, plans, f.yes)
+	return applyJoin(cmd, ap, root, plans, f.yes)
 }
 
 // joinLink is what a join link says: the deployment, and optionally the access
@@ -244,8 +259,9 @@ func joinContext(base string) (string, error) {
 }
 
 // joinSession returns a client that is signed in, and who it is signed in as.
-// It uses the stored session if the deployment still accepts it.
-func joinSession(cmd *cobra.Command, name string, link joinLink, device bool) (*aiplex.Client, string, error) {
+// It uses the stored session, and says so, if the deployment still accepts it;
+// renew asks for a new one in any case.
+func joinSession(cmd *cobra.Command, name string, link joinLink, device, renew bool) (api *aiplex.Client, who string, stored bool, err error) {
 	ctx := cmd.Context()
 	signedIn := func() (*aiplex.Client, string, error) {
 		renewCtx, cancel := context.WithTimeout(ctx, renewalTimeout)
@@ -261,10 +277,12 @@ func joinSession(cmd *cobra.Command, name string, link joinLink, device bool) (*
 		}
 		return api, firstNonEmpty(who.Identity.Email, who.Identity.Subject), nil
 	}
-	api, who, err := signedIn()
 	var refused *aiplex.Error
-	if err == nil || errors.As(err, &refused) && refused.StatusCode != http.StatusUnauthorized {
-		return api, who, err
+	if !renew && lastingSession(name, link.provider) {
+		api, who, err = signedIn()
+		if err == nil || errors.As(err, &refused) && refused.StatusCode != http.StatusUnauthorized {
+			return api, who, true, err
+		}
 	}
 	// Not signed in, ended, or refused: a new sign-in settles each of these,
 	// and reports a deployment that cannot be reached.
@@ -272,14 +290,22 @@ func joinSession(cmd *cobra.Command, name string, link joinLink, device bool) (*
 		return chooseJoinProvider(cmd, disc, link)
 	}
 	if err := signIn(cmd, name, link.base, signInOptions{device: device, provider: link.provider, choose: choose}); err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	api, who, err = signedIn()
 	if errors.As(err, &refused) && refused.StatusCode == http.StatusUnauthorized {
-		return nil, "", newCLIError(exitAuth, "you signed in, but the deployment does not accept that account",
+		err = newCLIError(exitAuth, "you signed in, but the deployment does not accept that account",
 			"Sign in with your company account. If you did, send this message to whoever sent you the link.")
 	}
-	return api, who, err
+	return api, who, false, err
+}
+
+// lastingSession says whether the stored session can be renewed, and was
+// signed in at the provider, if one is named.
+func lastingSession(name, provider string) bool {
+	entry, err := storedSession(name)
+	return err == nil && entry.RefreshToken != "" &&
+		(provider == "" || entry.Renewal != nil && entry.Renewal.ProviderID == provider)
 }
 
 // chooseJoinProvider never picks a provider on its own when there are several:
@@ -338,9 +364,12 @@ func onlyAccessPoint(ctx context.Context, api *aiplex.Client, base string) (stri
 	return "", usageError("you have access to more than one access point; choose one", hints...)
 }
 
+var errNoAccess = errors.New("no access")
+
 func noAccessError(what string) error {
-	return newCLIError(exitAuth, "you have no access to "+what+" yet; your clients were not changed",
-		"Ask whoever sent you the link to add you, then run the same command again.")
+	return &cliError{code: exitAuth, err: errNoAccess, msg: "you have no access to " + what + " yet; your clients were not changed", hints: []string{
+		"Ask whoever sent you the link to add you, then run the same command again.",
+		"Not your work account? Sign out of it in your browser first."}}
 }
 
 // planJoin checks that the access point serves this person, and plans the
@@ -349,6 +378,8 @@ func planJoin(cmd *cobra.Command, api *aiplex.Client, ap, who string, ids []stri
 	out := cmd.OutOrStdout()
 	var plans []clientPlan
 	var skipped []string
+	var offered []aiplex.OfferedModel
+	denied := false
 	for _, id := range ids {
 		target, _ := harness.FindTarget(id)
 		c, err := api.ConnectAccessPoint(cmd.Context(), ap, target.ConnectClient)
@@ -363,10 +394,14 @@ func planJoin(cmd *cobra.Command, api *aiplex.Client, ap, who string, ids []stri
 			return nil, newCLIError(exitError, "the deployment answered for another access point")
 		}
 		if len(plans)+len(skipped) == 0 {
-			if err := checkAccessPointServes(cmd.Context(), api, c); err != nil {
+			if offered, err = offeredModels(cmd.Context(), api, c); err != nil {
 				return nil, err
 			}
-			fmt.Fprintf(out, "Access point %s\n", ap)
+		}
+		if !keepCallable(c, offered, joinClientProtocol(id)) {
+			denied = true
+			skipped = append(skipped, fmt.Sprintf("%s was left alone: you have no access yet to a model that it can use", joinClientName(id)))
+			continue
 		}
 		plan, err := target.Plan(c, o)
 		if err != nil {
@@ -375,29 +410,55 @@ func planJoin(cmd *cobra.Command, api *aiplex.Client, ap, who string, ids []stri
 		}
 		plans = append(plans, clientPlan{ID: id, Plan: plan})
 	}
+	if len(plans) == 0 && denied {
+		return nil, noAccessError("a model of access point " + ap + " that your clients can use")
+	}
 	if len(plans) == 0 {
 		return nil, newCLIError(exitError, "nothing could be set up", skipped...)
 	}
+	fmt.Fprintf(out, "Access point %s\n", ap)
 	for _, s := range skipped {
 		fmt.Fprintf(out, "%s\n", s)
 	}
 	return plans, nil
 }
 
-// checkAccessPointServes asks the access point itself, on the path and with
-// the token that the clients will use.
-func checkAccessPointServes(ctx context.Context, api *aiplex.Client, c *aiplex.AccessPointConnect) error {
+// offeredModels asks the access point itself, on the path and with the token
+// that the clients will use.
+func offeredModels(ctx context.Context, api *aiplex.Client, c *aiplex.AccessPointConnect) ([]aiplex.OfferedModel, error) {
 	models, err := api.ListAccessPointModels(ctx, c.AccessPointID)
 	var refused *aiplex.Error
 	switch {
 	case errors.As(err, &refused) && (refused.StatusCode == http.StatusForbidden || refused.StatusCode == http.StatusNotFound):
-		return noAccessError("access point " + c.AccessPointID)
+		return nil, noAccessError("access point " + c.AccessPointID)
 	case err != nil:
-		return fmt.Errorf("access point %s does not answer: %w", c.AccessPointID, err)
+		return nil, fmt.Errorf("access point %s does not answer: %w", c.AccessPointID, err)
 	case len(models) == 0 && len(c.BaseURLs) > 0:
-		return noAccessError("any model of access point " + c.AccessPointID)
+		return nil, noAccessError("any model of access point " + c.AccessPointID)
 	}
-	return nil
+	return models, nil
+}
+
+// keepCallable takes out of c the models that this person may not call on the
+// protocol. It returns false if that leaves none of them.
+func keepCallable(c *aiplex.AccessPointConnect, offered []aiplex.OfferedModel, protocol string) bool {
+	speaks := func(m aiplex.ConnectModel) bool { return slices.Contains(m.Protocols, protocol) }
+	before := slices.ContainsFunc(c.Models, speaks)
+	c.Models = slices.DeleteFunc(c.Models, func(m aiplex.ConnectModel) bool {
+		return speaks(m) && !slices.ContainsFunc(offered, func(o aiplex.OfferedModel) bool {
+			return o.Name == m.Name && (o.Granted == nil || slices.Contains(o.Granted, protocol))
+		})
+	})
+	return !before || slices.ContainsFunc(c.Models, speaks)
+}
+
+func joinClientProtocol(id string) string {
+	for _, c := range joinClients {
+		if c.id == id {
+			return c.protocol
+		}
+	}
+	return ""
 }
 
 func joinClientName(id string) string {

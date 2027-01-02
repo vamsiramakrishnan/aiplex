@@ -53,9 +53,11 @@ func joinServer(t *testing.T, aps string, models string) *httptest.Server {
 		case "/api/v1/access-points/":
 			fmt.Fprint(w, aps)
 		case "/api/v1/overview/access-points/ide/connect":
-			fmt.Fprint(w, spConnectJSON)
+			fmt.Fprint(w, strings.Replace(spConnectJSON, `"models":[]`, `"models":[{"name":"m","protocols":["anthropic-messages"]}]`, 1))
 		case "/ap/ide/v1/models":
 			fmt.Fprint(w, models)
+		case "/.well-known/aiplex-auth":
+			w.WriteHeader(http.StatusInternalServerError) // nobody can sign in again
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -76,7 +78,7 @@ func signedInTo(t *testing.T, name, url string) {
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if err := storeToken(name, makeTestUnsignedJWT(farFuture, "s-1"), "", 0, nil); err != nil {
+	if err := storeToken(name, makeTestUnsignedJWT(farFuture, "s-1"), "rt", 0, gatewayRenewal(url)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -114,18 +116,60 @@ func TestJoinUsesAnExistingSignIn(t *testing.T) {
 	}
 }
 
-// Nothing is written for a person whose calls would be refused.
+// Nothing is written for a person whose calls would be refused. That holds for
+// each client: it speaks one protocol, and a grant can be for another one.
 func TestJoinRefusesWithoutAModel(t *testing.T) {
-	home := discoveryEnv(t)
-	t.Setenv("AIPLEX_TOKEN", "")
-	s := joinServer(t, oneVisibleAP, `{"data":[]}`)
-	signedInTo(t, "mine", s.URL)
-	_, _, err := runCLI(t, "join", s.URL+"/join/ide", "--yes", "--client", "claude-code")
-	if exitCodeOf(err) != exitAuth || !strings.Contains(err.Error(), "no access") {
-		t.Errorf("error %v", err)
+	for name, models := range map[string]string{
+		"no model":         `{"data":[]}`,
+		"no surface":       `{"data":[{"id":"m","granted_protocols":[]}]}`,
+		"another protocol": `{"data":[{"id":"m","granted_protocols":["openai-responses"]}]}`,
+		"another model":    `{"data":[{"id":"other","granted_protocols":["anthropic-messages"]}]}`,
+		"an older AIPlex":  `{"data":[{"id":"other"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := discoveryEnv(t)
+			t.Setenv("AIPLEX_TOKEN", "")
+			s := joinServer(t, oneVisibleAP, models)
+			signedInTo(t, "mine", s.URL)
+			out, errs, err := runCLI(t, "join", s.URL+"/join/ide", "--yes", "--client", "claude-code")
+			if exitCodeOf(err) != exitAuth || !strings.Contains(err.Error(), "no access") {
+				t.Errorf("error %v", err)
+			}
+			// The stored sign-in may be older than the access.
+			if !strings.Contains(out, "Signing in again") || !strings.Contains(errs, "HTTP 500") {
+				t.Errorf("no new sign-in was tried:\n%s\n%s", out, errs)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
+				t.Error("the client was changed")
+			}
+		})
 	}
-	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
-		t.Error("the client was changed")
+}
+
+// A stored session is used only if it lasts and is the one the link asks for.
+func TestJoinSignsInAgain(t *testing.T) {
+	for _, test := range []struct {
+		name, refresh, provider, query string
+		again                          bool
+	}{
+		{"usable", "rt", "okta", "", false},
+		{"from the provider in the link", "rt", "okta", "?provider=okta", false},
+		{"from another provider", "rt", "okta", "?provider=contractors", true},
+		{"cannot be renewed", "", "okta", "", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			discoveryEnv(t)
+			t.Setenv("AIPLEX_TOKEN", "")
+			s := joinServer(t, oneVisibleAP, `{"data":[{"id":"m","granted_protocols":["anthropic-messages"]}]}`)
+			signedInTo(t, "mine", s.URL)
+			if err := storeToken("mine", makeTestUnsignedJWT(farFuture, "s-1"), test.refresh, 0, &cliconfig.Renewal{ProviderID: test.provider}); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := runCLI(t, "join", s.URL+"/join/ide"+test.query, "--yes", "--client", "claude-code")
+			if again := err != nil && strings.Contains(err.Error(), "HTTP 500"); again != test.again || !again && err != nil {
+				t.Errorf("signed in again: %v, want %v (%v)", again, test.again, err)
+			}
+		})
 	}
 }
 
@@ -169,24 +213,43 @@ func TestJoinNeverGuessesTheProvider(t *testing.T) {
 	}
 }
 
-// When a whole office signs in at once, the deployment tells some to wait.
+// When a whole office signs in at once, the deployment tells some to wait: by
+// its limit (429), or because it is overloaded (503).
 func TestSignInWaitsForItsTurn(t *testing.T) {
-	var asked atomic.Int64
-	var open atomic.Bool
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if asked.Add(1) == 1 {
-			time.AfterFunc(900*time.Millisecond, func() { open.Store(true) })
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		var asked atomic.Int64
+		var open atomic.Bool
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if asked.Add(1) == 1 {
+				time.AfterFunc(900*time.Millisecond, func() { open.Store(true) })
+			}
+			if !open.Load() {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(status)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(identityplex.LoginDiscovery{Providers: []identityplex.LoginProviderMethod{{ProviderID: "okta"}}})
+		}))
+		defer s.Close()
+		disc, err := discoverLoginMethods(t.Context(), authHTTPClient(time.Second), s.URL)
+		if err != nil || len(disc.Providers) != 1 || asked.Load() != 2 {
+			t.Fatalf("%d: %+v, %v, asked %d times", status, disc, err, asked.Load())
 		}
-		if !open.Load() {
-			w.Header().Set("Retry-After", "1")
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(identityplex.LoginDiscovery{Providers: []identityplex.LoginProviderMethod{{ProviderID: "okta"}}})
-	}))
-	defer s.Close()
-	disc, err := discoverLoginMethods(t.Context(), authHTTPClient(time.Second), s.URL)
-	if err != nil || len(disc.Providers) != 1 || asked.Load() != 2 {
-		t.Fatalf("%+v, %v, asked %d times", disc, err, asked.Load())
+	}
+}
+
+// A deployment that fails is not one without a company sign-in.
+func TestJoinSaysWhenTheDeploymentFails(t *testing.T) {
+	discoveryEnv(t)
+	t.Setenv("AIPLEX_TOKEN", "")
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
+	out, _, err := runCLI(t, "join", s.URL+"/join/ide", "--yes", "--client", "codex")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 500") || strings.Contains(out+err.Error(), "evice") {
+		t.Errorf("failing: %v\n%s", err, out)
+	}
+	s.Close()
+	out, _, err = runCLI(t, "join", s.URL+"/join/ide", "--yes", "--client", "codex")
+	if exitCodeOf(err) != exitUnreachable || strings.Contains(out+err.Error(), "evice") {
+		t.Errorf("unreachable: %v\n%s", err, out)
 	}
 }

@@ -22,8 +22,10 @@ func TestJoinPage(t *testing.T) {
 	const base = "https://gw.example.com"
 	for target, command := range map[string]string{
 		"/join":                   "aiplex join https://gw.example.com/join<",
+		"/join/":                  "aiplex join https://gw.example.com/join<",
+		"/join/ide/":              "aiplex join https://gw.example.com/join/ide<",
 		"/join/ide":               "aiplex join https://gw.example.com/join/ide<",
-		"/join/ide?provider=okta": "aiplex join &#39;https://gw.example.com/join/ide?provider=okta&#39;<",
+		"/join/ide?provider=okta": "aiplex join &#34;https://gw.example.com/join/ide?provider=okta&#34;<",
 	} {
 		w := get(base, target)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), command) || strings.Contains(w.Body.String(), "evil.example") {
@@ -34,7 +36,7 @@ func TestJoinPage(t *testing.T) {
 		}
 	}
 	// Whatever a shell could run must not get into the command.
-	for _, target := range []string{"/join/$(id)", "/join/a;b", "/join/a%20b", "/join/ide?provider=%27;id", "/join/a%2Fb"} {
+	for _, target := range []string{"/join/$(id)", "/join/a;b", "/join/a/b", "/join/a%20b", "/join/ide?provider=%27;id", "/join/a%2Fb"} {
 		if w := get(base, target); w.Code != http.StatusNotFound {
 			t.Errorf("%s: %d\n%s", target, w.Code, w.Body)
 		}

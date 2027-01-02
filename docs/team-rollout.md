@@ -102,7 +102,7 @@ The command:
 
 Then they start `claude` or `codex` as usual. There is no variable to export and no token to copy: both clients run `aiplex` when they need a token, for models and for tools. No token is written to their files. [Harness onboarding](harness-onboarding.md#aiplex-join) has the details.
 
-Running it again is safe. Do so after installing the other client, or on a machine that was set up by hand with `aiplex connect`.
+Running it again is safe. Do so after being added to a group, after installing the other client, or on a machine that was set up by hand with `aiplex connect`.
 
 ## Managed laptops
 
@@ -112,7 +112,7 @@ To enforce settings that people cannot change, use the [managed profiles](integr
 
 ## When everybody joins on one morning
 
-AIPlex counts people who have not signed in by their network address, which an office or a load balancer shares. Each replica, or all of them together with a [shared limit](high-availability.md#per-caller-rate-limits), answers 600 sign-in lookups a minute for one address. Beyond that `aiplex join` tells the person that many are signing in, waits as long as the server asks, and tries again, up to ten times. The join page itself is not limited and does not use the database. To shorten the wait, raise `AIPLEX_ADMIN_RATE_LIMIT_RPM`, and set [`TRUSTED_PROXY_HOPS`](authorization.md#rate-limits) so that people behind a load balancer are told apart.
+AIPlex counts people who have not signed in by their network address, which an office or a load balancer shares. Each replica answers 600 sign-in lookups a minute for one address. Beyond that `aiplex join` tells the person that the deployment is busy, waits as long as the server asks, and tries again, up to ten times. The join page itself is not limited and does not use the database. To shorten the wait, raise `AIPLEX_ADMIN_RATE_LIMIT_RPM`, and set [`TRUSTED_PROXY_HOPS`](authorization.md#rate-limits) so that people behind a load balancer are told apart.
 
 Once signed in, each person has limits of their own.
 
@@ -131,4 +131,4 @@ A change of group takes effect in the same way, with the next token, or within t
 - An access point that offers only tools is not set up by `aiplex join`.
 - On Windows the clients find `aiplex` through `PATH`. That was not tested on a Windows machine.
 
-What was tested: the whole flow runs in `tests/e2e/join_test.go` against the real binaries, with a stand-in for the company's provider, including 24 people at once on one machine, a person without access and one who leaves. Claude Code 2.1.358 and Codex 0.180.0 answered through the configuration it writes, with mock models. It has not been tested with a live company provider, or at the size of thousands of people.
+What was tested: the whole flow runs in `tests/e2e/join_test.go` against the real binaries, with a stand-in for the company's provider, including 24 people at once on one machine, people without access or with access for one of the two clients, and one who leaves. Claude Code 2.1.358 and Codex 0.180.0 answered through the configuration it writes, with mock models. It has not been tested with a live company provider, or at the size of thousands of people.

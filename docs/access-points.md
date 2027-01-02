@@ -298,7 +298,7 @@ missing grants gets `403` in the wire's own error shape (`permission_error` on O
 wires), and the message names every missing grant and the command above with the caller's
 principal ID. A caller that is not admitted does not get that message: it gets the same answer
 as before, which does not say whether the access point exists. `GET /v1/models` lists only models
-the caller holds `llm:model:{model}` for and that are not unconditionally denied by [access policies](access-policies.md); it does not check the surface grant.
+the caller holds `llm:model:{model}` for and that are not unconditionally denied by [access policies](access-policies.md); it does not check the surface grant. The field `granted_protocols` of each model does: it names the protocols on which the caller also holds the grant of the surface operation that a call becomes, the streamed one if there is one. It is a statement about grants, not about budgets or the provider.
 
 Access points also enforce the tenant, access-point, and surface [access-policy](access-policies.md) stack fail closed before quota or dispatch (`403 ACCESS_POLICY_DENIED`, or `503 ACCESS_POLICY_UNAVAILABLE` when policy state or required group membership cannot be verified). ClientPlex registrations can also reference an access point directly as `destination_ref` (`/ap/{id}`).
 

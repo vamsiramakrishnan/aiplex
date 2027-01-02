@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog/log"
@@ -34,14 +35,14 @@ var (
 // Mount registers GET /join and GET /join/{id}.
 func (p JoinPage) Mount(r chi.Router) {
 	r.Get("/join", p.serve)
-	r.Get("/join/{id}", p.serve)
+	r.Get("/join/*", p.serve)
 }
 
 // JoinURL is the link for the access point id.
 func JoinURL(publicURL, id string) string { return publicURL + "/join/" + id }
 
 func (p JoinPage) serve(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := strings.TrimSuffix(chi.URLParam(r, "*"), "/")
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	provider := query.Get("provider")
 	if err != nil || id != "" && !accessPointIDPattern.MatchString(id) || provider != "" && !joinProviderPattern.MatchString(provider) {
@@ -57,7 +58,7 @@ func (p JoinPage) serve(w http.ResponseWriter, r *http.Request) {
 		link = JoinURL(p.PublicURL, id)
 	}
 	if provider != "" {
-		link = "'" + link + "?provider=" + provider + "'" // a shell would expand the question mark
+		link = `"` + link + "?provider=" + provider + `"` // a shell would expand the question mark
 	}
 	var page bytes.Buffer
 	if err := joinPageTemplate.Execute(&page, map[string]string{"Command": "aiplex join " + link}); err != nil {

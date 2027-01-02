@@ -32,13 +32,14 @@ type joinIDP struct {
 	renewals int
 	sessions map[string]string // refresh token to person; each is good for one use
 	left     map[string]bool   // who has left the company
+	moved    map[string]string // the new group of a person who changed teams
 	lifetime time.Duration     // of a token
 	refused  int               // renewals with a refresh token that was used or ended
 	asking   chan struct{}     // if set, a renewal waits here for another one
 }
 
 func newJoinIDP(t *testing.T, e *env) *joinIDP {
-	p := &joinIDP{sessions: map[string]string{}, left: map[string]bool{}, lifetime: time.Hour}
+	p := &joinIDP{sessions: map[string]string{}, left: map[string]bool{}, moved: map[string]string{}, lifetime: time.Hour}
 	p.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/authorize":
@@ -90,6 +91,9 @@ func (p *joinIDP) token(w http.ResponseWriter, r *http.Request, e *env) {
 		p.signIns++
 	}
 	name, group, _ := strings.Cut(person, ":")
+	if to := p.moved[name]; to != "" {
+		group = to
+	}
 	token, err := e.stack.Federation.IDP.Issuer.Mint(map[string]any{"sub": name, "email": name + "@idp.localhost", "groups": []string{group}}, p.lifetime)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -101,7 +105,8 @@ func (p *joinIDP) token(w http.ResponseWriter, r *http.Request, e *env) {
 }
 
 // joinSetup is a deployment with a company sign-in, an access point for the
-// groups eng and design, and a grant of its models for eng only.
+// groups eng, design, halfway and openai. Only eng has every grant that
+// both clients need.
 func joinSetup(t *testing.T) (*env, *joinIDP) {
 	e := start(t)
 	if _, err := e.stack.Seed(t.Context(), devstack.SeedOptions{}); err != nil {
@@ -115,12 +120,17 @@ func joinSetup(t *testing.T) (*env, *joinIDP) {
 		"login": map[string]any{"enabled": true, "authorization_endpoint": idp.srv.URL + "/authorize", "token_endpoint": idp.srv.URL + "/token",
 			"client_id": company.Audience, "scopes": []string{"openid", "offline_access"}, "token_use": "id_token"}}))
 	e.mustCLI("access-points", "create", "ide", "--model", "mock-claude=local-messages", "--model", "mock-responses=local-responses",
-		"--tool", "local-tools", "--allow-groups", "eng,design", "--group-provider", "company")
+		"--tool", "local-tools", "--allow-groups", "eng,design,halfway,openai", "--group-provider", "company")
 	// One grant for the whole group. Nobody is named, so a person who joins
 	// the group at the company needs nothing from an administrator here.
-	e.mustCLI("iam", "role-bindings", "apply", "-f", writeFile(t, "eng.json", map[string]any{
-		"id": "eng-models", "group": "eng", "provider": company.IssuerURL(), "pool_id": "user-federation/development", "role": "agent",
-		"scopes": []string{"llm:model:*", "llm:surface:local-messages:*", "llm:surface:local-responses:*"}}))
+	for group, scopes := range map[string][]string{
+		"eng":     {"llm:model:*", "llm:surface:local-messages:*", "llm:surface:local-responses:*"},
+		"halfway": {"llm:model:*"}, // without a surface no call is allowed
+		"openai":  {"llm:model:*", "llm:surface:local-responses:*"},
+	} {
+		e.mustCLI("iam", "role-bindings", "apply", "-f", writeFile(t, group+".json", map[string]any{
+			"id": group + "-models", "group": group, "provider": company.IssuerURL(), "pool_id": "user-federation/development", "role": "agent", "scopes": scopes}))
+	}
 
 	return e, idp
 }
@@ -259,7 +269,7 @@ func TestJoinConnectsClaudeCodeAndCodex(t *testing.T) {
 // so, and their clients are left as they were.
 func TestJoinLeavesTheClientsAloneWithoutAccess(t *testing.T) {
 	e, idp := joinSetup(t)
-	for _, person := range []string{"mallory:sales", "dana:design"} {
+	for _, person := range []string{"mallory:sales", "dana:design", "hugo:halfway"} {
 		l := laptopOf(t, e, idp, person)
 		r := l.run("join", e.stack.APIURL+"/join/ide", "--yes")
 		if r.Code != 3 {
@@ -271,6 +281,35 @@ func TestJoinLeavesTheClientsAloneWithoutAccess(t *testing.T) {
 				t.Errorf("%s: %s was written", person, f)
 			}
 		}
+	}
+}
+
+// A client whose calls would be refused is left alone, and the other one works.
+func TestJoinSetsUpOnlyTheClientThatMayCall(t *testing.T) {
+	e, idp := joinSetup(t)
+	l := laptopOf(t, e, idp, "olga:openai")
+	r := l.run("join", e.stack.APIURL+"/join/ide", "--yes")
+	if r.Code != 0 {
+		t.Fatalf("join: %s", r)
+	}
+	contains(t, r.Out, "Claude Code was left alone", "the reason")
+	contains(t, r.Out, "Codex is connected", "the other client")
+	if _, err := os.Stat(filepath.Join(l.home, ".claude", "settings.json")); err == nil {
+		t.Error("Claude Code was set up, and its calls would be refused")
+	}
+}
+
+// A person who was refused is added to the group, and runs the command again
+// as the refusal said. The groups are in the token, so that takes a new one.
+func TestJoinAgainAfterAccessWasGiven(t *testing.T) {
+	e, idp := joinSetup(t)
+	l := laptopOf(t, e, idp, "dana:design")
+	if r := l.run("join", e.stack.APIURL+"/join/ide", "--yes"); r.Code != 3 {
+		t.Fatalf("before: %s", r)
+	}
+	idp.with(func() { idp.moved["dana"] = "eng" })
+	if r := l.run("join", e.stack.APIURL+"/join/ide", "--yes"); r.Code != 0 {
+		t.Fatalf("after: %s", r)
 	}
 }
 

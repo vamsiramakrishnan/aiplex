@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -33,6 +34,8 @@ type companyIDP struct {
 
 var longPast, farFuture = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 
+const companyIssuer = "https://company.example.com"
+
 func startCompanyIDP(t *testing.T) *companyIDP {
 	t.Helper()
 	p := &companyIDP{}
@@ -46,8 +49,8 @@ func (p *companyIDP) serve(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/.well-known/aiplex-auth":
 		_ = json.NewEncoder(w).Encode(identityplex.LoginDiscovery{Tenant: "acme", Providers: []identityplex.LoginProviderMethod{
-			{ProviderID: "contractors", AuthorizationEndpoint: p.URL + "/other/authorize", TokenEndpoint: p.URL + "/other/token", ClientID: "other-cid", TokenUse: "id_token"},
-			{ProviderID: "okta", AuthorizationEndpoint: p.URL + "/idp/authorize", TokenEndpoint: p.URL + "/idp/token", ClientID: "okta-cid", TokenUse: "id_token"},
+			{ProviderID: "contractors", Issuer: "https://contractors.example.com", AuthorizationEndpoint: p.URL + "/other/authorize", TokenEndpoint: p.URL + "/other/token", ClientID: "other-cid", TokenUse: "id_token"},
+			{ProviderID: "okta", Issuer: companyIssuer, AuthorizationEndpoint: p.URL + "/idp/authorize", TokenEndpoint: p.URL + "/idp/token", ClientID: "okta-cid", TokenUse: "id_token"},
 		}})
 	case "/idp/token":
 		_ = r.ParseForm()
@@ -181,5 +184,75 @@ func TestLoginSaysWhenItCannotBeRenewed(t *testing.T) {
 	out := idp.signIn(t, "--provider", "okta")
 	if !strings.Contains(out, "offline_access") || !strings.Contains(out, "okta") {
 		t.Fatalf("login did not say that the session ends with the token:\n%s", out)
+	}
+}
+
+// Releases up to 2.5.3 did not record where a session was signed in. One from
+// the company's provider is renewed there. One from the device flow is renewed
+// at AIPlex, and its refresh token is shown to nobody else, also when there is
+// only one other place it could be from.
+func TestPrintTokenRenewsASessionOfAnOlderRelease(t *testing.T) {
+	for _, test := range []struct{ name, issuer, want string }{
+		{"company", companyIssuer, "/idp/token"},
+		{"device flow", "https://aiplex.example.com/", "/oauth2/token"},
+		{"device flow with an opaque token", "", "/oauth2/token"},
+	} {
+		for _, providers := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s, %d providers", test.name, providers), func(t *testing.T) {
+				var asked []string
+				var mu sync.Mutex
+				var s *httptest.Server
+				s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					if r.URL.Path == "/.well-known/aiplex-auth" {
+						all := []identityplex.LoginProviderMethod{
+							{ProviderID: "okta", Issuer: companyIssuer, AuthorizationEndpoint: s.URL + "/idp/authorize", TokenEndpoint: s.URL + "/idp/token", ClientID: "c", TokenUse: "id_token"},
+							{ProviderID: "other", Issuer: "https://other.example.com", AuthorizationEndpoint: s.URL + "/other/authorize", TokenEndpoint: s.URL + "/other/token", ClientID: "c", TokenUse: "id_token"},
+						}
+						_ = json.NewEncoder(w).Encode(identityplex.LoginDiscovery{Providers: all[:providers]})
+						return
+					}
+					mu.Lock()
+					asked = append(asked, r.URL.Path)
+					mu.Unlock()
+					renewed := makeTestUnsignedJWT(farFuture, "dev")
+					_ = json.NewEncoder(w).Encode(map[string]any{"access_token": renewed, "id_token": renewed, "token_type": "Bearer", "refresh_token": "next"})
+				}))
+				defer s.Close()
+				setupLoginTestContext(t, s.URL)
+				old := "opaque"
+				if test.issuer != "" {
+					old = tokenIssuedBy(test.issuer)
+				}
+				creds, err := cliconfig.LoadCredentials()
+				if err != nil {
+					t.Fatal(err)
+				}
+				creds.SetToken("testctx", &cliconfig.TokenEntry{AccessToken: old, RefreshToken: "rt", TokenType: "bearer", ExpiresAt: longPast.Format(time.RFC3339)})
+				if err := creds.Save(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := printToken(); err != nil || len(asked) != 1 || asked[0] != test.want {
+					t.Fatalf("the refresh token went to %v, want %s (%v)", asked, test.want, err)
+				}
+			})
+		}
+	}
+}
+
+func tokenIssuedBy(issuer string) string {
+	claims, _ := json.Marshal(map[string]any{"iss": issuer, "sub": "dev", "exp": longPast.Unix()})
+	return "e30." + base64.RawURLEncoding.EncodeToString(claims) + ".sig"
+}
+
+// Nothing renews a session without a refresh token, so waiting does not help.
+func TestPrintTokenWithoutARefreshTokenAsksForASignIn(t *testing.T) {
+	idp := startCompanyIDP(t)
+	idp.noRenew = true
+	setupLoginTestContext(t, idp.URL)
+	idp.signIn(t, "--provider", "okta")
+	expireStoredToken(t, "testctx")
+	if _, err := printToken(); err == nil || !strings.Contains(err.Error(), "ended") {
+		t.Fatalf("error %v", err)
 	}
 }

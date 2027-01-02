@@ -152,6 +152,9 @@ func TestLoginPKCEDiscoveryFlowAndCSRFRejection(t *testing.T) {
 		if q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" || q.Get("hd") != "acme.example.com" || q.Get("client_id") != "web-cid" {
 			t.Errorf("unexpected auth query: %v", q)
 		}
+		if q.Get("access_type") != "offline" || q.Get("prompt") != "consent" {
+			t.Errorf("Google is not asked for a refresh token: %v", q)
+		}
 		mu.Lock()
 		expectedChallenge = q.Get("code_challenge")
 		mu.Unlock()

@@ -39,6 +39,16 @@ func TestConsoleProxyForwardsAPIButNotAccessPoints(t *testing.T) {
 	if string(body) != "api" || auth.Load() != "Bearer dev-token" {
 		t.Fatalf("API path not proxied with the token: %q %v", body, auth.Load())
 	}
+	for _, path := range []string{"/join", "/join/ide"} { // the links that the Console shows
+		if resp, err = http.Get(console.URL + path); err != nil {
+			t.Fatal(err)
+		}
+		body, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(body) != "api" {
+			t.Errorf("%s is not forwarded: %q", path, body)
+		}
+	}
 	before := hits.Load()
 	resp, err = http.Get(console.URL + "/ap/local/v1/models")
 	if err != nil {

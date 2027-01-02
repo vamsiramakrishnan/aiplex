@@ -131,6 +131,9 @@ func signIn(cmd *cobra.Command, ctxName, baseURL string, o signInOptions) error 
 			}
 		} else if o.provider != "" {
 			return fmt.Errorf("cannot discover login provider %q at %s: %w", o.provider, baseURL, discErr)
+		} else if !errors.Is(discErr, errNoLoginDiscovery) {
+			return newCLIError(exitUnreachable, fmt.Sprintf("cannot find out how to sign in at %s: %v", baseURL, discErr),
+				"Check the address and your network, then try again. If it goes on, tell whoever runs the deployment.")
 		}
 	}
 
@@ -198,10 +201,16 @@ func loginFromPipe(in io.Reader, ctxName string) error {
 	return storeToken(ctxName, raw, "", 0, nil)
 }
 
-// errDiscoveryBusy is an answer of 429, with the wait the deployment asks for.
-type errDiscoveryBusy struct{ wait time.Duration }
+// errDiscoveryBusy is an answer of 429 or 503 with the wait that the deployment
+// asks for.
+type errDiscoveryBusy struct {
+	status int
+	wait   time.Duration
+}
 
-func (e errDiscoveryBusy) Error() string { return "the deployment is busy (HTTP 429)" }
+func (e errDiscoveryBusy) Error() string {
+	return fmt.Sprintf("the deployment is busy (HTTP %d)", e.status)
+}
 
 // discoverLoginMethods reads how to sign in. A deployment counts the requests
 // of people who have not signed in by their address, which an office shares:
@@ -218,7 +227,7 @@ func discoverLoginMethods(ctx context.Context, client *http.Client, baseURL stri
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait {
 			return disc, err
 		}
-		fmt.Fprintf(os.Stderr, "Many people are signing in. Trying again in %s.\n", wait.Round(time.Second))
+		fmt.Fprintf(os.Stderr, "The deployment is busy. Trying again in %s.\n", wait.Round(time.Second))
 		select {
 		case <-ctx.Done():
 			return disc, ctx.Err()
@@ -248,12 +257,16 @@ func fetchLoginMethods(ctx context.Context, client *http.Client, baseURL string)
 	switch resp.StatusCode {
 	case http.StatusNotFound:
 		return identityplex.LoginDiscovery{}, errNoLoginDiscovery
-	case http.StatusTooManyRequests:
-		seconds, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		retryAfter := resp.Header.Get("Retry-After")
+		if resp.StatusCode == http.StatusServiceUnavailable && retryAfter == "" {
+			break // it is down, and not only busy
+		}
+		seconds, err := strconv.Atoi(retryAfter)
 		if err != nil || seconds < 1 || seconds > 60 {
 			seconds = 5
 		}
-		return identityplex.LoginDiscovery{}, errDiscoveryBusy{time.Duration(seconds) * time.Second}
+		return identityplex.LoginDiscovery{}, errDiscoveryBusy{resp.StatusCode, time.Duration(seconds) * time.Second}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return identityplex.LoginDiscovery{}, fmt.Errorf("discovery returned HTTP %d", resp.StatusCode)

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,8 +18,10 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
 )
 
@@ -747,5 +750,77 @@ func TestAccessPointCatalogIsRegistryShaped(t *testing.T) {
 	}
 	if !seen["example.gateway/ap-ide"] {
 		t.Errorf("names are not reverse-DNS of the public host: %v", seen)
+	}
+}
+
+// granted_protocols tells a client, before it is set up, whether its calls will
+// be allowed. So it must say what the gateway then does: here, for a caller
+// without one of the grants, each model on each protocol, streamed.
+func TestAccessPointModelListingSaysWhichCallsAreGranted(t *testing.T) {
+	f := newAPFixture(t)
+	// "either" has a second backend, for a caller without the grant of the
+	// first. The bridged ones are translated to another protocol.
+	connection, err := f.h.accessPointSurface(t.Context(), "tenant", "chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection.Surface.ID = "chat-2"
+	f.put("model-surface", "chat-2", connection)
+	spec := apSpec()
+	spec.Models = append(spec.Models,
+		AccessPointModel{Name: "either", Backends: []routing.Backend{{SurfaceRef: "chat", NativeModel: "chat-model"}, {SurfaceRef: "chat-2", NativeModel: "chat-model"}}},
+		AccessPointModel{Name: "chat-claude", SurfaceRef: "claude", NativeModel: "claude-sonnet-4-5", Bridge: bridge.OpenAIChatToAnthropic},
+		AccessPointModel{Name: "genai-claude", SurfaceRef: "claude", NativeModel: "claude-sonnet-4-5", Bridge: bridge.GenAIToAnthropic},
+		AccessPointModel{Name: "anthropic-chat", SurfaceRef: "chat", NativeModel: "chat-model", Bridge: bridge.AnthropicToOpenAIChat},
+		AccessPointModel{Name: "anthropic-gemini", SurfaceRef: "genai", NativeModel: "gemini-2.5-pro", Bridge: bridge.AnthropicToGenAI})
+	all := append(slices.Clone(apAllScopes), "llm:surface:chat-2:openai.chat-completions")
+	spec.ID = "grants"
+	f.put(AccessPointKind, "grants", spec)
+	calls := map[string]func(model string) (path, body string){
+		WireAnthropic: func(m string) (string, string) {
+			return "/ap/grants/v1/messages", `{"model":"` + m + `","max_tokens":1,"stream":true,"messages":[{"role":"user","content":"hi"}]}`
+		},
+		WireOpenAIChat: func(m string) (string, string) {
+			return "/ap/grants/v1/chat/completions", `{"model":"` + m + `","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+		},
+		WireGenAI: func(m string) (string, string) {
+			return "/ap/grants/v1beta/models/" + m + ":streamGenerateContent?alt=sse", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+		},
+	}
+	asked := map[string]int{}
+	for _, without := range append([]string{"none"}, all...) {
+		scopes := slices.DeleteFunc(slices.Clone(all), func(s string) bool { return s == without })
+		f.as(apUser("alice"), scopes...)
+		var listing struct {
+			Data []struct {
+				ID        string   `json:"id"`
+				Protocols []string `json:"protocols"`
+				Granted   []string `json:"granted_protocols"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(f.do("GET", "/ap/grants/v1/models", "").Body.Bytes(), &listing); err != nil {
+			t.Fatal(err)
+		}
+		if without == "none" && len(listing.Data) != 9 {
+			t.Fatalf("listing: %+v", listing)
+		}
+		for _, m := range listing.Data {
+			for _, wire := range m.Protocols {
+				call := calls[wire]
+				if call == nil {
+					continue
+				}
+				path, body := call(m.ID)
+				w := f.do("POST", path, body)
+				asked[wire]++
+				allowed := w.Code != http.StatusForbidden
+				if says := slices.Contains(m.Granted, wire); says != allowed {
+					t.Errorf("without %s: %s on %s is listed as granted=%v, and the call was answered %d %s", without, m.ID, wire, says, w.Code, w.Body.String())
+				}
+			}
+		}
+	}
+	if len(asked) != len(calls) {
+		t.Errorf("protocols asked: %v", asked)
 	}
 }

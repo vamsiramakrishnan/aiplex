@@ -416,6 +416,8 @@ func TestPublicDiscoveryExemptionsAndStreamingTimeouts(t *testing.T) {
 			return r.GetMatch().GetPrefix() == "/.well-known/oauth-protected-resource/"
 		}},
 		{"mcp-client-metadata", func(r *routev3.Route) bool { return r.GetMatch().GetPrefix() == "/mcp/client-metadata/" }},
+		{"join link", func(r *routev3.Route) bool { return r.GetMatch().GetPath() == "/join" }},
+		{"join link of an access point", func(r *routev3.Route) bool { return r.GetMatch().GetPrefix() == "/join/" }},
 	} {
 		idx, rt := findRoute(spec.match)
 		if rt == nil {
@@ -457,6 +459,8 @@ func TestPublicDiscoveryExemptionsAndStreamingTimeouts(t *testing.T) {
 		"/.well-known/aiplex-auth":               false,
 		"/.well-known/oauth-protected-resource/": false,
 		"/mcp/client-metadata/":                  false,
+		"/join":                                  false,
+		"/join/":                                 false,
 	}
 	rules := jwtCfg.GetRules()
 	if len(rules) < 6 || rules[len(rules)-1].GetMatch().GetPrefix() != "/" {
@@ -491,7 +495,7 @@ func TestPublicDiscoveryExemptionsAndStreamingTimeouts(t *testing.T) {
 	})
 	for _, r := range enforcedHCM.GetRouteConfig().GetVirtualHosts()[0].GetRoutes() {
 		p := r.GetMatch().GetPath() + r.GetMatch().GetPrefix()
-		if p == "/.well-known/aiplex-auth" || p == "/.well-known/oauth-protected-resource/" || p == "/mcp/client-metadata/" || p == "/skills/" {
+		if p == "/.well-known/aiplex-auth" || p == "/.well-known/oauth-protected-resource/" || p == "/mcp/client-metadata/" || p == "/skills/" || strings.HasPrefix(p, "/join") {
 			t.Fatalf("RequireAccessPoint=true leaked route %q", p)
 		}
 	}

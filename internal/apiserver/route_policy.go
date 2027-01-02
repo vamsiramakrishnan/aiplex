@@ -103,7 +103,7 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(post, "/api/v1/access-points/{id}/cache/purge", api.RouteAdmin),
 		// The page behind a join link: static text, the same for everybody.
 		tenantRule(get, "/join", api.RoutePublic),
-		tenantRule(get, "/join/{id}", api.RoutePublic),
+		tenantRule(get, "/join/*", api.RoutePublic),
 		// Public IdentityPlex login discovery metadata.
 		tenantRule(get, "/.well-known/aiplex-auth", api.RoutePublic),
 

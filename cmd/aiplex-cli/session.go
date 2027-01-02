@@ -17,7 +17,7 @@ import (
 const renewalTimeout = 20 * time.Second
 
 var (
-	// errSessionEnded is a refresh token the provider no longer accepts.
+	// errSessionEnded is a session that only a new sign-in replaces.
 	errSessionEnded = errors.New("your sign-in has ended")
 	// errNoLoginDiscovery is a deployment that publishes no sign-in providers.
 	errNoLoginDiscovery = errors.New("the deployment publishes no sign-in methods")
@@ -53,7 +53,7 @@ func currentSession(ctx context.Context, client *http.Client, name, baseURL stri
 		return entry, nil
 	}
 	if entry.RefreshToken == "" {
-		return unrenewed(entry, now(), refused, errors.New("access token expired"))
+		return unrenewed(entry, now(), refused, errSessionEnded)
 	}
 	unlock, err := cliconfig.LockCredentials(ctx)
 	if err != nil {
@@ -147,27 +147,21 @@ func findRenewal(ctx context.Context, client *http.Client, baseURL, accessToken 
 	if err != nil {
 		return nil, err
 	}
-	var candidates, issued []identityplex.LoginProviderMethod
 	issuer := jwtIssuer(accessToken)
+	var issued []identityplex.LoginProviderMethod
 	for _, p := range disc.Providers {
-		if !isInteractiveLoginProvider(p) {
-			continue
-		}
-		candidates = append(candidates, p)
-		if p.Issuer != "" && p.Issuer == issuer {
+		if isInteractiveLoginProvider(p) && p.Issuer == issuer {
 			issued = append(issued, p)
 		}
 	}
-	if len(candidates) > 1 {
-		candidates = issued
-		if len(candidates) != 1 {
-			return nil, errSessionEnded
-		}
+	switch len(issued) {
+	case 0:
+		return gatewayRenewal(baseURL), nil // the device flow
+	case 1:
+	default:
+		return nil, errSessionEnded
 	}
-	if len(candidates) == 0 {
-		return gatewayRenewal(baseURL), nil
-	}
-	p := candidates[0]
+	p := issued[0]
 	return &cliconfig.Renewal{TokenEndpoint: p.TokenEndpoint, ClientID: p.ClientID, TokenUse: p.TokenUse, ProviderID: p.ProviderID}, nil
 }
 
