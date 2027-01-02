@@ -6,14 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
@@ -402,8 +404,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.serveLive(w, r, trusted, owner, op)
 		return
 	}
-	body, e := io.ReadAll(io.LimitReader(r.Body, g.options.MaxBodyBytes+1))
-	if e != nil || int64(len(body)) > g.options.MaxBodyBytes {
+	body, parsed, ok := g.requestBody(r)
+	if !ok {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid or oversized request body")
 		return
 	}
@@ -422,7 +424,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		opaque := rawPrediction(op) && !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json")
 		if !opaque {
-			e = g.validateBody(r.Context(), owner, op, &metadata, body)
+			e = g.validateBody(r.Context(), owner, op, &metadata, body, parsed)
 		}
 		if e != nil {
 			errorcode.Refuse(w, http.StatusForbidden, "FORBIDDEN", "request resource or model denied")
@@ -576,19 +578,21 @@ func runsNamedModel(op Operation) bool {
 	return false
 }
 
-func (g *Gateway) validateBody(ctx context.Context, owner Owner, op Operation, metadata *Metadata, body []byte) error {
+// validateBody checks a native body and reads from it what the call needs.
+// parsed is the document of body if it was parsed before, or nil.
+func (g *Gateway) validateBody(ctx context.Context, owner Owner, op Operation, metadata *Metadata, body []byte, parsed *JSONDocument) error {
 	if len(bytes.TrimSpace(body)) == 0 {
 		if runsNamedModel(op) {
 			return errors.New("model or agent is required")
 		}
 		return nil
 	}
-	if e := validateJSON(body); e != nil {
+	parsed, doc, e := requestObject(body, parsed)
+	if e != nil {
 		return e
 	}
-	var doc map[string]json.RawMessage
-	if e := json.Unmarshal(body, &doc); e != nil {
-		return e
+	if doc == nil && !parsed.isNull() {
+		return errors.New("a native JSON object is required")
 	}
 	if _, ambiguous := HasCaseVariantKey(doc, "model", "agent", "baseModel", "base_model", "previous_interaction_id", "previous_response_id", "cachedContent", "cached_content", "name"); ambiguous {
 		return errors.New("ambiguous security field spelling")
@@ -602,9 +606,17 @@ func (g *Gateway) validateBody(ctx context.Context, owner Owner, op Operation, m
 			metadata.Transport = SSE
 		}
 	}
-	if e := g.validateDataURIs(body, metadata); e != nil {
+	if e := g.validateDataURIs(parsed, metadata); e != nil {
 		return e
 	}
+	if e := g.checkBodySelection(op, metadata, doc); e != nil {
+		return e
+	}
+	return g.checkBodyReferences(ctx, owner, op, metadata, doc)
+}
+
+// checkBodySelection checks the model or agent that a body names and records it.
+func (g *Gateway) checkBodySelection(op Operation, metadata *Metadata, doc map[string]json.RawMessage) error {
 	modelPresent := false
 	checkModel := func(raw json.RawMessage) error {
 		if raw == nil {
@@ -650,6 +662,11 @@ func (g *Gateway) validateBody(ctx context.Context, owner Owner, op Operation, m
 	if runsNamedModel(op) && !modelPresent || op.ID == "batch.create" && doc["model"] == nil {
 		return errors.New("model or agent is required")
 	}
+	return nil
+}
+
+// checkBodyReferences checks that the caller owns what a body refers to.
+func (g *Gateway) checkBodyReferences(ctx context.Context, owner Owner, op Operation, metadata *Metadata, doc map[string]json.RawMessage) error {
 	if raw := doc["previous_interaction_id"]; raw != nil {
 		var id string
 		if e := json.Unmarshal(raw, &id); e != nil || !validSegment(id) {
@@ -815,52 +832,87 @@ func normalizeDataURI(raw string) (string, error) {
 	}
 	return "gs://" + u.Host + u.Path, nil
 }
-func (g *Gateway) validateDataURIs(body []byte, metadata *Metadata) error {
-	var root any
-	if json.Unmarshal(body, &root) != nil {
-		return errors.New("invalid native JSON")
-	}
-	var visit func(any) error
-	visit = func(value any) error {
-		switch v := value.(type) {
-		case map[string]any:
-			for _, child := range v {
-				if e := visit(child); e != nil {
-					return e
-				}
+
+// validateDataURIs refuses a Cloud Storage URI outside the surface's data
+// prefixes, wherever a string value of the document holds one. It also refuses a
+// number that does not fit a float64, which JSON allows and decoders do not.
+func (g *Gateway) validateDataURIs(doc *JSONDocument, metadata *Metadata) error {
+	var refused error
+	if err := doc.eachStringOrNumber(func(raw []byte) error {
+		if raw[0] != '"' {
+			if !decodableNumber(raw) {
+				return errors.New("invalid native JSON")
 			}
-		case []any:
-			for _, child := range v {
-				if e := visit(child); e != nil {
-					return e
-				}
-			}
-		case string:
-			trimmed := strings.TrimSpace(v)
-			if len(trimmed) >= 5 && strings.EqualFold(trimmed[:5], "gs://") {
-				if trimmed != v {
-					return errors.New("invalid Cloud Storage URI")
-				}
-				candidate, e := normalizeDataURI("gs://" + trimmed[5:])
-				if e != nil {
-					return e
-				}
-				allowed := false
-				for _, raw := range g.surface.DataPrefixes {
-					prefix, _ := normalizeDataURI(raw)
-					if candidate == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(candidate, strings.TrimSuffix(prefix, "/")+"/") {
-						allowed = true
-					}
-				}
-				if !allowed {
-					return errors.New("Cloud Storage URI outside surface data prefixes")
-				}
-				metadata.DataURIs = append(metadata.DataURIs, candidate)
-			}
+			return nil
 		}
+		if refused != nil || !mayBeDataURI(raw[1:len(raw)-1]) {
+			return nil
+		}
+		var v string
+		if json.Unmarshal(raw, &v) != nil {
+			return errors.New("invalid native JSON")
+		}
+		refused = g.checkDataURI(v, metadata)
+		return nil
+	}); err != nil {
+		return err
+	}
+	return refused
+}
+
+// checkDataURI checks and records a string value if it is a Cloud Storage URI.
+func (g *Gateway) checkDataURI(v string, metadata *Metadata) error {
+	trimmed := strings.TrimSpace(v)
+	if len(trimmed) < 5 || !strings.EqualFold(trimmed[:5], "gs://") {
 		return nil
 	}
-	return visit(root)
+	if trimmed != v {
+		return errors.New("invalid Cloud Storage URI")
+	}
+	candidate, e := normalizeDataURI("gs://" + trimmed[5:])
+	if e != nil {
+		return e
+	}
+	for _, raw := range g.surface.DataPrefixes {
+		prefix, _ := normalizeDataURI(raw)
+		if prefix = strings.TrimSuffix(prefix, "/"); candidate == prefix || strings.HasPrefix(candidate, prefix+"/") {
+			metadata.DataURIs = append(metadata.DataURIs, candidate)
+			return nil
+		}
+	}
+	return errors.New("Cloud Storage URI outside surface data prefixes")
+}
+
+// decodableNumber reports whether a JSON number fits a float64. Without an
+// exponent, only one with more than 308 digits may not.
+func decodableNumber(raw []byte) bool {
+	if len(raw) <= 308 && bytes.IndexByte(raw, 'e') < 0 && bytes.IndexByte(raw, 'E') < 0 {
+		return true
+	}
+	_, err := strconv.ParseFloat(string(raw), 64)
+	return err == nil
+}
+
+// mayBeDataURI is false for the text of a JSON string, as it stands between its
+// quotes, that does not begin with gs:// once it is decoded and trimmed. It
+// spares a long prompt from being decoded.
+func mayBeDataURI(text []byte) bool {
+	for len(text) > 0 {
+		if r, size := utf8.DecodeRune(text); unicode.IsSpace(r) {
+			text = text[size:]
+			continue
+		}
+		if text[0] != '\\' {
+			return (text[0] == 'g' || text[0] == 'G') && len(text) > 1 && (text[1] == 's' || text[1] == 'S' || text[1] == '\\')
+		}
+		switch text[1] { // a valid string has a character behind the backslash
+		case 't', 'n', 'f', 'r':
+			text = text[2:]
+		default:
+			return text[1] == 'u'
+		}
+	}
+	return false
 }
 
 func applyTrustedHeaders(out, trusted http.Header) {

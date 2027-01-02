@@ -42,6 +42,10 @@ jobs:
             target: FuzzOTLPIngestLogs
           - package: ./pkg/modelapi
             target: FuzzWebSocketUsageExtractors
+          - package: ./pkg/modelapi
+            target: FuzzJSONDocumentMatchesTheDecoder
+          - package: ./pkg/modelapi
+            target: FuzzDataURIsAreFoundAsByDecoding
           - package: ./sdk/aiplex
             target: FuzzParseRetryAfter
           - package: ./pkg/routing

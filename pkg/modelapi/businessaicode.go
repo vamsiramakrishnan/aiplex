@@ -452,11 +452,11 @@ func TranslateGenAIToBusinessAICode(s Surface, experience string, body []byte) (
 	if !g.allowedModel(experience) {
 		return nil, &providerRequestError{status: http.StatusForbidden, code: "MODEL_NOT_ALLOWED", message: "model is not allowed"}
 	}
-	if err := validateJSON(body); err != nil {
+	_, doc, err := requestObject(body, nil)
+	if err != nil {
 		return nil, badRequest("invalid native JSON: %v", err)
 	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
+	if doc == nil {
 		return nil, badRequest("JSON object required")
 	}
 	if err := rejectCaseVariants(doc, businessAICodeReservedKeys...); err != nil {
@@ -569,14 +569,14 @@ func (g *Gateway) validateBusinessAICodeBody(op Operation, metadata *Metadata, b
 			}
 			return json.Marshal(map[string]string{"userTier": tier})
 		}
-		if err := validateJSON(body); err != nil {
+		parsed, doc, err := requestObject(body, nil)
+		if err != nil {
 			return nil, badRequest("invalid native JSON: %v", err)
 		}
-		if err := g.validateDataURIs(body, metadata); err != nil {
+		if err := g.validateDataURIs(parsed, metadata); err != nil {
 			return nil, forbidden(err.Error())
 		}
-		var doc map[string]json.RawMessage
-		if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
+		if doc == nil {
 			return nil, badRequest("JSON object required")
 		}
 		candidateTier := ""
@@ -626,10 +626,11 @@ func (g *Gateway) validateBusinessAICodeBody(op Operation, metadata *Metadata, b
 		if len(bytes.TrimSpace(body)) == 0 {
 			return body, nil
 		}
-		if err := validateJSON(body); err != nil {
+		parsed, err := ParseJSONDocument(body)
+		if err != nil {
 			return nil, badRequest("invalid native JSON: %v", err)
 		}
-		if err := g.validateDataURIs(body, metadata); err != nil {
+		if err := g.validateDataURIs(parsed, metadata); err != nil {
 			return nil, forbidden(err.Error())
 		}
 		return body, nil
@@ -637,14 +638,14 @@ func (g *Gateway) validateBusinessAICodeBody(op Operation, metadata *Metadata, b
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil, badRequest("generation request body is required")
 	}
-	if err := validateJSON(body); err != nil {
+	parsed, doc, err := requestObject(body, nil)
+	if err != nil {
 		return nil, badRequest("invalid native JSON: %v", err)
 	}
-	if err := g.validateDataURIs(body, metadata); err != nil {
+	if err := g.validateDataURIs(parsed, metadata); err != nil {
 		return nil, forbidden(err.Error())
 	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
+	if doc == nil {
 		return nil, badRequest("JSON object required")
 	}
 	if err := rejectCaseVariants(doc, businessAICodeReservedKeys...); err != nil {

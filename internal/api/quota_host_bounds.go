@@ -64,12 +64,14 @@ func quotaJSONUnique(decoder *json.Decoder, depth int) error {
 	return nil
 }
 
+var quotaJSONRules = modelapi.JSONFieldRules{MaxDepth: 64, ScalarsCount: true}
+
 // quotaJSONSingleUnique checks that body is one JSON value with no repeated key and
 // no value nested more than 64 deep. Valid JSON is checked on its own bytes; invalid
 // JSON takes the decoder, which copies it but says what is wrong.
 func quotaJSONSingleUnique(body []byte) error {
 	if json.Valid(body) {
-		if err := modelapi.CheckJSONFields(body, modelapi.JSONFieldRules{MaxDepth: 64, ScalarsCount: true}); err != nil {
+		if err := modelapi.CheckJSONFields(body, quotaJSONRules); err != nil {
 			return quotaJSONFieldError(err)
 		}
 		return nil
@@ -97,11 +99,15 @@ func quotaJSONObject(body []byte) (map[string]json.RawMessage, error) {
 	if len(body) == 0 || len(body) > 8<<20 {
 		return nil, fmt.Errorf("bounded JSON body required")
 	}
-	if err := quotaJSONSingleUnique(body); err != nil {
-		return nil, err
+	doc, ok := modelapi.ScanJSON(body, quotaJSONRules)
+	if !ok {
+		if err := quotaJSONSingleUnique(body); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("bounded JSON body required")
 	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(body, &object); err != nil || object == nil {
+	object, ok := doc.Object()
+	if !ok {
 		return nil, fmt.Errorf("JSON object required")
 	}
 	return object, nil

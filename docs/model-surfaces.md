@@ -354,6 +354,23 @@ change, a delete or a recreation applies to the next call. Failures are not kept
 most 4096 surfaces and 16 MiB of specifications and evicts arbitrary entries when full. A
 specification over 64 KiB is decoded on every call.
 
+## A request body is read and checked once
+
+An access point reads a JSON model request once and checks it in one pass: valid JSON, no object with
+a repeated key (also when two keys differ only in case or in escapes), and at most 128 nested objects
+and arrays. The same pass finds the top-level fields, and the model gateway behind the access point
+uses them instead of reading the body again. This holds for the wires whose JSON body names the model.
+Where the path names it (GenAI, Bedrock, Azure deployment routes), the model gateway copies the body
+once more, and its own pass is the one that checks it; an Azure deployment route checks it twice.
+Replacing an alias by the native model name and adding `stream_options.include_usage` each copy the
+body once and check only what they put in. Every other byte reaches the provider as it was sent.
+
+A hook that changes a request, a bridge and the response cache work on a body of their own and check
+it again. Quota checks of token-metered surfaces still decode the messages of a request.
+
+A declared `Content-Length` takes at most 64 KiB of memory before any of the body has arrived. After
+that, memory is at most four times what was received and never more than the body limit needs.
+
 ## Usage observations
 
 Observers receive upstream-reported counters only. Input/output/thought/cache

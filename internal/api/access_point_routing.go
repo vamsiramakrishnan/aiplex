@@ -181,7 +181,7 @@ func (x *routeExchange) hookedClientBody() []byte {
 // letGoOfRequest forgets the content that is kept for other attempts only. The answer can
 // take minutes. x.mu is held.
 func (x *routeExchange) letGoOfRequest() {
-	x.in.data = nil
+	x.in.data, x.in.top = nil, requestBody{}
 	if x.hooks != nil {
 		x.hooks.canonicalOut, x.hooks.in, x.hooks.out = nil, nil, nil
 	}
@@ -600,19 +600,27 @@ func statefulBody(protocol string, body []byte, decoded requestBody) bool {
 	if accessPointWebSocket(protocol) {
 		return true
 	}
-	probe, ok := decoded.fieldsOf(body)
-	if !ok {
-		return false
+	member := (*modelapi.JSONDocument).Member
+	doc := decoded.documentOf(body)
+	if doc == nil || !doc.IsObject() {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(body, &fields) != nil {
+			return false
+		}
+		member = func(_ *modelapi.JSONDocument, name string) (json.RawMessage, bool) {
+			value, ok := fields[name]
+			return value, ok
+		}
 	}
 	for _, key := range []string{"previous_response_id", "conversation", "cachedContent", "cached_content", "container", "previous_interaction_id"} {
-		if v, ok := probe[key]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+		if v, ok := member(doc, key); ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return true
 		}
 	}
 	if protocol == WireOpenAIResponses {
 		// Responses are stored by default (store: true): the stored
 		// response then lives at the provider that produced it.
-		store, ok := probe["store"]
+		store, ok := member(doc, "store")
 		return !ok || !bytes.Equal(bytes.TrimSpace(store), []byte("false"))
 	}
 	return false
@@ -832,8 +840,6 @@ func (h *ConnectedHandler) newRouteExchange(r *http.Request, tenant string, ap A
 		x.deadline = d
 	}
 	x.stateful = statefulBody(in.protocol, in.data, in.top)
-	// The decode holds the body, which letGoOfRequest must be able to free.
-	x.in.top = requestBody{}
 	if entry.Cache != nil {
 		x.cache = &routeCacheState{config: entry.Cache}
 	}
@@ -915,7 +921,7 @@ func (h *ConnectedHandler) runRouteAttempt(
 		call:    call,
 		in:      attemptIn,
 	}
-	attempt.in.data = nil // the attempt stays in memory when its answer is held back
+	attempt.in.data, attempt.in.top = nil, requestBody{} // the attempt stays in memory when its answer is held back
 	ar := r.WithContext(withRouteAttempt(r.Context(), attempt))
 	if number > 1 {
 		if idempotency := r.Header.Get("Idempotency-Key"); idempotency != "" {

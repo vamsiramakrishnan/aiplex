@@ -1,8 +1,17 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.2/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.3/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [2.5.3] - 2027-01-02
+
+Long prompts pass through the gateway faster and with less memory: a streamed chat of 512 KiB through a model alias takes 1.6 ms instead of 12.1 ms in the in-process gateway benchmark. Behaviour is unchanged.
+
+### Changed
+
+- A model call with a long prompt costs less. A coding agent sends its whole conversation in every request, and the gateway passed over those bytes five times or more and held several copies of them. An access point now [reads and checks a request body once](https://github.com/vamsiramakrishnan/aiplex/blob/v2.5.3/docs/model-surfaces.md#a-request-body-is-read-and-checked-once). What is accepted, refused and sent to the provider is unchanged. `BenchmarkLongPrompt` on one machine, medians of 5, against a fake provider in the same process: a streamed chat of 512 KiB through a model alias took 12.1 ms and 9.0 MiB of memory before and takes 1.6 ms and 2.1 MiB now; of 4 MiB, 96.3 ms and 72.8 MiB before, 11.0 ms and 17.6 MiB now. Sending the same bytes without a gateway takes 0.28 ms and 1.6 ms. Short prompts cost the same as before. These are not latency claims for a deployment.
+- Vertex AI surfaces find `gs://` references in a request without decoding it: checking a body of 512 KiB took 2.6 ms and 1.2 MB of memory before and takes 0.74 ms and 1 KB now.
 
 ## [2.5.2] - 2026-12-31
 
@@ -1150,7 +1159,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.2...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.3...HEAD
+[2.5.3]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.2...v2.5.3
 [2.5.2]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.1...v2.5.2
 [2.5.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.4.1...v2.5.0
