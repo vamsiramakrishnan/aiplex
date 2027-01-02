@@ -6,8 +6,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 // redirecting returns a server that answers every request with status and a
@@ -51,8 +53,8 @@ func TestCredentialRequestsRefuseRedirects(t *testing.T) {
 			wantRefused(t, "mintDevToken", err, hits)
 			_, err = requestDeviceCode(api.URL)
 			wantRefused(t, "requestDeviceCode", err, hits)
-			_, err = refreshToken(api.URL, "refresh-secret")
-			wantRefused(t, "refreshToken", err, hits)
+			_, err = renewSession(t.Context(), authHTTPClient(5*time.Second), api.URL, &cliconfig.TokenEntry{RefreshToken: "refresh-secret", Renewal: gatewayRenewal(api.URL)}, time.Now())
+			wantRefused(t, "renewSession", err, hits)
 		})
 	}
 }
@@ -100,8 +102,8 @@ func TestCredentialRequestsDoNotQuoteAnUnparseableLocation(t *testing.T) {
 	check("mintDevToken", err)
 	_, err = requestDeviceCode(api.URL)
 	check("requestDeviceCode", err)
-	_, err = refreshToken(api.URL, "refresh-secret")
-	check("refreshToken", err)
+	_, err = renewSession(t.Context(), authHTTPClient(5*time.Second), api.URL, &cliconfig.TokenEntry{RefreshToken: "refresh-secret", Renewal: gatewayRenewal(api.URL)}, time.Now())
+	check("renewSession", err)
 	before := hits.Load()
 	_, err = pollForToken(api.URL, "device-code-secret", 1)
 	check("pollForToken", err)

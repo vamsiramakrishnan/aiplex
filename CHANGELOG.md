@@ -4,6 +4,12 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude Code and Codex stay signed in after `aiplex login` with a company identity provider. Until now `aiplex auth print-token`, which they run for a new token, sent the renewal to AIPlex's own token endpoint instead of the provider's, so the person had to sign in again whenever a token ran out. A sign-in now records where it is renewed. A session of an older release is renewed at the provider that issued its token. Several clients on one machine now renew one at a time: a provider that replaces the refresh token on every use could end the session when two did it at once.
+- `aiplex login` asks Google for a refresh token, and says so when a provider returned none, with the setting that changes it.
+- `aiplex auth print-token` tells a session that has ended from a provider that cannot be reached.
+
 ## [2.5.3] - 2027-01-02
 
 Long prompts pass through the gateway faster and with less memory: a streamed chat of 512 KiB through a model alias takes 1.6 ms instead of 12.1 ms in the in-process gateway benchmark. Behaviour is unchanged.

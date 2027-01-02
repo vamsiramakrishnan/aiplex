@@ -21,6 +21,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/userfederation"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -78,7 +79,7 @@ Examples:
 			}
 			// If --token was passed globally, just store it
 			if token != "" {
-				return storeToken(ctxName, token, "", 0)
+				return storeToken(ctxName, token, "", 0, nil)
 			}
 			if useDevice && providerID != "" {
 				return usageError("--provider cannot be combined with --device")
@@ -92,7 +93,7 @@ Examples:
 			fmt.Fprintf(out, "Logging in to %s (%s)...\n\n", ctxName, cliCtx.URL)
 
 			if !useDevice {
-				disc, discErr := discoverLoginMethods(reqCtx, cliCtx.URL)
+				disc, discErr := discoverLoginMethods(reqCtx, loginHTTPClientFactory(10*time.Second), cliCtx.URL)
 				if discErr == nil {
 					selected, selErr := selectInteractiveLoginProvider(disc, providerID)
 					if selErr != nil {
@@ -140,7 +141,7 @@ Examples:
 			}
 
 			// Store credentials
-			if err := storeToken(ctxName, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn); err != nil {
+			if err := storeToken(ctxName, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn, gatewayRenewal(cliCtx.URL)); err != nil {
 				return err
 			}
 
@@ -175,23 +176,26 @@ func loginFromPipe(in io.Reader, ctxName string) error {
 	if len(raw) == 0 || len(raw) > limit || strings.IndexFunc(raw, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
 		return usageError("expected one non-empty token of at most 64 KiB without whitespace")
 	}
-	return storeToken(ctxName, raw, "", 0)
+	return storeToken(ctxName, raw, "", 0, nil)
 }
 
-func discoverLoginMethods(ctx context.Context, baseURL string) (identityplex.LoginDiscovery, error) {
+func discoverLoginMethods(ctx context.Context, client *http.Client, baseURL string) (identityplex.LoginDiscovery, error) {
 	u := strings.TrimRight(baseURL, "/") + "/.well-known/aiplex-auth"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return identityplex.LoginDiscovery{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := loginHTTPClientFactory(10 * time.Second).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return identityplex.LoginDiscovery{}, err
 	}
 	defer resp.Body.Close()
 	if rerr := aiplex.RefusedRedirect(req.URL, resp); rerr != nil {
 		return identityplex.LoginDiscovery{}, rerr
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return identityplex.LoginDiscovery{}, errNoLoginDiscovery
 	}
 	if resp.StatusCode != http.StatusOK {
 		return identityplex.LoginDiscovery{}, fmt.Errorf("discovery returned HTTP %d", resp.StatusCode)
@@ -309,6 +313,12 @@ func loginWithPKCE(ctx context.Context, cmd *cobra.Command, ctxName string, prov
 	if provider.HostedDomain != "" {
 		q.Set("hd", provider.HostedDomain)
 	}
+	if provider.Preset == userfederation.PresetGoogleWorkspace {
+		// Google has no offline_access scope, and issues a refresh token again
+		// only after a new consent.
+		q.Set("access_type", "offline")
+		q.Set("prompt", "consent")
+	}
 	authURL.RawQuery = q.Encode()
 
 	out := cmd.OutOrStdout()
@@ -399,10 +409,15 @@ func loginWithPKCE(ctx context.Context, cmd *cobra.Command, ctxName string, prov
 		return errors.New("token response missing valid expires_in")
 	}
 
-	if err := storeToken(ctxName, chosen, tr.RefreshToken, tr.ExpiresIn); err != nil {
+	renewal := &cliconfig.Renewal{TokenEndpoint: provider.TokenEndpoint, ClientID: provider.ClientID, TokenUse: provider.TokenUse, ProviderID: provider.ProviderID}
+	if err := storeToken(ctxName, chosen, tr.RefreshToken, tr.ExpiresIn, renewal); err != nil {
 		return err
 	}
 	fmt.Fprintln(out)
+	if tr.RefreshToken == "" {
+		fmt.Fprintf(out, "Note: this sign-in ends at %s and cannot be renewed, so you will have to sign in again then.\n", tokenExpiry(chosen, tr.ExpiresIn, time.Now()).Local().Format("15:04"))
+		fmt.Fprintf(out, "An administrator can change that: let provider %s issue refresh tokens, and add the scope offline_access to its login scopes.\n", provider.ProviderID)
+	}
 	fmt.Fprintf(out, "Logged in to %s.\n", ctxName)
 	return nil
 }
@@ -505,41 +520,14 @@ func pollForToken(baseURL, deviceCode string, interval int) (*tokenResponse, err
 	}
 }
 
-func storeToken(contextName, accessToken, refreshTok string, expiresIn int) error {
-	dir, err := saveToken(contextName, accessToken, refreshTok, expiresIn)
-	if err != nil {
-		return err
+func storeToken(contextName, accessToken, refreshTok string, expiresIn int, renewal *cliconfig.Renewal) error {
+	entry := newTokenEntry(accessToken, refreshTok, expiresIn, renewal, time.Now())
+	if err := updateCredentials(func(c *cliconfig.Credentials) { c.SetToken(contextName, entry) }); err != nil {
+		return fmt.Errorf("save credentials: %w", err)
 	}
+	dir, _ := cliconfig.Dir()
 	fmt.Printf("Credentials stored in %s/credentials.json\n", dir)
 	return nil
-}
-
-// saveToken stores a token for a context without printing anything, so a
-// refresh in the middle of a command cannot add a line to its output. It
-// returns the configuration directory.
-func saveToken(contextName, accessToken, refreshTok string, expiresIn int) (string, error) {
-	creds, err := cliconfig.LoadCredentials()
-	if err != nil {
-		return "", fmt.Errorf("load credentials: %w", err)
-	}
-
-	entry := &cliconfig.TokenEntry{
-		AccessToken: accessToken,
-		TokenType:   "bearer",
-		ExpiresAt:   tokenExpiry(accessToken, expiresIn, time.Now()).Format(time.RFC3339),
-	}
-	if refreshTok != "" {
-		entry.RefreshToken = refreshTok
-	}
-
-	creds.SetToken(contextName, entry)
-
-	if err := creds.Save(); err != nil {
-		return "", fmt.Errorf("save credentials: %w", err)
-	}
-
-	dir, _ := cliconfig.Dir()
-	return dir, nil
 }
 
 // tokenExpiry is the expiry the CLI records for a token, which decides when
@@ -569,12 +557,7 @@ func logoutCmd() *cobra.Command {
 				return newCLIError(exitUsage, "no context is selected, so there is no stored token to remove",
 					"A token in AIPLEX_TOKEN is not stored by the CLI; unset it with: unset AIPLEX_TOKEN")
 			}
-			creds, err := cliconfig.LoadCredentials()
-			if err != nil {
-				return fmt.Errorf("load credentials: %w", err)
-			}
-			delete(creds.Tokens, cfg.CurrentContext)
-			if err := creds.Save(); err != nil {
+			if err := updateCredentials(func(c *cliconfig.Credentials) { delete(c.Tokens, cfg.CurrentContext) }); err != nil {
 				return fmt.Errorf("save credentials: %w", err)
 			}
 			fmt.Printf("Logged out of %s.\n", cfg.CurrentContext)
@@ -587,31 +570,4 @@ func logoutCmd() *cobra.Command {
 // We add it via the init import pattern if needed.
 func init() {
 	// logoutCmd is added in main.go via root.AddCommand
-}
-
-// refreshToken attempts to exchange a refresh token for a new access token.
-func refreshToken(baseURL, refreshTok string) (*tokenResponse, error) {
-	data := url.Values{
-		"grant_type":    {"refresh_token"},
-		"refresh_token": {refreshTok},
-		"client_id":     {"aiplex-cli"},
-	}
-
-	resp, err := authHTTPClient(10*time.Second).PostForm(baseURL+"/oauth2/token", data)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if err := aiplex.RefusedRedirect(resp.Request.URL, resp); err != nil {
-		return nil, err
-	}
-
-	var tr tokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
-		return nil, err
-	}
-	if tr.Error != "" {
-		return nil, fmt.Errorf("refresh failed: %s", tr.Error)
-	}
-	return &tr, nil
 }

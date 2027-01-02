@@ -99,6 +99,9 @@ Treat the output as a secret.`,
 			if t.Token == "" {
 				return newCLIError(exitAuth, "no access token: not signed in", "Sign in with: aiplex login", "or export AIPLEX_TOKEN")
 			}
+			if t.RenewErr != nil {
+				return renewalError(t)
+			}
 			if !t.ExpiresAt.IsZero() && time.Now().After(t.ExpiresAt) {
 				return newCLIError(exitAuth, "the access token has expired", "Sign in again with: aiplex login")
 			}

@@ -5,6 +5,7 @@
 package cliconfig
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,9 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // EnvEnterpriseConfig overrides the OS-managed enterprise config path for
@@ -106,6 +110,18 @@ type TokenEntry struct {
 	RefreshToken string `json:"refresh_token,omitempty"`
 	ExpiresAt    string `json:"expires_at,omitempty"`
 	TokenType    string `json:"token_type,omitempty"`
+	// Renewal is where the refresh token is used. Releases up to 2.5.3 did
+	// not record it: nil means that it has to be looked up.
+	Renewal *Renewal `json:"renewal,omitempty"`
+}
+
+// Renewal is the OAuth client and token endpoint that issued a refresh token.
+// Sending the token anywhere else discloses it, and cannot renew it.
+type Renewal struct {
+	TokenEndpoint string `json:"token_endpoint"`
+	ClientID      string `json:"client_id"`
+	TokenUse      string `json:"token_use,omitempty"`   // "id_token" or the access token
+	ProviderID    string `json:"provider_id,omitempty"` // empty for AIPlex's own token endpoint
 }
 
 var (
@@ -321,6 +337,40 @@ func (c *Credentials) Save() error {
 		return fmt.Errorf("encrypt credentials: %w", err)
 	}
 	return writePrivateFile(dir, "credentials.json", encrypted)
+}
+
+// LockCredentials makes this process the only one that changes the stored
+// credentials until unlock is called. It waits for another process until ctx
+// ends. A home directory whose file system has no locks is used without one.
+func LockCredentials(ctx context.Context) (unlock func(), err error) {
+	dir, err := Dir()
+	if err != nil {
+		return nil, err
+	}
+	lock := flock.New(filepath.Join(dir, "credentials.lock"), flock.SetPermissions(0o600))
+	if _, err := lock.TryLockContext(ctx, 20*time.Millisecond); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("another aiplex process is still changing the stored credentials: %w", ctx.Err())
+		}
+		return func() {}, nil
+	}
+	return func() { _ = lock.Unlock() }, nil
+}
+
+// UpdateCredentials applies change to the stored credentials and saves them,
+// without losing what another process saves at the same time.
+func UpdateCredentials(ctx context.Context, change func(*Credentials)) error {
+	unlock, err := LockCredentials(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	creds, err := LoadCredentials()
+	if err != nil {
+		return err
+	}
+	change(creds)
+	return creds.Save()
 }
 
 // Publish complete files only. A failed write leaves the previous version
