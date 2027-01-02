@@ -1404,6 +1404,14 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 		// Fail closed: never disclose models if access policy state cannot be loaded.
 		return out
 	}
+	access := GetWIFAccess(r.Context())
+	if access == nil {
+		return out
+	}
+	scopes, err := h.effectiveScopes(r.Context(), GetWIFIdentity(r.Context()), access.Scopes)
+	if err != nil {
+		return out
+	}
 	var apCaller accesspolicy.Caller
 	var apFacts accesspolicy.AccessPoint
 	now := time.Now().UTC()
@@ -1424,7 +1432,7 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 				continue
 			}
 			modelID, err := connection.Surface.ModelID(backend.NativeModel)
-			if err != nil || h.authorize(r, "llm:model:"+modelID) != nil {
+			if err != nil || !scopeAllowed(scopes, "llm:model:"+modelID) {
 				continue
 			}
 			if len(compiled) > 0 {
@@ -1465,7 +1473,7 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 			}
 			effBridge := effectiveBackendBridge(entry, backend)
 			if listed != nil {
-				listed.addGranted(h.grantedWires(r, connection.Surface, backend, effBridge, listed.Protocols))
+				listed.addGranted(grantedWires(scopes, connection.Surface, backend, effBridge, listed.Protocols))
 				continue
 			}
 			var wires []string
@@ -1481,7 +1489,7 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 			}
 			caps := modelapi.MergeModelCapabilities(connection.Surface.CapabilitiesForModel(backend.NativeModel), entry.Capabilities)
 			listed = &accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: filterAliasServedWires(entry.Name, wires), Granted: []string{}, GenAIMethods: genMethods, Capabilities: caps}
-			listed.addGranted(h.grantedWires(r, connection.Surface, backend, effBridge, listed.Protocols))
+			listed.addGranted(grantedWires(scopes, connection.Surface, backend, effBridge, listed.Protocols))
 		}
 		if listed != nil {
 			out = append(out, *listed)
@@ -1502,7 +1510,7 @@ func (m *accessPointListedModel) addGranted(wires []string) {
 // the surface operation that a call becomes. That is the streamed operation if
 // there is one, because that is what coding clients use. The grant of the
 // model is checked before.
-func (h *ConnectedHandler) grantedWires(r *http.Request, s modelapi.Surface, backend routing.Backend, bridgeName string, wires []string) []string {
+func grantedWires(scopes []string, s modelapi.Surface, backend routing.Backend, bridgeName string, wires []string) []string {
 	var granted []string
 	for _, wire := range wires {
 		target := wire
@@ -1519,7 +1527,7 @@ func (h *ConnectedHandler) grantedWires(r *http.Request, s modelapi.Surface, bac
 			if !ok {
 				continue
 			}
-			if h.authorize(r, "llm:surface:"+backend.SurfaceRef+":"+op.ID) == nil {
+			if scopeAllowed(scopes, "llm:surface:"+backend.SurfaceRef+":"+op.ID) {
 				granted = append(granted, wire)
 			}
 			break
