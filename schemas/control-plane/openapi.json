@@ -22050,9 +22050,6 @@
           "client": {
             "type": "string"
           },
-          "join_url": {
-            "type": "string"
-          },
           "base_urls": {
             "type": "object",
             "additionalProperties": {
@@ -22236,7 +22233,6 @@
         "required": [
           "access_point_id",
           "client",
-          "join_url",
           "base_urls",
           "endpoints",
           "models",

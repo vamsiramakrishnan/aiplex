@@ -495,7 +495,7 @@ describe('surface picker with non-Google providers', () => {
 
 describe('detail endpoint URLs from the server', () => {
   const connectInfo: overview.ConnectInfo = {
-    access_point_id: 'ide-team', client: 'generic', join_url: 'https://public.example.com/join/ide-team',
+    access_point_id: 'ide-team', client: 'generic',
     base_urls: { genai: 'https://public.example.com/ap/ide-team' }, models: [{ name: 'gemini-pro', protocols: ['google-genai'] }],
     mcp_url: 'https://public.example.com/ap/ide-team/mcp', mcp_catalog_url: 'https://public.example.com/ap/ide-team/v0.1/servers', skills_url: 'https://public.example.com/ap/ide-team/skills',
     auth: { scheme: 'Bearer', header: 'Authorization', token_env: 'AIPLEX_TOKEN', caller_kinds: [], steps: [] }, snippets: [], notes: [],
@@ -547,15 +547,15 @@ describe('detail endpoint URLs from the server', () => {
     expect(await screen.findByRole('dialog', { name: 'Connect a client to ide-team' })).toBeInTheDocument()
   })
 
-  it('offers the join link only when the server gives one', async () => {
-    vi.mocked(overview.getConnect).mockResolvedValue(connectInfo)
+  it('offers the join link when Claude Code or Codex can use the access point', async () => {
+    vi.mocked(overview.getConnect).mockResolvedValue({ ...connectInfo, base_urls: { openai: 'https://public.example.com/ap/ide-team/v1' } })
     show('/access-points/ide-team')
     const invite = await screen.findByRole('region', { name: 'Invite people' })
     expect(within(invite).getByText('https://public.example.com/join/ide-team')).toBeInTheDocument()
     expect(within(invite).getByRole('button', { name: 'Copy join link' })).toBeInTheDocument()
     cleanup()
 
-    vi.mocked(overview.getConnect).mockResolvedValue({ ...connectInfo, join_url: undefined })
+    vi.mocked(overview.getConnect).mockResolvedValue(connectInfo)
     show('/access-points/ide-team')
     await screen.findByText('https://public.example.com/ap/ide-team/skills')
     expect(screen.queryByRole('region', { name: 'Invite people' })).toBeNull()

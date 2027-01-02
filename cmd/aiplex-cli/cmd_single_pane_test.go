@@ -181,7 +181,7 @@ func TestConnectPrintsSnippetsAndPassesThroughJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(out, err)
 	}
-	for _, want := range []string{"anthropic base URL", "https://g/ap/ide", "MCP URL", "1. Sign in.", "Claude Code: ~/.claude/settings.json [json]", `    {`, "Provide the token."} {
+	for _, want := range []string{"anthropic base URL", "https://g/ap/ide", "https://g/join/ide", "MCP URL", "1. Sign in.", "Claude Code: ~/.claude/settings.json [json]", `    {`, "Provide the token."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

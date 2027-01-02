@@ -363,7 +363,6 @@ Access rule: admins, deployers and development mode get the full response. Any o
 |---|---|---|
 | `access_point_id` | string | Identifier of the access point |
 | `client` | string | Client used for the snippets |
-| `join_url` | string | The [link to send to people](../library/team-rollout.md) who should use the access point. It holds no secret. |
 | `base_urls` | object of string | `openai` (`{ap}/v1`), `anthropic` and `genai` (`{ap}`). Present only for families that the access point reaches. |
 | `endpoints` | array of object | Each has `protocol`, `transport` (`http`, `http-stream` or `websocket`), `url`, `label` (omitted when empty), `query` (omitted when empty, and `["model"]` for WebSocket endpoints), and `models` |
 | `models` | array of object | Each has `name` and the `protocols` that reach it |

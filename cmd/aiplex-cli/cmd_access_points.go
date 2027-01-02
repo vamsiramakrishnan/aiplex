@@ -585,10 +585,22 @@ generic. Operators can use --group to preview a verified group's models.`,
 	return cmd
 }
 
+// joinLinkFor is the link that connects other people's Claude Code and Codex to
+// the access point, or "" if it serves neither. The addresses in the answer
+// start with the public URL of the deployment.
+func joinLinkFor(c *aiplex.AccessPointConnect) string {
+	for _, family := range []string{"anthropic", "openai"} {
+		if i := strings.LastIndex(c.BaseURLs[family], "/ap/"+c.AccessPointID); i > 0 {
+			return c.BaseURLs[family][:i] + "/join/" + c.AccessPointID
+		}
+	}
+	return ""
+}
+
 func spRenderConnect(out io.Writer, c *aiplex.AccessPointConnect) {
 	fmt.Fprintf(out, "Connect to access point %s as %s\n\n", c.AccessPointID, c.Client)
-	if c.JoinURL != "" {
-		fmt.Fprintf(out, "To connect other people, send them this link. It holds no secret: each signs in as themselves.\n  %s\n\n", c.JoinURL)
+	if link := joinLinkFor(c); link != "" {
+		fmt.Fprintf(out, "To connect other people, send them this link. It holds no secret: each signs in as themselves.\n  %s\n\n", link)
 	}
 	rows := [][]string{}
 	for _, family := range []string{"openai", "anthropic", "genai", "businessaicode"} {

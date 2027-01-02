@@ -332,7 +332,6 @@ type ConnectEndpoint struct {
 type AccessPointConnect struct {
 	AccessPointID string            `json:"access_point_id"`
 	Client        string            `json:"client"`
-	JoinURL       string            `json:"join_url,omitempty"` // link for people who should use it; empty from servers before 2.6
 	BaseURLs      map[string]string `json:"base_urls"`
 	Endpoints     []ConnectEndpoint `json:"endpoints"`
 	Models        []ConnectModel    `json:"models"`

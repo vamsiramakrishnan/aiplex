@@ -114,8 +114,6 @@ export interface ConnectSnippet { title: string; language: string; content: stri
 export interface ConnectInfo {
   access_point_id: string
   client: string
-  /** The link for people who should use the access point. Absent on servers that predate it. */
-  join_url?: string
   base_urls: Record<string, string> | null
   /** Absent on servers that predate it. */
   endpoints?: ConnectEndpoint[] | null
@@ -126,6 +124,17 @@ export interface ConnectInfo {
   auth: { scheme: string; header: string; token_env: string; caller_kinds: string[] | null; authorization_servers?: string[]; resource_metadata_url?: string; steps: string[] | null }
   snippets: ConnectSnippet[] | null
   notes: string[] | null
+}
+/**
+ * The link that connects people's Claude Code and Codex to the access point, or undefined if it serves neither.
+ * The addresses in the connect response start with the public URL of the deployment.
+ */
+export function joinLink(info: Pick<ConnectInfo, 'access_point_id' | 'base_urls'> | undefined): string | undefined {
+  for (const url of [info?.base_urls?.anthropic, info?.base_urls?.openai]) {
+    const at = url?.lastIndexOf(`/ap/${info?.access_point_id}`) ?? -1
+    if (url && at > 0) return `${url.slice(0, at)}/join/${info?.access_point_id}`
+  }
+  return undefined
 }
 export interface ClientProfile { id: string; name: string; surface: string; modes: string[]; protocols: string[]; sources?: string[] }
 

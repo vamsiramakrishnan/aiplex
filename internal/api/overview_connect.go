@@ -65,10 +65,8 @@ type OverviewEndpoint struct {
 
 // OverviewConnect is the response of GET /overview/access-points/{id}/connect.
 type OverviewConnect struct {
-	AccessPointID string `json:"access_point_id"`
-	Client        string `json:"client"`
-	// JoinURL is the link to send to people who should use the access point.
-	JoinURL       string                 `json:"join_url"`
+	AccessPointID string                 `json:"access_point_id"`
+	Client        string                 `json:"client"`
 	BaseURLs      map[string]string      `json:"base_urls"`
 	Endpoints     []OverviewEndpoint     `json:"endpoints"`
 	Models        []OverviewConnectModel `json:"models"`
@@ -210,7 +208,7 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		return
 	}
 	ap = overviewNormalizeAccessPoint(ap)
-	out := OverviewConnect{AccessPointID: id, Client: client, JoinURL: JoinURL(base, id), BaseURLs: map[string]string{}, Endpoints: []OverviewEndpoint{}, Models: []OverviewConnectModel{}, Snippets: []OverviewSnippet{}, Notes: []string{}}
+	out := OverviewConnect{AccessPointID: id, Client: client, BaseURLs: map[string]string{}, Endpoints: []OverviewEndpoint{}, Models: []OverviewConnectModel{}, Snippets: []OverviewSnippet{}, Notes: []string{}}
 	apBase := base + "/ap/" + id
 
 	apPtr, policyState, ok := h.prepareConnectPolicy(w, r, tenant, id, callerKind, ap, restricted, previewGroup, previewGroupSource, &out)

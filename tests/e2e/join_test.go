@@ -188,6 +188,7 @@ func (l laptop) helper(t *testing.T, line string) string {
 // and leaves nothing to do by hand.
 func TestJoinConnectsClaudeCodeAndCodex(t *testing.T) {
 	e, idp := joinSetup(t)
+	contains(t, e.mustCLI("connect", "ide").Out, e.stack.APIURL+"/join/ide", "the link to send")
 	l := laptopOf(t, e, idp, "alice:eng")
 
 	page := e.do(http.MethodGet, "/join/ide", "")

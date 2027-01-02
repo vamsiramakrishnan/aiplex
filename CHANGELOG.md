@@ -8,7 +8,7 @@ One link connects a whole team. Each person signs in with the company account an
 
 ### Added
 
-- `aiplex join <link>` signs a person in, checks that the access point serves them and sets up Claude Code and Codex. The link, `<public URL>/join/<access point>`, holds no secret. It opens a page with the command. The Console shows it on the access point's page, `aiplex connect <access point>` prints it, and the connect API returns it as `join_url`. See [Roll out to a team](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/team-rollout.md). The chart's route sends `/join` to the API; add it to a route of your own.
+- `aiplex join <link>` signs a person in, checks that the access point serves them and sets up Claude Code and Codex. The link, `<public URL>/join/<access point>`, holds no secret. It opens a page with the command. The Console shows it on the access point's page, `aiplex connect <access point>` prints it. See [Roll out to a team](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/team-rollout.md). The chart's route sends `/join` to the API; add it to a route of your own.
 - The setup check `SIGN_IN_NOT_RENEWED` names an identity provider whose sign-in does not ask for a refresh token.
 - `GET /ap/{id}/v1/models` names, in `granted_protocols`, the protocols on which the caller may call each model. The list itself does not check the grant of the surface.
 - `aiplex auth print-headers` prints the request headers that an MCP client needs, as JSON.
