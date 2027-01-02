@@ -81,7 +81,7 @@ func consoleHandler(apiURL, resolvedToken string) (http.Handler, error) {
 		return nil, fmt.Errorf("embedded console not found — rebuild with: cd console && npm run build")
 	}
 	mux := http.NewServeMux()
-	for _, prefix := range []string{"/api/", "/auth/", "/healthz", "/readyz", "/v0.1/", "/events/", "/oauth2/"} {
+	for _, prefix := range []string{"/api/", "/auth/", "/join", "/join/", "/healthz", "/readyz", "/v0.1/", "/events/", "/oauth2/"} {
 		mux.Handle(prefix, proxy)
 	}
 	// The A2APlex screen shows an agent's card. Only that read is forwarded:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
+	"github.com/vamsiramakrishnan/aiplex/pkg/userfederation"
 )
 
 // Setup check severities. An error is a setup mistake that refuses calls or
@@ -38,6 +40,7 @@ const (
 	SetupIdentitySourceMissing    = "IDENTITY_SOURCE_MISSING"
 	SetupCheckUnavailable         = "SETUP_CHECK_UNAVAILABLE"
 	SetupBillingNotConfigured     = "BILLING_NOT_CONFIGURED"
+	SetupSignInNotRenewed         = "SIGN_IN_NOT_RENEWED"
 )
 
 // SetupCheck is one setup mistake and the command that fixes it. It never
@@ -79,6 +82,8 @@ type SetupIdentity struct {
 type SetupEnvironment struct {
 	Identity     func() SetupIdentity
 	RoleBindings func(context.Context) ([]models.RoleBinding, error)
+	// UserProviders are the tenant's user identity providers; nil skips their checks.
+	UserProviders func(ctx context.Context, tenant string) ([]userfederation.Provider, error)
 	// Billing is the deployment's billing settings; nil skips the check.
 	Billing *BillingSettings
 }
@@ -129,6 +134,13 @@ func (h *ConnectedHandler) RunSetupChecks(ctx context.Context, tenant string) Se
 			} else {
 				checks = append(checks, roleBindingChecks(identity, bindings)...)
 			}
+		}
+	}
+	if h.Setup != nil && h.Setup.UserProviders != nil {
+		if providers, err := h.Setup.UserProviders(ctx, tenant); err != nil {
+			unavailable("user identity provider")
+		} else {
+			checks = append(checks, signInRenewalChecks(providers)...)
 		}
 	}
 	if h.Store == nil {
@@ -292,6 +304,23 @@ func identitySourceChecks(development bool, identity SetupIdentity) []SetupCheck
 	return []SetupCheck{{Code: SetupIdentitySourceMissing, Severity: SetupSeverityWarning,
 		Message: "no identity source identifies people (workforce) and identity federation is off: every caller is a workload, so access points that admit only users admit nobody",
 		Fix:     "If people should sign in, set IDENTITY_WORKFORCE=true for the single issuer, or is_workforce: true on a source in AIPLEX_IDENTITY_PROVIDERS_FILE, on every replica and restart them"}}
+}
+
+// signInRenewalChecks finds sign-ins that cannot be renewed: without a refresh
+// token, each person signs in again whenever a token runs out, often hourly.
+// A scope says what is asked for, not what the provider grants, so this is a
+// warning. Google has no such scope: aiplex asks it in its own way.
+func signInRenewalChecks(providers []userfederation.Provider) []SetupCheck {
+	var out []SetupCheck
+	for _, p := range providers {
+		if p.Disabled || p.Login == nil || !p.Login.Enabled || p.Preset == userfederation.PresetGoogleWorkspace || slices.Contains(p.Login.Scopes, "offline_access") {
+			continue
+		}
+		out = append(out, SetupCheck{Code: SetupSignInNotRenewed, Severity: SetupSeverityWarning, Subject: p.ID,
+			Message: "the sign-in through " + p.ID + " does not ask for a refresh token (offline_access), so people sign in again whenever a token runs out",
+			Fix:     "Allow refresh tokens for the login client at the identity provider, then add offline_access to login.scopes: aiplex identity user-providers apply -f provider.json"})
+	}
+	return out
 }
 
 const quotaFileFix = "Run aiplex quota deployment-file --from <current quota file> --out quota.json (leave out --from for a first file), mount quota.json as AIPLEX_QUOTA_FILE on every replica, and restart them"

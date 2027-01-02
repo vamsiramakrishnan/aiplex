@@ -197,9 +197,11 @@ func doctorCheckConfig(cmd *cobra.Command, cfg *cliconfig.Config, target string,
 
 // commandOnPath detects a local tool without running it.
 func commandOnPath(name string) bool {
-	_, err := exec.LookPath(name)
+	_, err := commandPath(name)
 	return err == nil
 }
+
+func commandPath(name string) (string, error) { return exec.LookPath(name) }
 
 func doctorCheckCloud(ctx context.Context, cfg *cliconfig.Config, counts *doctorCounts) {
 	fmt.Println("[2/7] Required Tools")

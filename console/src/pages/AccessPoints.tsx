@@ -392,6 +392,13 @@ function OperatorDetail() {
         />
       </Section>
 
+      {connect.data?.join_url && (
+        <Section title="Invite people" description="Send this link to the people who may call this access point. Each signs in with their own account and runs one command to connect Claude Code and Codex.">
+          <Code copyText={connect.data.join_url} copyLabel="join link">{connect.data.join_url}</Code>
+          <p className="text-sm text-muted">The link holds no secret and grants no access.</p>
+        </Section>
+      )}
+
       <Section title="Resources">
         {!!spec.models?.length && (
           <Section level={3} title="Models">

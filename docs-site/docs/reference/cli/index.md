@@ -21,6 +21,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex fleet`](./fleet.md) | Fleet rollouts: stage an enrollment bundle across developer devices and see the evidence |
 | [`aiplex clients`](./clients.md) | Register a coding harness or IDE and review its connection plan |
 | [`aiplex dev`](./dev.md) | Start a local stack with a mock agent, models and MCP tools |
+| [`aiplex join`](./join.md) | Connect Claude Code and Codex on this machine with the link you were sent |
 | [`aiplex login`](./login.md) | Sign in to an AIPlex API and store the token for the current context |
 | [`aiplex logout`](./logout.md) | Forget the stored token for the current context |
 | [`aiplex auth`](./auth.md) | Credential helpers for tools that fetch a token by running a command |
@@ -139,6 +140,7 @@ Harnesses:
 
 Get started:
   dev           Start a local stack with a mock agent, models and MCP tools
+  join          Connect Claude Code and Codex on this machine with the link you were sent
   login         Sign in to an AIPlex API and store the token for the current context
   logout        Forget the stored token for the current context
   auth          Credential helpers for tools that fetch a token by running a command

@@ -7962,6 +7962,7 @@ export interface components {
         OverviewConnect: {
             access_point_id: string;
             client: string;
+            join_url: string;
             base_urls: {
                 [key: string]: string;
             };

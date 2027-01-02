@@ -74,7 +74,7 @@ var commandGroups = []*cobra.Group{
 
 // groupOf assigns each top-level command to a help group.
 var groupOf = map[string]string{
-	"dev": "start", "login": "start", "auth": "start", "logout": "start", "whoami": "start", "config": "start", "ctx": "start",
+	"dev": "start", "join": "start", "login": "start", "auth": "start", "logout": "start", "whoami": "start", "config": "start", "ctx": "start",
 	"doctor": "start", "health": "start", "init": "start", "quickstart": "start", "version": "start",
 	"access-points": "access", "policies": "access", "approvals": "access", "connect": "harnesses", "clients": "harnesses", "mdm": "harnesses", "fleet": "harnesses", "who": "access",
 	"llm": "models", "voice": "models",
@@ -186,7 +186,7 @@ fail with QUOTA_BUDGET_EXHAUSTED while the team still has quota.
 	// Listed in this order within each help group (sorting is off).
 	cobra.EnableCommandSorting = false
 	root.AddCommand(
-		devCmd(), loginCmd(), logoutCmd(), authCmd(), whoamiCmd(), configCmd(), ctxCmd(), doctorCmd(), healthCmd(),
+		devCmd(), joinCmd(), loginCmd(), logoutCmd(), authCmd(), whoamiCmd(), configCmd(), ctxCmd(), doctorCmd(), healthCmd(),
 		versionCmd(), initCmd(), quickstartCmd(), voiceCmd(),
 		accessPointsCmd(), policiesCmd(), approvalsCmd(), connectCmd(), mdmCmd(), fleetCmd(), whoCmd(),
 		mcpCmd(), toolsCmd(), toolAuthCmd(),

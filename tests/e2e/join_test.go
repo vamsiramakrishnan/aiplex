@@ -1,0 +1,357 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
+)
+
+// joinIDP is a company identity provider's sign-in, over HTTPS as AIPlex
+// requires. Its tokens come from the stack's workforce issuer, so the API
+// verifies them as it would any company's. A browser says who sits at it with
+// the header X-Person, "name:group".
+type joinIDP struct {
+	mu       sync.Mutex
+	srv      *httptest.Server
+	signIns  int
+	renewals int
+	sessions map[string]string // refresh token to person; each is good for one use
+	left     map[string]bool   // who has left the company
+	lifetime time.Duration     // of a token
+	refused  int               // renewals with a refresh token that was used or ended
+	asking   chan struct{}     // if set, a renewal waits here for another one
+}
+
+func newJoinIDP(t *testing.T, e *env) *joinIDP {
+	p := &joinIDP{sessions: map[string]string{}, left: map[string]bool{}, lifetime: time.Hour}
+	p.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/authorize":
+			q := r.URL.Query()
+			http.Redirect(w, r, q.Get("redirect_uri")+"?"+url.Values{"code": {r.Header.Get("X-Person")}, "state": {q.Get("state")}}.Encode(), http.StatusFound)
+		case "/token":
+			p.token(w, r, e)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(p.srv.Close)
+	return p
+}
+
+// with changes or reads the provider while it may be answering.
+func (p *joinIDP) with(f func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f()
+}
+
+func (p *joinIDP) token(w http.ResponseWriter, r *http.Request, e *env) {
+	_ = r.ParseForm()
+	var asking chan struct{}
+	p.with(func() { asking = p.asking })
+	if asking != nil && r.Form.Get("grant_type") == "refresh_token" {
+		select { // a slow provider, until a second renewal meets the first
+		case asking <- struct{}{}:
+		case <-asking:
+		case <-time.After(time.Second):
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	person := r.Form.Get("code")
+	if r.Form.Get("grant_type") == "refresh_token" {
+		used := r.Form.Get("refresh_token")
+		if person = p.sessions[used]; person == "" || p.left[person] {
+			p.refused++
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			return
+		}
+		delete(p.sessions, used)
+		p.renewals++
+	} else {
+		p.signIns++
+	}
+	name, group, _ := strings.Cut(person, ":")
+	token, err := e.stack.Federation.IDP.Issuer.Mint(map[string]any{"sub": name, "email": name + "@idp.localhost", "groups": []string{group}}, p.lifetime)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	next := fmt.Sprintf("rt-%d", p.signIns+p.renewals)
+	p.sessions[next] = person
+	_ = json.NewEncoder(w).Encode(map[string]any{"id_token": token, "access_token": "not-for-aiplex", "refresh_token": next, "expires_in": int(p.lifetime.Seconds())})
+}
+
+// joinSetup is a deployment with a company sign-in, an access point for the
+// groups eng and design, and a grant of its models for eng only.
+func joinSetup(t *testing.T) (*env, *joinIDP) {
+	e := start(t)
+	if _, err := e.stack.Seed(t.Context(), devstack.SeedOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	idp := newJoinIDP(t, e)
+	company := e.stack.Federation.IDP
+	e.mustCLI("identity", "user-providers", "apply", "-f", writeFile(t, "idp.json", map[string]any{
+		"id": "company", "preset": "oidc", "display_name": "Company",
+		"inputs": map[string]string{"issuer": company.IssuerURL(), "jwks_url": company.JWKSURL, "audience": company.Audience, "groups_from": "claim", "group_claim": "groups"},
+		"login": map[string]any{"enabled": true, "authorization_endpoint": idp.srv.URL + "/authorize", "token_endpoint": idp.srv.URL + "/token",
+			"client_id": company.Audience, "scopes": []string{"openid", "offline_access"}, "token_use": "id_token"}}))
+	e.mustCLI("access-points", "create", "ide", "--model", "mock-claude=local-messages", "--model", "mock-responses=local-responses",
+		"--tool", "local-tools", "--allow-groups", "eng,design", "--group-provider", "company")
+	// One grant for the whole group. Nobody is named, so a person who joins
+	// the group at the company needs nothing from an administrator here.
+	e.mustCLI("iam", "role-bindings", "apply", "-f", writeFile(t, "eng.json", map[string]any{
+		"id": "eng-models", "group": "eng", "provider": company.IssuerURL(), "pool_id": "user-federation/development", "role": "agent",
+		"scopes": []string{"llm:model:*", "llm:surface:local-messages:*", "llm:surface:local-responses:*"}}))
+
+	return e, idp
+}
+
+// laptop is a machine with Claude Code and Codex where nothing of AIPlex is
+// configured.
+type laptop struct {
+	e    *env
+	home string
+	env  []string
+}
+
+// laptopOf is the laptop of a person, "name:group".
+func laptopOf(t *testing.T, e *env, idp *joinIDP, person string) laptop {
+	t.Helper()
+	home, bin := t.TempDir(), t.TempDir()
+	for name, body := range map[string]string{
+		// The person's browser: it signs in and follows the way back.
+		"xdg-open": `curl -fsSkL -H 'X-Person: ` + person + `' "$1" >/dev/null`,
+		"claude":   "exit 0",
+		"codex":    "exit 0",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(cliBin, filepath.Join(bin, "aiplex")); err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(bin, "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: idp.srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return laptop{e, home, []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "SSL_CERT_FILE=" + ca}}
+}
+
+// run is an aiplex command typed on the laptop.
+func (l laptop) run(args ...string) result { return l.e.cliEnv(l.env, args...) }
+
+// helper runs a command line from a client's configuration as an IDE would,
+// without the PATH of the person's shell.
+func (l laptop) helper(t *testing.T, line string) string {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", line)
+	cmd.Env = append(append(cleanEnv(), l.env...), "PATH=/usr/bin:/bin")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s: %v", line, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// One command takes a person from the link to working clients: it signs them
+// in with the company, finds what they may use, sets up Claude Code and Codex,
+// and leaves nothing to do by hand.
+func TestJoinConnectsClaudeCodeAndCodex(t *testing.T) {
+	e, idp := joinSetup(t)
+	l := laptopOf(t, e, idp, "alice:eng")
+
+	page := e.do(http.MethodGet, "/join/ide", "")
+	if page.Status != http.StatusOK {
+		t.Fatalf("join page: %d %s", page.Status, page.Body)
+	}
+	link := e.stack.APIURL + "/join/ide"
+	contains(t, page.Body, "aiplex join "+link, "the page shows the command")
+
+	r := l.run("join", link, "--yes")
+	if r.Code != 0 {
+		t.Fatalf("join: %s", r)
+	}
+	notContains(t, r.Out, "AIPLEX_TOKEN", "a step is left to do by hand")
+	notContains(t, r.Out, "by hand", "a step is left to do by hand")
+
+	var settings struct {
+		APIKeyHelper string            `json:"apiKeyHelper"`
+		Env          map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal([]byte(fileText(t, filepath.Join(l.home, ".claude", "settings.json"))), &settings); err != nil {
+		t.Fatal(err)
+	}
+	call := func() httpResp {
+		return e.do(http.MethodPost, strings.TrimPrefix(settings.Env["ANTHROPIC_BASE_URL"], e.stack.APIURL)+"/v1/messages",
+			`{"model":"mock-claude","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`,
+			"Authorization", "Bearer "+l.helper(t, settings.APIKeyHelper), "Content-Type", "application/json", "anthropic-version", "2023-06-01")
+	}
+	if got := call(); got.Status != http.StatusOK {
+		t.Fatalf("Claude Code's first call: %d %s", got.Status, got.Body)
+	}
+	codex := fileText(t, filepath.Join(l.home, ".codex", "config.toml"))
+	contains(t, codex, e.stack.APIURL+"/ap/ide/v1", "Codex's model endpoint")
+	claudeJSON := fileText(t, filepath.Join(l.home, ".claude.json"))
+	notContains(t, codex+claudeJSON, "AIPLEX_TOKEN", "a client needs a variable")
+
+	// The tools of the access point answer with what the helper prints.
+	var servers struct {
+		MCPServers map[string]struct{ URL, HeadersHelper string } `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(claudeJSON), &servers); err != nil {
+		t.Fatal(err)
+	}
+	mcp := servers.MCPServers["aiplex-ide"]
+	var headers map[string]string
+	if err := json.Unmarshal([]byte(l.helper(t, mcp.HeadersHelper)), &headers); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, codex, "http_headers_helper = ", "Codex's tools")
+	if got := e.do(http.MethodPost, strings.TrimPrefix(mcp.URL, e.stack.APIURL), `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`,
+		"Authorization", headers["Authorization"], "Content-Type", "application/json", "Accept", "application/json, text/event-stream"); got.Status != http.StatusOK {
+		t.Fatalf("tools: %d %s", got.Status, got.Body)
+	}
+
+	// Nothing that was written holds a token, but for the sealed credentials.
+	_ = filepath.Walk(l.home, func(p string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() && strings.Contains(fileText(t, p), "eyJ") {
+			t.Errorf("token in %s", p)
+		}
+		return nil
+	})
+
+	// Again: still signed in, nothing to change.
+	if r = l.run("join", link, "--yes"); r.Code != 0 || idp.signIns != 1 {
+		t.Fatalf("second join, %d sign-ins: %s", idp.signIns, r)
+	}
+	contains(t, r.Out, "already", "the second join says that nothing changed")
+
+	// The link may leave the access point out. Two admit alice here (the
+	// stack's own admits everybody), so she gets the link of each.
+	r = l.run("join", e.stack.APIURL, "--yes")
+	if r.Code != 2 {
+		t.Fatalf("join without an access point: %s", r)
+	}
+	contains(t, r.Err, "aiplex join "+link, "the choices")
+}
+
+// A person who is not admitted, or is admitted but may use no model, is told
+// so, and their clients are left as they were.
+func TestJoinLeavesTheClientsAloneWithoutAccess(t *testing.T) {
+	e, idp := joinSetup(t)
+	for _, person := range []string{"mallory:sales", "dana:design"} {
+		l := laptopOf(t, e, idp, person)
+		r := l.run("join", e.stack.APIURL+"/join/ide", "--yes")
+		if r.Code != 3 {
+			t.Fatalf("%s: %s", person, r)
+		}
+		contains(t, r.Err, "no access", "the reason")
+		for _, f := range []string{".claude/settings.json", ".claude.json", ".codex/config.toml"} {
+			if _, err := os.Stat(filepath.Join(l.home, f)); err == nil {
+				t.Errorf("%s: %s was written", person, f)
+			}
+		}
+	}
+}
+
+// A person who leaves the company loses access without anybody doing anything
+// in AIPlex: the company does not renew the sign-in, and the token runs out.
+func TestJoinEndsWhenThePersonLeaves(t *testing.T) {
+	e, idp := joinSetup(t)
+	idp.lifetime = 3 * time.Second
+	l := laptopOf(t, e, idp, "alice:eng")
+	if r := l.run("join", e.stack.APIURL+"/join/ide", "--yes"); r.Code != 0 {
+		t.Fatalf("join: %s", r)
+	}
+	var settings struct{ APIKeyHelper string }
+	if err := json.Unmarshal([]byte(fileText(t, filepath.Join(l.home, ".claude", "settings.json"))), &settings); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Fields(settings.APIKeyHelper)[1:]
+	renewed := 0
+	r := l.run(args...)
+	idp.with(func() { renewed = idp.renewals })
+	if r.Code != 0 || renewed == 0 {
+		t.Fatalf("while employed, %d renewals: %s", renewed, r)
+	}
+	idp.with(func() { idp.left["alice:eng"] = true })
+	wait.Until(t, 20*time.Second, "the last token to run out", func() bool { r = l.run(args...); return r.Code != 0 })
+	notContains(t, r.Out, "eyJ", "a token is printed after the person left")
+	contains(t, r.Err, "your sign-in has ended", "the reason")
+}
+
+// Several coding agents on one machine ask for a token when it runs out. The
+// provider replaces the refresh token on every use, so the processes renew
+// once and share the result: a second renewal would sign the person out.
+func TestJoinedClientsRenewOnce(t *testing.T) {
+	const agents = 8
+	e, idp := joinSetup(t)
+	idp.lifetime = time.Minute // so close to its end that the next use renews it
+	l := laptopOf(t, e, idp, "alice:eng")
+	if r := l.run("join", e.stack.APIURL+"/join/ide", "--yes", "--client", "codex"); r.Code != 0 {
+		t.Fatalf("join: %s", r)
+	}
+	before, asking := 0, make(chan struct{})
+	idp.with(func() { idp.lifetime, idp.asking, before = time.Hour, asking, idp.renewals })
+	results := make([]result, agents)
+	var wg sync.WaitGroup
+	for i := range agents {
+		wg.Go(func() { results[i] = l.run("auth", "print-token") })
+	}
+	wg.Wait()
+	idp.mu.Lock()
+	defer idp.mu.Unlock()
+	if idp.renewals != before+1 || idp.refused != 0 {
+		t.Fatalf("%d renewals, %d refused", idp.renewals-before, idp.refused)
+	}
+	for i, r := range results {
+		if r.Code != 0 || r.Out == "" || r.Out != results[0].Out {
+			t.Fatalf("agent %d got another token than agent 0: %s", i, r)
+		}
+	}
+}
+
+// A whole office opens the link on the same morning.
+func TestJoinManyAtOnce(t *testing.T) {
+	const people = 24
+	e, idp := joinSetup(t)
+	laptops, results := make([]laptop, people), make([]result, people)
+	for i := range people {
+		laptops[i] = laptopOf(t, e, idp, fmt.Sprintf("dev%d:eng", i))
+	}
+	var wg sync.WaitGroup
+	for i, l := range laptops {
+		wg.Go(func() { results[i] = l.run("join", e.stack.APIURL+"/join/ide", "--yes") })
+	}
+	wg.Wait()
+	for i, r := range results {
+		if r.Code != 0 {
+			t.Errorf("person %d: %s", i, r)
+		}
+	}
+	idp.mu.Lock()
+	defer idp.mu.Unlock()
+	if idp.signIns != people {
+		t.Errorf("%d sign-ins for %d people", idp.signIns, people)
+	}
+}

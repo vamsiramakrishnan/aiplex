@@ -149,7 +149,7 @@ The API refuses a caller's requests beyond a fixed number per minute, so one cal
 | Gateway | `/ap/...`, `/api/v1/egress/evaluate`, `/otlp/...` | `AIPLEX_CALLER_RATE_LIMIT_RPM` | `200` (development mode: `1200`) |
 | Control plane | Every other route, such as `/api/v1/...` and `/auth/...` | `AIPLEX_ADMIN_RATE_LIMIT_RPM` | `600`, or the gateway limit if that is higher |
 | Discovery | `/.well-known/aiplex-auth`, where a client asks how to sign in | `AIPLEX_ADMIN_RATE_LIMIT_RPM` | As above, counted separately |
-| Not limited | `/healthz`, `/readyz` and `/metrics`; `/internal/...` and `/auth/token-hook`, which have a shared secret, except for `/internal/envoy/authorize`, where a gateway asks about each request with its caller's token; `/api/v1/egress/settle`; `/auth/login` and the OAuth and MCP client documents, which are public and read nothing from the store | | |
+| Not limited | `/healthz`, `/readyz` and `/metrics`; `/internal/...` and `/auth/token-hook`, which have a shared secret, except for `/internal/envoy/authorize`, where a gateway asks about each request with its caller's token; `/api/v1/egress/settle`; `/auth/login`, `/join/...` and the OAuth and MCP client documents, which are public and read nothing from the store | | |
 
 The chart has no values for these settings. Set them under `api.env`, for example `AIPLEX_CALLER_RATE_LIMIT_RPM: "1000"`.
 

@@ -86,6 +86,10 @@ The first command discovers clients and visible access points. The preview shows
 
 Use `aiplex connect --undo --client codex` to restore the previous settings. [Connect Claude Code, Codex, Gemini CLI, Antigravity or Branchyard][docs-connect].
 
+### Connect a whole team
+
+On a shared deployment, send everybody one link. Each person signs in with the company account and runs one command, which sets up Claude Code and Codex: `aiplex join https://aiplex.example.com/join/engineering`. See [Roll out to a team](docs/team-rollout.md).
+
 ### Speak a prompt for Antigravity
 
 For Hub's built-in microphone, use [managed Gemini Enterprise sign-in](docs/voice.md)

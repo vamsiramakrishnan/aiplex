@@ -134,6 +134,7 @@ func mountHealthAndMetrics(r chi.Router, cfg *config.Config, opts serverOptions,
 		healthH.Readiness(w, r.WithContext(probe))
 	})
 	identityH.MountRoot(r)
+	api.JoinPage{PublicURL: strings.TrimSuffix(cfg.PublicURL, "/")}.Mount(r)
 	metrics := opts.metrics
 	if metrics == nil {
 		metrics = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

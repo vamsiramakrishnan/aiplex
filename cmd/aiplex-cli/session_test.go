@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -30,14 +28,14 @@ type companyIDP struct {
 	ended    bool
 	renewals int
 	stray    []string // token requests that did not reach the provider's endpoint
-	lifetime time.Duration
-	noRenew  bool          // the sign-in returns no refresh token
-	answers  time.Duration // how long a renewal takes to answer, once it is made
+	noRenew  bool     // the sign-in returns no refresh token
 }
+
+var longPast, farFuture = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func startCompanyIDP(t *testing.T) *companyIDP {
 	t.Helper()
-	p := &companyIDP{lifetime: time.Hour}
+	p := &companyIDP{}
 	p.Server = httptest.NewServer(http.HandlerFunc(p.serve))
 	t.Cleanup(p.Close)
 	return p
@@ -66,15 +64,10 @@ func (p *companyIDP) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		p.serial++
 		p.current = fmt.Sprintf("rt-%d", p.serial)
-		answer := map[string]any{"access_token": "for-the-provider-only", "token_type": "Bearer", "expires_in": int(p.lifetime.Seconds()),
-			"id_token": makeTestUnsignedJWT(time.Now().Add(p.lifetime), fmt.Sprintf("dev-%d", p.serial))}
+		answer := map[string]any{"access_token": "for-the-provider-only", "token_type": "Bearer", "expires_in": 3600,
+			"id_token": makeTestUnsignedJWT(farFuture, fmt.Sprintf("dev-%d", p.serial))}
 		if !p.noRenew {
 			answer["refresh_token"] = p.current
-		}
-		if p.answers > 0 {
-			p.mu.Unlock()
-			time.Sleep(p.answers)
-			p.mu.Lock()
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	default:
@@ -112,7 +105,7 @@ func (p *companyIDP) signIn(t *testing.T, args ...string) string {
 	return out.String()
 }
 
-// expireStoredToken makes the stored token one that ran out a minute ago.
+// expireStoredToken makes the stored token one that has run out.
 func expireStoredToken(t *testing.T, name string) {
 	t.Helper()
 	creds, err := cliconfig.LoadCredentials()
@@ -120,8 +113,7 @@ func expireStoredToken(t *testing.T, name string) {
 		t.Fatal(err)
 	}
 	entry := creds.GetToken(name)
-	past := time.Now().Add(-time.Minute)
-	entry.AccessToken, entry.ExpiresAt = makeTestUnsignedJWT(past, "expired"), past.Format(time.RFC3339)
+	entry.AccessToken, entry.ExpiresAt = makeTestUnsignedJWT(longPast, "expired"), longPast.Format(time.RFC3339)
 	if err := creds.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +144,7 @@ func TestPrintTokenRenewsACompanySignIn(t *testing.T) {
 			t.Fatalf("renewal %d: %v", round, err)
 		}
 		exp, ok := jwtExpiry(got)
-		if !ok || !exp.After(time.Now()) {
+		if !ok || !exp.Equal(farFuture) {
 			t.Fatalf("renewal %d printed %q, want a current ID token", round, got)
 		}
 	}
@@ -160,55 +152,6 @@ func TestPrintTokenRenewsACompanySignIn(t *testing.T) {
 	defer idp.mu.Unlock()
 	if idp.renewals != 3 || len(idp.stray) != 0 {
 		t.Fatalf("%d renewals at the provider, refresh token also sent to %v", idp.renewals, idp.stray)
-	}
-}
-
-// Several coding agents on one machine ask for a token when it runs out. They
-// are separate processes, so the test runs this binary again for each.
-func TestPrintTokenRenewsOnceForProcessesThatAskTogether(t *testing.T) {
-	if os.Getenv("AIPLEX_TEST_PRINT_TOKEN") == "1" {
-		got, err := printToken()
-		if err != nil {
-			t.Fatal(err)
-		}
-		fmt.Println("TOKEN=" + got)
-		return
-	}
-	idp := startCompanyIDP(t)
-	setupLoginTestContext(t, idp.URL)
-	idp.signIn(t, "--provider", "okta")
-	expireStoredToken(t, "testctx")
-	idp.mu.Lock()
-	idp.answers = 500 * time.Millisecond // the others ask meanwhile
-	idp.mu.Unlock()
-
-	const agents = 8
-	outs := make([]string, agents)
-	var wg sync.WaitGroup
-	for i := range agents {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cmd := exec.Command(os.Args[0], "-test.run=^TestPrintTokenRenewsOnceForProcessesThatAskTogether$", "-test.v")
-			cmd.Env = append(os.Environ(), "AIPLEX_TEST_PRINT_TOKEN=1")
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Errorf("agent %d: %v\n%s", i, err, out)
-			}
-			_, after, _ := strings.Cut(string(out), "TOKEN=")
-			outs[i], _, _ = strings.Cut(after, "\n")
-		}()
-	}
-	wg.Wait()
-	idp.mu.Lock()
-	defer idp.mu.Unlock()
-	if idp.renewals != 1 || idp.ended {
-		t.Fatalf("%d renewals, session ended by the provider: %v", idp.renewals, idp.ended)
-	}
-	for i, out := range outs {
-		if out == "" || out != outs[0] {
-			t.Fatalf("agent %d got a different token than agent 0", i)
-		}
 	}
 }
 

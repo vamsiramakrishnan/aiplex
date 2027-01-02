@@ -114,6 +114,8 @@ export interface ConnectSnippet { title: string; language: string; content: stri
 export interface ConnectInfo {
   access_point_id: string
   client: string
+  /** The link for people who should use the access point. Absent on servers that predate it. */
+  join_url?: string
   base_urls: Record<string, string> | null
   /** Absent on servers that predate it. */
   endpoints?: ConnectEndpoint[] | null

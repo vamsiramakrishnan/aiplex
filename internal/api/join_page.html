@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Connect your coding agent · AIPlex</title>
+<style>
+:root { color-scheme: light dark; --bg: #fff; --fg: #141a2e; --muted: #636b7e; --line: #d8dce4; --code: #f6f7f9; --brand: #2f4fd8 }
+@media (prefers-color-scheme: dark) { :root { --bg: #12151d; --fg: #e8ebf2; --muted: #8890a3; --line: #343947; --code: #191c26; --brand: #8da2ff } }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif }
+main { max-width: 42rem; margin: 0 auto; padding: 3rem 1.25rem }
+h1 { margin: 0 0 .5rem; font-size: 1.375rem; line-height: 1.3; letter-spacing: -.01em }
+h2 { margin: 2rem 0 .5rem; font-size: 1rem }
+p { margin: .5rem 0 }
+.muted { color: var(--muted); font-size: .875rem }
+pre { margin: .5rem 0; padding: .75rem .875rem; background: var(--code); border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; white-space: pre-wrap; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; user-select: all; -webkit-user-select: all }
+pre.main { border-color: var(--brand) }
+ul { margin: .5rem 0; padding-left: 1.25rem }
+</style>
+</head>
+<body>
+<main>
+<h1>Connect your coding agent</h1>
+<p>Two commands connect Claude Code and Codex on your machine to your company's AI gateway.</p>
+
+<h2>1. Install aiplex</h2>
+<p class="muted">With Homebrew:</p>
+<pre tabindex="0">brew install vamsiramakrishnan/tap/aiplex</pre>
+<p class="muted">Or with the install script, on macOS, Linux or Git Bash:</p>
+<pre tabindex="0">curl -fsSL https://raw.githubusercontent.com/vamsiramakrishnan/aiplex/main/install.sh | bash</pre>
+
+<h2>2. Connect</h2>
+<pre class="main" tabindex="0">{{.Command}}</pre>
+<p class="muted">Click the command to select all of it.</p>
+
+<h2>What it does</h2>
+<ul>
+<li>It opens your browser, where you sign in with your company account.</li>
+<li>It sets up Claude Code and Codex, whichever are installed, and shows the files first.</li>
+<li>It keeps your other settings, and backs up the files that it changes.</li>
+</ul>
+<p>Then start <code>claude</code> or <code>codex</code> as usual. You can run the command again at any time.</p>
+<p class="muted">This page holds no secret. What you may use depends on the account you sign in with.</p>
+</main>
+</body>
+</html>

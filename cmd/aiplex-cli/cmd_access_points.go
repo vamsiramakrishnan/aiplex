@@ -587,6 +587,9 @@ generic. Operators can use --group to preview a verified group's models.`,
 
 func spRenderConnect(out io.Writer, c *aiplex.AccessPointConnect) {
 	fmt.Fprintf(out, "Connect to access point %s as %s\n\n", c.AccessPointID, c.Client)
+	if c.JoinURL != "" {
+		fmt.Fprintf(out, "To connect other people, send them this link. It holds no secret: each signs in as themselves.\n  %s\n\n", c.JoinURL)
+	}
 	rows := [][]string{}
 	for _, family := range []string{"openai", "anthropic", "genai", "businessaicode"} {
 		if u, ok := c.BaseURLs[family]; ok {

@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,69 +87,10 @@ Examples:
 				return usageError("--provider cannot be combined with --device")
 			}
 
-			reqCtx := cmd.Context()
-			if reqCtx == nil {
-				reqCtx = context.Background()
+			choose := func(disc identityplex.LoginDiscovery) (*identityplex.LoginProviderMethod, error) {
+				return selectInteractiveLoginProvider(disc, providerID)
 			}
-			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Logging in to %s (%s)...\n\n", ctxName, cliCtx.URL)
-
-			if !useDevice {
-				disc, discErr := discoverLoginMethods(reqCtx, loginHTTPClientFactory(10*time.Second), cliCtx.URL)
-				if discErr == nil {
-					selected, selErr := selectInteractiveLoginProvider(disc, providerID)
-					if selErr != nil {
-						return selErr
-					}
-					if selected != nil {
-						return loginWithPKCE(reqCtx, cmd, ctxName, *selected)
-					}
-				} else if providerID != "" {
-					return fmt.Errorf("cannot discover login provider %q at %s: %w", providerID, cliCtx.URL, discErr)
-				}
-			}
-
-			// Fallback: Request device code from Hydra
-			deviceResp, err := requestDeviceCode(cliCtx.URL)
-			if err != nil {
-				if _, writeErr := fmt.Fprintf(out, "Device sign-in is unavailable. To sign in manually, open %s/auth/login in your browser.\n"+
-					"Pipe the access token to aiplex login --context %s --token-stdin.\n", cliCtx.URL, shellQuoteArg(ctxName)); writeErr != nil {
-					return fmt.Errorf("write sign-in instructions: %w", writeErr)
-				}
-				return newCLIError(exitAuth, "device sign-in unavailable; credentials were not updated")
-			}
-
-			// Show user the code
-			fmt.Fprintln(out, "To authorize this CLI, visit:")
-			fmt.Fprintf(out, "  %s\n\n", deviceResp.VerificationURIComplete)
-			fmt.Fprintf(out, "  Or go to: %s\n", deviceResp.VerificationURI)
-			fmt.Fprintf(out, "  Enter code: %s\n", deviceResp.UserCode)
-			fmt.Fprintln(out)
-
-			// Auto-open browser
-			if err := loginBrowserOpener(deviceResp.VerificationURIComplete); err == nil {
-				fmt.Fprintln(out, "  Browser opened automatically.")
-			} else {
-				fmt.Fprintln(out, "  Open the URL above in your browser.")
-			}
-
-			fmt.Fprintln(out)
-			fmt.Fprintln(out, "Waiting for authorization...")
-
-			// Poll for token
-			tokenResp, err := pollForToken(cliCtx.URL, deviceResp.DeviceCode, deviceResp.Interval)
-			if err != nil {
-				return fmt.Errorf("authorization failed: %w", err)
-			}
-
-			// Store credentials
-			if err := storeToken(ctxName, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn, gatewayRenewal(cliCtx.URL)); err != nil {
-				return err
-			}
-
-			fmt.Fprintln(out)
-			fmt.Fprintf(out, "Logged in to %s.\n", ctxName)
-			return nil
+			return signIn(cmd, ctxName, cliCtx.URL, signInOptions{device: useDevice, provider: providerID, choose: choose})
 		},
 	}
 
@@ -156,6 +99,82 @@ Examples:
 	cmd.Flags().BoolVar(&tokenStdin, "token-stdin", false, "Store a single raw token from a pipe or redirected file (up to 64 KiB)")
 	cmd.Flags().BoolVar(&useDevice, "device", false, "Use OAuth 2.0 Device Authorization Grant instead of PKCE discovery")
 	return cmd
+}
+
+// signInOptions says how a person signs in. choose picks one of the published
+// providers, or none (nil) for the device flow.
+type signInOptions struct {
+	device   bool
+	provider string // named by the person; "" when choose decides
+	choose   func(identityplex.LoginDiscovery) (*identityplex.LoginProviderMethod, error)
+}
+
+// signIn signs the person in to the API at baseURL and stores the session
+// under the context ctxName.
+func signIn(cmd *cobra.Command, ctxName, baseURL string, o signInOptions) error {
+	reqCtx := cmd.Context()
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Logging in to %s (%s)...\n\n", ctxName, baseURL)
+
+	if !o.device {
+		disc, discErr := discoverLoginMethods(reqCtx, loginHTTPClientFactory(10*time.Second), baseURL)
+		if discErr == nil {
+			selected, selErr := o.choose(disc)
+			if selErr != nil {
+				return selErr
+			}
+			if selected != nil {
+				return loginWithPKCE(reqCtx, cmd, ctxName, *selected)
+			}
+		} else if o.provider != "" {
+			return fmt.Errorf("cannot discover login provider %q at %s: %w", o.provider, baseURL, discErr)
+		}
+	}
+
+	// Fallback: Request device code from Hydra
+	deviceResp, err := requestDeviceCode(baseURL)
+	if err != nil {
+		if _, writeErr := fmt.Fprintf(out, "Device sign-in is unavailable. To sign in manually, open %s/auth/login in your browser.\n"+
+			"Pipe the access token to aiplex login --context %s --token-stdin.\n", baseURL, shellQuoteArg(ctxName)); writeErr != nil {
+			return fmt.Errorf("write sign-in instructions: %w", writeErr)
+		}
+		return newCLIError(exitAuth, "device sign-in unavailable; credentials were not updated")
+	}
+
+	// Show user the code
+	fmt.Fprintln(out, "To authorize this CLI, visit:")
+	fmt.Fprintf(out, "  %s\n\n", deviceResp.VerificationURIComplete)
+	fmt.Fprintf(out, "  Or go to: %s\n", deviceResp.VerificationURI)
+	fmt.Fprintf(out, "  Enter code: %s\n", deviceResp.UserCode)
+	fmt.Fprintln(out)
+
+	// Auto-open browser
+	if err := loginBrowserOpener(deviceResp.VerificationURIComplete); err == nil {
+		fmt.Fprintln(out, "  Browser opened automatically.")
+	} else {
+		fmt.Fprintln(out, "  Open the URL above in your browser.")
+	}
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "Waiting for authorization...")
+
+	// Poll for token
+	tokenResp, err := pollForToken(baseURL, deviceResp.DeviceCode, deviceResp.Interval)
+	if err != nil {
+		return fmt.Errorf("authorization failed: %w", err)
+	}
+
+	// Store credentials
+	if err := storeToken(ctxName, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn, gatewayRenewal(baseURL)); err != nil {
+		return err
+	}
+
+	fmt.Fprintln(out)
+	fmt.Fprintf(out, "Logged in to %s.\n", ctxName)
+	return nil
 }
 
 // Keep credentials out of argv, shell history, and error strings. Reject
@@ -179,7 +198,39 @@ func loginFromPipe(in io.Reader, ctxName string) error {
 	return storeToken(ctxName, raw, "", 0, nil)
 }
 
+// errDiscoveryBusy is an answer of 429, with the wait the deployment asks for.
+type errDiscoveryBusy struct{ wait time.Duration }
+
+func (e errDiscoveryBusy) Error() string { return "the deployment is busy (HTTP 429)" }
+
+// discoverLoginMethods reads how to sign in. A deployment counts the requests
+// of people who have not signed in by their address, which an office shares:
+// when a whole team joins at once, this waits for its turn.
 func discoverLoginMethods(ctx context.Context, client *http.Client, baseURL string) (identityplex.LoginDiscovery, error) {
+	for turn := 1; ; turn++ {
+		disc, err := fetchLoginMethods(ctx, client, baseURL)
+		var busy errDiscoveryBusy
+		if !errors.As(err, &busy) || turn == discoveryTurns {
+			return disc, err
+		}
+		// Everybody who waits is told the same time: spread them out after it.
+		wait := busy.wait + mathrand.N(busy.wait+time.Second)
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait {
+			return disc, err
+		}
+		fmt.Fprintf(os.Stderr, "Many people are signing in. Trying again in %s.\n", wait.Round(time.Second))
+		select {
+		case <-ctx.Done():
+			return disc, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+// discoveryTurns is how often discoverLoginMethods asks a busy deployment.
+const discoveryTurns = 10
+
+func fetchLoginMethods(ctx context.Context, client *http.Client, baseURL string) (identityplex.LoginDiscovery, error) {
 	u := strings.TrimRight(baseURL, "/") + "/.well-known/aiplex-auth"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -194,8 +245,15 @@ func discoverLoginMethods(ctx context.Context, client *http.Client, baseURL stri
 	if rerr := aiplex.RefusedRedirect(req.URL, resp); rerr != nil {
 		return identityplex.LoginDiscovery{}, rerr
 	}
-	if resp.StatusCode == http.StatusNotFound {
+	switch resp.StatusCode {
+	case http.StatusNotFound:
 		return identityplex.LoginDiscovery{}, errNoLoginDiscovery
+	case http.StatusTooManyRequests:
+		seconds, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+		if err != nil || seconds < 1 || seconds > 60 {
+			seconds = 5
+		}
+		return identityplex.LoginDiscovery{}, errDiscoveryBusy{time.Duration(seconds) * time.Second}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return identityplex.LoginDiscovery{}, fmt.Errorf("discovery returned HTTP %d", resp.StatusCode)

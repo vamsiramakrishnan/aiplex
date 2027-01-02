@@ -6,6 +6,7 @@ import "github.com/spf13/cobra"
 // top-level commands. Each says the outcome, not the mechanism.
 var shortDescriptions = map[string]string{
 	"dev":        "Start a local stack with a mock agent, models and MCP tools",
+	"join":       "Connect Claude Code and Codex on this machine with the link you were sent",
 	"login":      "Sign in to an AIPlex API and store the token for the current context",
 	"logout":     "Forget the stored token for the current context",
 	"whoami":     "Show which API and identity the CLI is using, and your roles",

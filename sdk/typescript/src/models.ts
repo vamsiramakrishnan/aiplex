@@ -763,6 +763,8 @@ export interface ConnectConfig {
   models: ConnectModel[];
   mcpUrl: string | null;
   mcpCatalogUrl: string | null;
+  /** The link for people who should use the access point. */
+  joinUrl: string | null;
   skillsUrl?: string | null;
   auth: Record<string, unknown> | null;
   snippets: ConnectSnippet[];
@@ -799,6 +801,7 @@ export function parseConnectConfig(value: unknown): ConnectConfig {
     models,
     mcpUrl: optString(obj, "mcp_url", "ConnectConfig"),
     mcpCatalogUrl: optString(obj, "mcp_catalog_url", "ConnectConfig"),
+    joinUrl: optString(obj, "join_url", "ConnectConfig"),
     skillsUrl: optString(obj, "skills_url", "ConnectConfig"),
     auth: optObject(obj, "auth", "ConnectConfig"),
     snippets,

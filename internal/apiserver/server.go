@@ -169,9 +169,10 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	h.integrationsH.Probes = subsystemProbes
 	h.iamH.PlatformPosture = platformPosture
 	h.connectedH.Setup = &api.SetupEnvironment{
-		Identity:     func() api.SetupIdentity { return api.SetupIdentityFrom(infra.wifValidator) },
-		RoleBindings: st.store.ListRoleBindings,
-		Billing:      new(billingSettings(cfg)),
+		Identity:      func() api.SetupIdentity { return api.SetupIdentityFrom(infra.wifValidator) },
+		RoleBindings:  st.store.ListRoleBindings,
+		UserProviders: h.identityH.ListUserProviders,
+		Billing:       new(billingSettings(cfg)),
 	}
 	logSetupChecks(ctx, h.connectedH, h.homeTenant)
 

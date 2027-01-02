@@ -2,6 +2,8 @@
 
 ## Set up one developer workstation
 
+To connect many people to a running deployment, send them one link: see [Roll out to a team](team-rollout.md).
+
 Run `aiplex connect` to see which clients have a command on `PATH` or a configuration file. Discovery checks file metadata and executable names without reading client settings or running a client. With a deployment selected, it also lists the first 20 visible access points. On a fresh machine it shows how to start the local mock deployment.
 
 Try the full flow on a local stack with Codex. Preview the changes before editing your real user settings. Run the final command to restore the backup if you want to revert this setup.

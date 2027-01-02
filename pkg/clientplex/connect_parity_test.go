@@ -200,8 +200,8 @@ func TestClaudeCodeTokenHelperPlanMatchesConnectWrite(t *testing.T) {
 	if !strings.Contains(got, `"apiKeyHelper": "/usr/local/bin/aiplex --context 'work space' auth print-token"`) {
 		t.Fatalf("helper line missing or unquoted:\n%s", got)
 	}
-	if !remainingHas(connect, "`"+fragment.ShellCommand(helperArgv)+"`") {
-		t.Fatalf("connect does not name the same helper command: %q", connect.Remaining)
+	if notes := strings.Join(connect.Notes, "\n"); !strings.Contains(notes, "`"+fragment.ShellCommand(helperArgv)+"`") {
+		t.Fatalf("connect does not name the same helper command: %q", notes)
 	}
 	for _, b := range p.CredentialBindings {
 		if b.Environment == "ANTHROPIC_AUTH_TOKEN" {

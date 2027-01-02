@@ -93,7 +93,7 @@ func publicFromMemory(path string) bool {
 		_, rest, _ = strings.Cut(rest, "/")
 		return strings.HasPrefix(rest, ".well-known/oauth-protected-resource")
 	}
-	return path == "/auth/login" || strings.HasPrefix(path, "/.well-known/oauth-protected-resource/") || strings.HasPrefix(path, "/mcp/client-metadata/")
+	return path == "/auth/login" || path == "/join" || strings.HasPrefix(path, "/join/") || strings.HasPrefix(path, "/.well-known/oauth-protected-resource/") || strings.HasPrefix(path, "/mcp/client-metadata/")
 }
 
 // RateLimit gives each caller the same limit in both route classes, counted by

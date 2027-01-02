@@ -209,6 +209,7 @@ const sidebars: SidebarsConfig = {
                 L('a2a-skills-audit', 'A2A and Skills discovery'),
                 L('marketplace', 'Marketplace and analytics'),
                 L('clientplex', 'ClientPlex contracts'),
+                L('team-rollout', 'Roll out to a team'),
                 L('harness-onboarding', 'Harness onboarding spec'),
                 L('branchyard', 'Branchyard integration'),
               ],

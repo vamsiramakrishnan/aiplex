@@ -81,6 +81,7 @@ Notes that are enforced:
 - `login` (optional `LoginConfig`) configures public discovery metadata (`enabled`,
   `authorization_endpoint`, `token_endpoint`, `device_authorization_endpoint`, `client_id`,
   `scopes`, `token_use`, `pkce_required`) surfaced on `GET /.well-known/aiplex-auth` for `aiplex login` ([IdentityPlex](identityplex.md)).
+  Include `offline_access` in `scopes`, so that a sign-in can be renewed ([why](team-rollout.md#1-a-company-sign-in-that-lasts)).
 - `pool_id` (optional) overrides/documents the workforce or identity pool identifier without relaxing token trust matching.
 
 ## The `directory` block

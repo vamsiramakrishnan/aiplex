@@ -622,6 +622,7 @@ class ConnectConfig:
     snippets: list[ConnectSnippet] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    join_url: str | None = None  # the link for people who should use the access point
 
     @classmethod
     def from_wire(cls, data: Any) -> ConnectConfig:
@@ -645,6 +646,7 @@ class ConnectConfig:
             models=models,
             mcp_url=_opt_str(d, "mcp_url"),
             mcp_catalog_url=_opt_str(d, "mcp_catalog_url"),
+            join_url=_opt_str(d, "join_url"),
             skills_url=_opt_str(d, "skills_url"),
             auth=auth_val if auth_val is not None else {},
             snippets=snippets,

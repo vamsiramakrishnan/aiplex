@@ -51,6 +51,7 @@ const SAMPLE_CONNECT = {
   models: [{ name: "mock-gpt", protocols: ["openai-chat-completions"] }],
   mcp_url: "http://127.0.0.1:19190/ap/local/mcp",
   mcp_catalog_url: "http://127.0.0.1:19190/ap/local/v0.1/servers",
+  join_url: "http://127.0.0.1:19190/join/local",
   auth: { scheme: "bearer" },
   snippets: [{ title: "snippet", language: "bash", content: "echo hi" }],
   notes: ["note 1"],

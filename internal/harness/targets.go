@@ -36,6 +36,9 @@ type Options struct {
 	// later, from the client, where it would otherwise resolve the default
 	// context and return the wrong token.
 	HelperContext string
+	// HelperCommand is the aiplex program the helper runs; "" finds aiplex on
+	// the PATH of the client, which an IDE may start with a shorter one.
+	HelperCommand string
 	// HelperArgv is the helper as a command and arguments, for a caller that
 	// needs a different command than `aiplex auth print-token` (an absolute
 	// path, for example). It replaces the default helper; naming it together
@@ -71,6 +74,8 @@ type Plan struct {
 	Remaining []string
 	Notes     []string
 	Preamble  []string
+	// Conflicts are those of the Notes that keep the client from working.
+	Conflicts []string
 	// Print is text to show the person as it is (the Branchyard tables when no
 	// file is written).
 	Print string
@@ -99,10 +104,30 @@ func (o Options) helperArgv() []string {
 	if len(o.HelperArgv) > 0 {
 		return o.HelperArgv
 	}
-	if o.HelperContext == "" {
-		return strings.Fields(DefaultHelper)
+	return o.aiplexAuth("print-token")
+}
+
+// aiplexAuth is `aiplex auth <command>` in the context the helper must use.
+func (o Options) aiplexAuth(command string) []string {
+	argv := []string{"aiplex"}
+	if o.HelperCommand != "" {
+		argv[0] = o.HelperCommand
 	}
-	return []string{"aiplex", "--context", o.HelperContext, "auth", "print-token"}
+	if o.HelperContext != "" {
+		argv = append(argv, "--context", o.HelperContext)
+	}
+	return append(argv, "auth", command)
+}
+
+// headersHelper is the command line that prints the headers of an MCP request
+// as a JSON object, or "" when the MCP server reads $AIPLEX_TOKEN instead: a
+// helper of the caller's own prints only a token, and a project's MCP file is
+// shared with people who have other contexts.
+func (o Options) headersHelper() string {
+	if !o.TokenHelper || len(o.HelperArgv) > 0 || o.scope() == "project" {
+		return ""
+	}
+	return harnessfragment.ShellCommand(o.aiplexAuth("print-headers"))
 }
 
 // helper is the helper as one shell command line, quoted for a POSIX shell.
@@ -193,7 +218,10 @@ func editJSON(path string, fn func(root *harnessfragment.Object) error) (Change,
 	return Change{Path: path, Before: data, Existed: existed, After: root.Marshal(), Mode: mode}, nil
 }
 
-func mcpHTTPEntry(mcpURL string) *harnessfragment.Object {
+func claudeMCPEntry(mcpURL, headersHelper string) *harnessfragment.Object {
+	if headersHelper != "" {
+		return harnessfragment.Obj("type", "http", "url", mcpURL, "headersHelper", headersHelper)
+	}
 	return harnessfragment.Obj("type", "http", "url", mcpURL, "headers", harnessfragment.Obj("Authorization", "Bearer ${"+TokenEnv+"}"))
 }
 
@@ -255,9 +283,14 @@ func appendClaudeCodeSummary(c *aiplex.AccessPointConnect, o Options, base strin
 		return
 	}
 	if o.TokenHelper {
-		p.Remaining = append(p.Remaining,
-			"apiKeyHelper runs `"+o.helper()+"`; `aiplex` must be on PATH for Claude Code, and an ANTHROPIC_AUTH_TOKEN in your shell would take precedence over it",
-			tokenStep("claude", c.AccessPointID)+"   # still needed for the MCP server header")
+		note := "Claude Code runs `" + o.helper() + "` for its token; an ANTHROPIC_AUTH_TOKEN in your shell would take precedence over it"
+		if o.HelperCommand == "" && len(o.HelperArgv) == 0 {
+			note += "; `aiplex` must be on PATH for Claude Code"
+		}
+		p.Notes = append(p.Notes, note)
+		if c.MCPURL != "" && o.headersHelper() == "" {
+			p.Remaining = append(p.Remaining, tokenStep("claude", c.AccessPointID)+"   # still needed for the MCP server header")
+		}
 		return
 	}
 	p.Remaining = append(p.Remaining,
@@ -311,7 +344,8 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 					// Observed with Claude Code 2.1.322: it sends this as x-api-key
 					// next to the AIPlex token, and the access point refuses a request
 					// whose credentials differ (401 "conflicting credentials").
-					p.Notes = append(p.Notes, "this settings file sets ANTHROPIC_API_KEY, which Claude Code would send to the access point as x-api-key beside your AIPlex token: the access point refuses that (conflicting credentials) and your provider key would reach AIPlex. AIPlex does not remove keys; delete it from env in this file, or use a separate Claude Code settings scope for AIPlex")
+					conflict := "this settings file sets ANTHROPIC_API_KEY, which Claude Code would send to the access point as x-api-key beside your AIPlex token: the access point refuses that (conflicting credentials) and your provider key would reach AIPlex. AIPlex does not remove keys; delete it from env in this file, or use a separate Claude Code settings scope for AIPlex"
+					p.Notes, p.Conflicts = append(p.Notes, conflict), append(p.Conflicts, conflict)
 				}
 				harnessfragment.SetClaudeCodeEnv(env, base, model)
 			}
@@ -335,7 +369,7 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 			if err != nil {
 				return err
 			}
-			servers.Set(serverName(c), mcpHTTPEntry(c.MCPURL))
+			servers.Set(serverName(c), claudeMCPEntry(c.MCPURL, o.headersHelper()))
 			return nil
 		})
 		if err != nil {
@@ -589,7 +623,11 @@ func PlanCodex(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		}
 		t.WriteString("[mcp_servers." + tomlKey(serverName(c)) + "]\n")
 		t.WriteString("url = " + tomlString(c.MCPURL) + "\n")
-		t.WriteString("bearer_token_env_var = " + tomlString(TokenEnv) + "\n")
+		if helper := o.headersHelper(); helper != "" {
+			t.WriteString("http_headers_helper = " + tomlString(helper) + "\n")
+		} else {
+			t.WriteString("bearer_token_env_var = " + tomlString(TokenEnv) + "\n")
+		}
 		owned = append(owned, []string{"mcp_servers", serverName(c)})
 	}
 	if o.Telemetry != "" {
@@ -616,7 +654,14 @@ func PlanCodex(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		}
 	}
 	if base != "" && o.TokenHelper {
-		p.Remaining = append(p.Remaining, "the provider runs `"+o.helper()+"` for its token; `aiplex` must be on PATH for Codex", tokenStep("codex", c.AccessPointID)+"   # still needed for the MCP server")
+		note := "Codex runs `" + o.helper() + "` for its token"
+		if o.HelperCommand == "" && len(o.HelperArgv) == 0 {
+			note += "; `aiplex` must be on PATH for Codex"
+		}
+		p.Notes = append(p.Notes, note)
+		if c.MCPURL != "" && o.headersHelper() == "" {
+			p.Remaining = append(p.Remaining, tokenStep("codex", c.AccessPointID)+"   # still needed for the MCP server")
+		}
 	} else {
 		p.Remaining = append(p.Remaining, tokenStep("codex", c.AccessPointID))
 	}

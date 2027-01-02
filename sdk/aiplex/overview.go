@@ -332,6 +332,7 @@ type ConnectEndpoint struct {
 type AccessPointConnect struct {
 	AccessPointID string            `json:"access_point_id"`
 	Client        string            `json:"client"`
+	JoinURL       string            `json:"join_url,omitempty"` // link for people who should use it; empty from servers before 2.6
 	BaseURLs      map[string]string `json:"base_urls"`
 	Endpoints     []ConnectEndpoint `json:"endpoints"`
 	Models        []ConnectModel    `json:"models"`
@@ -476,6 +477,27 @@ func (c *Client) GetOverviewAccessPoint(ctx context.Context, id, since string) (
 // profile ID (for example claude-code) or "generic" (also the empty string).
 func (c *Client) ConnectAccessPoint(ctx context.Context, id, client string) (*AccessPointConnect, error) {
 	return c.ConnectAccessPointForGroup(ctx, id, client, "", "")
+}
+
+// ListAccessPointModels asks the access point itself, as a client would, which
+// models it offers this caller. It makes no model call.
+func (c *Client) ListAccessPointModels(ctx context.Context, id string) ([]string, error) {
+	if err := validateResourceID(id); err != nil {
+		return nil, err
+	}
+	var out struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/ap/"+url.PathEscape(id)+"/v1/models", nil, &out); err != nil {
+		return nil, err
+	}
+	models := make([]string, len(out.Data))
+	for i, m := range out.Data {
+		models[i] = m.ID
+	}
+	return models, nil
 }
 
 // ConnectAccessPointForGroup returns client configuration optionally filtered
