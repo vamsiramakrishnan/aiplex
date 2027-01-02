@@ -359,7 +359,9 @@ specification over 64 KiB is decoded on every call.
 An access point reads a JSON model request once and checks it in one pass: valid JSON, no object with
 a repeated key (also when two keys differ only in case or in escapes), and at most 128 nested objects
 and arrays. The same pass finds the top-level fields, and the model gateway behind the access point
-uses them instead of reading the body again. Replacing an alias by the native model name and adding
+uses them instead of reading the body again. This holds for the wires whose JSON body names the model.
+Where the path names it (GenAI, Bedrock, Azure deployment routes), the model gateway copies the body
+once more, and its own pass is the one that checks it; an Azure deployment route checks it twice. Replacing an alias by the native model name and adding
 `stream_options.include_usage` each copy the body once and check only what they put in. Every other
 byte reaches the provider as it was sent.
 
